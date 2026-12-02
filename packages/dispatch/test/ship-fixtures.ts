@@ -84,12 +84,14 @@ export interface Scenario {
   issueEvents: unknown[];
   comments: unknown[];
   reviews: unknown[];
-  checkRuns: Array<{ id: number; name: string; status: string; conclusion: string | null; app: { slug: string } | null }>;
+  checkRuns: Array<{ id: number; name: string; status: string; conclusion: string | null; app: { slug: string; id?: number } | null }>;
   statuses: Array<{ context: string; state: string }>;
   rules: unknown[];
   pause: { status: number; body: string };
   labelled: number[];
   mergeStatus: number;
+  /** What the last look before merging sees, if different from `labels`. */
+  labelsAtMerge?: string[];
 }
 
 export function scenario(over: Partial<Scenario> = {}): Scenario {
@@ -179,6 +181,7 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === `${r}/issues/7/events`) return json(paged(s.issueEvents));
       if (url.pathname === `${r}/issues/${n}/comments`) return json(paged(s.comments));
       if (url.pathname === `${r}/pulls/${n}/reviews`) return json(s.reviews);
+      if (url.pathname === `${r}/issues/${n}/labels`) return json((s.labelsAtMerge ?? s.labels).map((name) => ({ name })));
       if (url.pathname === `${r}/commits/${s.headSha}/check-runs`) return json(page === 1 ? { total_count: s.checkRuns.length, check_runs: s.checkRuns } : { total_count: 0, check_runs: [] });
       if (url.pathname === `${r}/commits/${s.headSha}/status`) return json({ statuses: s.statuses });
       if (url.pathname === `${r}/rules/branches/main`) return json(s.rules);

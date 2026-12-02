@@ -275,6 +275,7 @@ export {
   type MergePolicyInput,
   type OriginEvidence,
   type RepoActivity,
+  type RequiredCheck,
   type ShipAttestation,
   type ShipBinding,
   type ShipLabelEvent,

@@ -59,9 +59,13 @@ inputs:
     required: false
     default: "true"
   require-attestation:
-    description: "ship: every ship needs the owner's passkey attestation, even a label GitHub reports as made directly (the fallback if label events don't record performed_via_github_app)"
+    description: "ship: every ship needs the owner's passkey attestation, even a label GitHub reports as made directly, and no start label counts as proof an owner started a stranger's issue. Default true; \"false\" only where globalhost-owner isn't installed, or after a real label event made through it showed performed_via_github_app"
     required: false
-    default: "false"
+    default: "true"
+  ci-checks:
+    description: "ship: the factory CI's check-run names, comma-separated; each must have succeeded on the head. Written in the workflow file"
+    required: false
+    default: ""
   require-verdict:
     description: "ship: require a review verdict on the head for every ship (always required for ships made through the MCP server)"
     required: false
@@ -115,4 +119,5 @@ runs:
         GLOBALHOST_REQUIRE_FACTORY_BRANCH: ${{ inputs.require-factory-branch }}
         GLOBALHOST_REQUIRE_VERDICT: ${{ inputs.require-verdict }}
         GLOBALHOST_REQUIRE_ATTESTATION: ${{ inputs.require-attestation }}
+        GLOBALHOST_SHIP_CI_CHECKS: ${{ inputs.ci-checks }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

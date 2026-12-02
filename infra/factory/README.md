@@ -162,7 +162,7 @@ Merging the code changes nothing live: no `mergeAppId`, no `mergeRepos`, no inst
 3. Add the key as the secret's first version (`gcloud secrets versions add github-merge-app-key --data-file=<pem> --project globalhost-factory`), then delete the local PEM.
 4. By PR, add the repo to `globalhost-factory:mergeRepos`, then `pulumi up`: expect the broker revision to mount the merge key and its allowlist to gain the `merge` job.
 5. In the product repo, follow `packages/dispatch/README.md` ("Product-repo setup", ship action): the `globalhost-merge` environment, the `factory:ship` label, and the workflow file. The broker URL variable is already set from the token broker rollout.
-6. Ship one factory PR by applying `factory:ship` on GitHub. Confirm a `minted` line for job `merge` with `app: merge` in the broker's logs, and the `globalhost/merge-policy` check on the PR. Then add that check from the `globalhost-merge` App to the ruleset's required checks.
+6. Ship one factory PR. With `require-attestation` on (the default), that means through the MCP server's `ship` with the passkey. Confirm a `minted` line for job `merge` with `app: merge` in the broker's logs, and the `globalhost/merge-policy` check on the PR. Then, in the ruleset, require the factory CI checks from GitHub Actions and `globalhost/merge-policy` from the `globalhost-merge` App.
 
 To roll back, remove the repo from `mergeRepos` and `pulumi up`. The broker stops minting merge tokens, and the ship step fails at the broker with a 403.
 

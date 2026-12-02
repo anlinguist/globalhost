@@ -3,9 +3,10 @@
 // When the owner confirms a ship on the MCP server's page, the server posts the WebAuthn assertion in a comment on
 // the PR (core: renderShipAttestationMarker) and then applies `factory:ship` as the owner. A label made through a
 // GitHub App counts only if this verifies: the assertion was signed by a passkey whose public key is written in the
-// workflow file (never read from the MCP server, which could be compromised), for the expected relying party and
-// origin, with user verification, over a challenge that commits to this repo, PR and head SHA. A stolen owner token
-// can comment and label, but can't produce this signature.
+// workflow file (never read from the MCP server), for the expected relying party and origin, with user verification,
+// over a challenge that commits to this repo, PR and head SHA. A stolen owner token or a compromised factory bot can
+// comment and label, but can't produce this signature. A compromised MCP Worker can get one: it serves the page and
+// chooses the challenge the owner's passkey signs (ADR-0025 §4 and its open option).
 //
 // Node's crypto only; no new dependency. ES256 (P-256), EdDSA (Ed25519) and RS256 keys, as JWKs.
 import { createHash, createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:crypto";
@@ -107,20 +108,20 @@ export async function verifyAttestationSignature(a: ShipAttestation, opts: Omit<
   return good ? { ok: true } : no("bad-signature");
 }
 
-/** The best verdict over every attestation found: verified for this head, verified for another head, or none. */
+/** Every verified attestation for this head (their issue times), else whether one exists for another head, else none. */
 export async function attestationStatus(
   attestations: readonly ShipAttestation[],
   opts: VerifyOptions,
-): Promise<{ status: "verified"; iat: number } | { status: "other-sha" } | { status: "none" }> {
-  let best: number | undefined;
+): Promise<{ status: "verified"; iats: number[] } | { status: "other-sha" } | { status: "none" }> {
+  const iats: number[] = [];
   let other = false;
   for (const a of attestations) {
     if (a.repo !== opts.repo.toLowerCase() || a.pr !== opts.pr) continue;
     const v = await verifyAttestationSignature(a, opts);
     if (!v.ok) continue;
-    if (a.sha === opts.sha) best = Math.max(best ?? 0, a.iat);
+    if (a.sha === opts.sha) iats.push(a.iat);
     else other = true;
   }
-  if (best !== undefined) return { status: "verified", iat: best };
+  if (iats.length > 0) return { status: "verified", iats: [...new Set(iats)].sort((x, y) => x - y) };
   return other ? { status: "other-sha" } : { status: "none" };
 }

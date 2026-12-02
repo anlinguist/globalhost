@@ -5,9 +5,11 @@
 //   - applied by a human owner (type User, an owner ID, never either App's bot), after the head was pushed (a
 //     server-side push time, never a commit date), and not removed since;
 //   - if GitHub records it as made through a GitHub App (`performed_via_github_app`, the globalhost-owner MCP
-//     server), or can't say, it counts only with a passkey attestation for this repo, PR and head SHA, signed by the
-//     owner's registered passkey shortly before the label. The attestation is checked against a public key written
-//     in the workflow file, so a stolen owner token or a compromised MCP Worker can't forge one;
+//     server), or can't say, or the repo requires it for every ship (`require-attestation`, the default), it counts
+//     only with a passkey attestation for this repo, PR and head SHA, made shortly before the label, after any removal
+//     of it, and recently. The attestation is checked against a public key written in the workflow file, so a stolen
+//     owner token or a compromised factory bot can't forge one. A compromised MCP Worker can: it serves the page and
+//     chooses the challenge the owner's passkey signs (ADR-0025 §4, open option);
 //   - and the rest of ADR-0021 §6: factory branch and author, an owner-originated issue, not a draft, no conflict,
 //     the factory not paused, every check on the head passed, and (for a ship made through the MCP server) a review
 //     verdict on the head with no escalations.
@@ -22,7 +24,10 @@ export const MERGE_POLICY_CHECK = "globalhost/merge-policy";
 /** The labels that start factory work (trust-gate.ts START_LABELS). */
 const START_LABEL_NAMES = ["factory:plan", "factory:build"] as const;
 
-/** A passkey attestation must be made at most this long before the label it backs (and not after it, beyond skew). */
+/**
+ * A passkey attestation must be made at most this long before the label it backs (and not after it, beyond skew), and
+ * be at most this old when the ship action merges.
+ */
 export const SHIP_ATTESTATION_MAX_AGE_S = 15 * 60;
 const CLOCK_SKEW_S = 60;
 
@@ -120,6 +125,13 @@ export interface CheckRunInput {
   status: string;
   conclusion: string | null;
   appSlug: string | null;
+  /** The check's App ID (GitHub's `integration_id` in branch rules). */
+  appId: number | null;
+}
+/** A context the branch rules require; `appId` when the rule pins which App must report it. */
+export interface RequiredCheck {
+  context: string;
+  appId?: number;
 }
 export interface CommitStatusInput {
   context: string;
@@ -135,13 +147,16 @@ const PASSING = new Set(["success", "neutral", "skipped"]);
 
 /**
  * Every check run and commit status on the head, apart from the merge App's own merge-policy check: all must have
- * passed, and every context the branch rules require must be among them (missing counts as pending). A re-run
- * replaces the earlier run of the same name from the same App. Nothing at all is `none`, which never merges.
+ * passed; every context the branch rules require must be among them, from the App the rule names if it names one; and
+ * every factory CI check (`ciChecks`, written in the workflow file) must be a check run that completed with `success`
+ * (not skipped or neutral). Missing counts as pending, so a fast green check can't merge a head whose CI hasn't been
+ * queued yet. A re-run replaces the earlier run of the same name from the same App. Nothing at all is `none`.
  */
 export function summarizeChecks(input: {
   checkRuns: readonly CheckRunInput[];
   statuses: readonly CommitStatusInput[];
-  required: readonly string[];
+  required: readonly RequiredCheck[];
+  ciChecks: readonly string[];
   mergeAppSlug: string;
 }): ChecksSummary {
   const own = (name: string, app: string | null) => name === MERGE_POLICY_CHECK && app === input.mergeAppSlug;
@@ -155,20 +170,31 @@ export function summarizeChecks(input: {
   const failing: string[] = [];
   const pending: string[] = [];
   const passed = new Set<string>();
+  /** name -> App IDs whose latest run of it passed. */
+  const passedBy = new Map<string, Set<number | null>>();
+  const succeeded = new Set<string>();
   for (const r of latest.values()) {
     if (r.status !== "completed") pending.push(r.name);
-    else if (PASSING.has(r.conclusion ?? "")) passed.add(r.name);
-    else failing.push(r.name);
+    else if (PASSING.has(r.conclusion ?? "")) {
+      passed.add(r.name);
+      passedBy.set(r.name, (passedBy.get(r.name) ?? new Set()).add(r.appId));
+      if (r.conclusion === "success") succeeded.add(r.name);
+    } else failing.push(r.name);
   }
   for (const s of input.statuses) {
     if (s.state === "success") passed.add(s.context);
     else if (s.state === "pending") pending.push(s.context);
     else failing.push(s.context);
   }
-  for (const ctx of input.required) {
-    if (ctx === MERGE_POLICY_CHECK) continue;
-    if (!passed.has(ctx) && !failing.includes(ctx) && !pending.includes(ctx)) pending.push(ctx);
+  const waitFor = (name: string) => {
+    if (!failing.includes(name)) pending.push(name);
+  };
+  for (const req of input.required) {
+    if (req.context === MERGE_POLICY_CHECK) continue;
+    const ok = req.appId === undefined ? passed.has(req.context) : passedBy.get(req.context)?.has(req.appId) === true;
+    if (!ok) waitFor(req.context);
   }
+  for (const name of input.ciChecks) if (!succeeded.has(name)) waitFor(name);
   const state = failing.length > 0 ? "failure" : pending.length > 0 ? "pending" : latest.size + input.statuses.length === 0 ? "none" : "success";
   return { state, failing: [...new Set(failing)].sort(), pending: [...new Set(pending)].sort() };
 }
@@ -214,7 +240,8 @@ export interface ShipLabelEvent {
 
 /** The step's verdict on the owner's passkey attestations for this repo, PR and head. */
 export type AttestationStatus =
-  | { status: "verified"; iat: number }
+  /** Every verified attestation's issue time (seconds): any one that fits the label counts. */
+  | { status: "verified"; iats: readonly number[] }
   /** A valid attestation exists, but for another head of this PR. */
   | { status: "other-sha" }
   | { status: "none" };
@@ -234,10 +261,13 @@ export interface MergePolicyInput {
   /** A verdict on the head is required for every ship, not only those made through the MCP server. */
   alwaysRequireVerdict: boolean;
   /**
-   * Every ship needs a passkey attestation, including labels GitHub reports as made directly. The fallback if GitHub
-   * turns out not to record `performed_via_github_app` on label events made with the owner App's user token.
+   * Every ship needs a passkey attestation, including labels GitHub reports as made directly, and a start label applied
+   * "directly" doesn't make a stranger's issue owner-originated. The default (`require-attestation: "true"`): GitHub
+   * hasn't been seen to record `performed_via_github_app` on label events made with the owner App's user token.
    */
-  alwaysRequireAttestation?: boolean;
+  alwaysRequireAttestation: boolean;
+  /** Now, in milliseconds: an attestation older than SHIP_ATTESTATION_MAX_AGE_S doesn't merge. */
+  nowMs: number;
   pr: {
     state: string;
     merged: boolean;
@@ -297,32 +327,46 @@ export function evaluateShipApproval(input: MergePolicyInput): ApprovalResult {
   // Oldest first; in the same second a removal counts as last.
   relevant.sort((a, b) => a.at - b.at || Number(a.e.action === "unlabeled") - Number(b.e.action === "unlabeled"));
   let state: ApprovalResult = { ok: false, code: "invalid-evidence" };
+  /** The newest removal so far: an attestation made before it was cancelled by it. */
+  let removedAt = -Infinity;
   for (const { e, at } of relevant) {
     if (e.action === "unlabeled") {
       state = { ok: false, code: "label-removed" };
+      removedAt = at;
       continue;
     }
     if (state.ok) continue; // Re-applying can't undo an approval; only a removal or a push can.
-    state = qualify(e, at, pushedAt, input);
+    state = qualify(e, at, pushedAt, removedAt, input);
   }
   return state;
 }
 
-function qualify(e: ShipLabelEvent, at: number, pushedAt: number, input: MergePolicyInput): ApprovalResult {
+function qualify(e: ShipLabelEvent, at: number, pushedAt: number, removedAt: number, input: MergePolicyInput): ApprovalResult {
   const a = e.actor;
   if (!a || !isOwnerActor(a, input.ownerIds) || input.appActorIds.includes(a.id) || a.login?.endsWith("[bot]")) return { ok: false, code: "label-not-owner" };
-  // One-second resolution: a label in the same second as the push may have come first.
-  if (at <= pushedAt) return { ok: false, code: "stale-head" };
-  if (e.viaApp === false && input.alwaysRequireAttestation !== true) return { ok: true, viaApp: false };
-  // Through an App, or unknown: only a passkey attestation for this head, made shortly before the label, counts.
+  // One-second resolution on both records: a label within a second of the push may have come first.
+  if (at <= pushedAt + 1000) return { ok: false, code: "stale-head" };
+  if (e.viaApp === false && !input.alwaysRequireAttestation) return { ok: true, viaApp: false };
+  // Through an App, unknown, or required for every ship: only a passkey attestation for this head counts, made
+  // shortly before the label, after the head's push and after any removal of the label, and still recent now.
   const att = input.attestation;
   if (att.status === "other-sha") return { ok: false, code: "stale-head" };
-  if (att.status !== "verified") return { ok: false, code: "label-via-app-unverified" };
+  if (att.status !== "verified" || att.iats.length === 0) return { ok: false, code: "label-via-app-unverified" };
   const labelS = at / 1000;
-  if (att.iat > labelS + CLOCK_SKEW_S || labelS - att.iat > SHIP_ATTESTATION_MAX_AGE_S) return { ok: false, code: "label-via-app-unverified" };
-  // The attestation must also postdate the head's push: it names the SHA, but an older head can't be re-approved by replay.
-  if (att.iat * 1000 + CLOCK_SKEW_S * 1000 < pushedAt) return { ok: false, code: "stale-head" };
-  return { ok: true, viaApp: true };
+  const nowS = input.nowMs / 1000;
+  let beforePush = false;
+  for (const iat of att.iats) {
+    if (iat > labelS + CLOCK_SKEW_S || labelS - iat > SHIP_ATTESTATION_MAX_AGE_S) continue;
+    if (nowS - iat > SHIP_ATTESTATION_MAX_AGE_S) continue;
+    if (iat * 1000 <= removedAt) continue;
+    // It names the SHA, but an older push of this head can't be re-approved by replaying it.
+    if (iat * 1000 + CLOCK_SKEW_S * 1000 < pushedAt) {
+      beforePush = true;
+      continue;
+    }
+    return { ok: true, viaApp: true };
+  }
+  return { ok: false, code: beforePush ? "stale-head" : "label-via-app-unverified" };
 }
 
 const refuse = (code: MergePolicyCode, clearLabel = false): MergePolicyDecision => ({ action: "refuse", code, clearLabel });
@@ -383,13 +427,15 @@ export interface OriginEvidence {
 /**
  * Whose work the factory PR is (ADR-0021 §6: "for an issue the owner opened or labelled"). The owner's own issue or the
  * factory bot's, or one an owner put into the factory with a start label applied directly. A start label applied only
- * through an App doesn't make a stranger's issue owner-originated (the MCP server refuses that case anyway).
+ * through an App doesn't make a stranger's issue owner-originated. With `trustDirectLabels` false (the default while
+ * `performed_via_github_app` on label events is unverified, ADR-0025) no label can be proven direct, so only the
+ * issue's author counts.
  */
-export function issueOrigin(ev: OriginEvidence, ownerIds: readonly number[], factoryBotLogin: string): IssueOrigin {
+export function issueOrigin(ev: OriginEvidence, ownerIds: readonly number[], factoryBotLogin: string, trustDirectLabels: boolean): IssueOrigin {
   const a = ev.issueAuthor;
   if (a && isOwnerActor(a, ownerIds)) return "owner";
   if (a && a.type === "Bot" && a.login === factoryBotLogin) return "bot";
-  const direct = ev.labelEvents.some(
+  const direct = trustDirectLabels && ev.labelEvents.some(
     (e) => (START_LABEL_NAMES as readonly string[]).includes(e.label) && e.actor !== null && isOwnerActor(e.actor, ownerIds) && e.viaApp === false,
   );
   if (direct) return "owner-labelled";

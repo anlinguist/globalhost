@@ -91,6 +91,8 @@ interface ShipConfig {
   requireFactoryBranch: boolean;
   alwaysRequireVerdict: boolean;
   alwaysRequireAttestation: boolean;
+  /** The factory CI's check-run names, written in the workflow file: each must have succeeded on the head. */
+  ciChecks: string[];
 }
 
 function readConfig(env: Env): ShipConfig {
@@ -106,6 +108,11 @@ function readConfig(env: Env): ShipConfig {
   if (!pauseUrl.startsWith("https://")) throw new Error("ship: pause-url must be https");
   const method = (env.GLOBALHOST_MERGE_METHOD ?? "").trim() || "merge";
   if (method !== "merge" && method !== "squash" && method !== "rebase") throw new Error("ship: merge-method must be merge, squash or rebase");
+  const ciChecks = (env.GLOBALHOST_SHIP_CI_CHECKS ?? "")
+    .split(",")
+    .map((c) => c.trim())
+    .filter((c) => c !== "");
+  if (ciChecks.length === 0 || ciChecks.some((c) => c.length > 100)) throw new Error("ship: ci-checks must name the factory CI's check runs, comma-separated");
   const minutes = Number((env.GLOBALHOST_SHIP_WAIT_MINUTES ?? "").trim() || "20");
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error("ship: wait-minutes must be 0-60");
   const bool = (name: string, def: boolean) => {
@@ -126,14 +133,17 @@ function readConfig(env: Env): ShipConfig {
     waitMs: minutes * 60_000,
     requireFactoryBranch: bool("GLOBALHOST_REQUIRE_FACTORY_BRANCH", true),
     alwaysRequireVerdict: bool("GLOBALHOST_REQUIRE_VERDICT", false),
-    alwaysRequireAttestation: bool("GLOBALHOST_REQUIRE_ATTESTATION", false),
+    // Default on (ADR-0025): every ship needs the passkey until GitHub is seen to record performed_via_github_app on
+    // label events made through the owner App. "false" is an explicit opt-out in the workflow file.
+    alwaysRequireAttestation: bool("GLOBALHOST_REQUIRE_ATTESTATION", true),
+    ciChecks,
   };
 }
 
 // ---- GitHub shapes -------------------------------------------------------------------------------------------------
 
 const Actor = z.object({ id: z.number().int(), login: z.string(), type: z.string() });
-const App = z.object({ slug: z.string().optional() }).nullable();
+const App = z.object({ slug: z.string().optional(), id: z.number().int().optional() }).nullable();
 const RepoInfo = z.object({ default_branch: z.string().min(1) });
 const Pull = z.object({
   number: z.number().int().positive(),
@@ -165,7 +175,7 @@ const CheckRuns = z.object({
 });
 const CombinedStatus = z.object({ statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 const Rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
-const RequiredChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string() })) });
+const RequiredChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string(), integration_id: z.number().int().nullable().optional() })) });
 const BotUser = z.object({ id: z.number().int(), type: z.literal("Bot") });
 const LabelledIssue = z.object({ number: z.number().int().positive(), pull_request: z.unknown().optional() });
 const CheckRun = z.object({ id: z.number().int() });
@@ -206,7 +216,7 @@ async function originOf(gh: GitHubClient, cfg: ShipConfig, pull: PullT): Promise
     const labelEvents = events
       .filter((e) => e.event === "labeled" && e.label !== undefined)
       .map((e) => ({ label: e.label!.name, actor: e.actor, viaApp: viaApp(e) }));
-    return issueOrigin({ issueAuthor: issue.user, labelEvents, eventsComplete: complete }, cfg.ownerIds, cfg.factoryBotLogin);
+    return issueOrigin({ issueAuthor: issue.user, labelEvents, eventsComplete: complete }, cfg.ownerIds, cfg.factoryBotLogin, !cfg.alwaysRequireAttestation);
   } catch {
     return "unknown";
   }
@@ -253,11 +263,13 @@ async function checksOn(gh: GitHubClient, cfg: ShipConfig, sha: string, base: st
   const rules = await gh.request("GET", `/repos/${cfg.repo}/rules/branches/${encodeURIComponent(base)}`, undefined, Rules);
   const required = rules
     .filter((r) => r.type === "required_status_checks")
-    .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks.map((c) => c.context) ?? []);
+    .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
+    .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
   return summarizeChecks({
-    checkRuns: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null })),
+    checkRuns: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null })),
     statuses: status.statuses,
     required,
+    ciChecks: cfg.ciChecks,
     mergeAppSlug: cfg.mergeAppSlug,
   });
 }
@@ -281,7 +293,12 @@ interface Gathered {
   pull: PullT;
 }
 
-async function gather(gh: GitHubClient, cfg: ShipConfig, ctx: { defaultBranch: string; appActorIds: number[]; fetchImpl: typeof fetch }, n: number): Promise<Gathered> {
+async function gather(
+  gh: GitHubClient,
+  cfg: ShipConfig,
+  ctx: { defaultBranch: string; appActorIds: number[]; fetchImpl: typeof fetch; now: () => number },
+  n: number,
+): Promise<Gathered> {
   const pull = await gh.request("GET", `/repos/${cfg.repo}/pulls/${n}`, undefined, Pull);
   const sha = pull.head.sha;
   if (!SHA40.test(sha)) throw new Error("the PR's head isn't a SHA");
@@ -308,6 +325,7 @@ async function gather(gh: GitHubClient, cfg: ShipConfig, ctx: { defaultBranch: s
     requireFactoryBranch: cfg.requireFactoryBranch,
     alwaysRequireVerdict: cfg.alwaysRequireVerdict,
     alwaysRequireAttestation: cfg.alwaysRequireAttestation,
+    nowMs: ctx.now(),
     pr: {
       state: pull.state,
       merged: pull.merged,
@@ -482,6 +500,13 @@ async function shipOne(gh: GitHubClient, cfg: ShipConfig, ctx: OneCtx, n: number
       await removeShipLabel(gh, cfg.repo, n, `${MERGE_POLICY_CODES.behind}. Re-apply it once CI is green on the new head`);
       ctx.log(`ship: #${n} at ${short}: behind; branch update requested, ${SHIP_LABEL} removed`);
       return { pr: n, sha, action: "update-branch", code: d.code };
+    }
+    // Last look before the check passes: if the owner removed factory:ship while this run was reading, stop.
+    const labelsNow = await gh.request("GET", `/repos/${cfg.repo}/issues/${n}/labels?per_page=100`, undefined, z.array(z.object({ name: z.string() })));
+    if (!labelsNow.some((l) => l.name === SHIP_LABEL)) {
+      await check.set("completed", "failure", "Refused", summaryFor("label-removed", sha));
+      ctx.log(`ship: #${n} at ${short}: refused (label-removed just before merging)`);
+      return { pr: n, sha, action: "refuse", code: "label-removed" };
     }
     // merge: the check passes on this head only, and the merge is pinned to it.
     await check.set("completed", "success", "Owner ship on this head", summaryFor("ok", sha));

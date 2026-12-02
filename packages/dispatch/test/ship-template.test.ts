@@ -21,6 +21,9 @@ describe("globalhost-ship.yml template", () => {
   it("is one job per repo at a time, never cancelled, from the default branch only", () => {
     expect(workflow).toMatch(/concurrency:\n {2}group: globalhost-ship\n {2}cancel-in-progress: false\n/);
     expect(workflow).toContain("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
+    expect(workflow).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
+    // The job id matches the broker's job name for this workflow.
+    expect(workflow).toMatch(/\njobs:\n(?: {2}#.*\n)* {2}merge:\n/);
   });
 
   it("runs only the pinned factory action in the globalhost-merge environment, with OIDC and nothing else", () => {
@@ -43,7 +46,12 @@ describe("globalhost-ship.yml template", () => {
   });
 
   it("uses inputs the action declares", () => {
-    for (const input of ["owner-ids", "factory-app-slug", "owner-passkeys"]) expect(action).toContain(`\n  ${input}:\n`);
+    for (const input of ["owner-ids", "factory-app-slug", "owner-passkeys", "ci-checks", "require-attestation"]) {
+      expect(action).toContain(`\n  ${input}:\n`);
+      expect(workflow).toMatch(new RegExp(`\\n {10}${input}: `));
+    }
+    expect(workflow).toContain('require-attestation: "true"');
+    expect(action).toMatch(/require-attestation:\n(?: {4}.*\n)* {4}default: "true"/);
     expect(action).toMatch(/gate \| run \| observe \| review-gate \| review \| verify-owner-merge \| ship/);
   });
 });

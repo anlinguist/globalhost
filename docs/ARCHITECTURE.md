@@ -155,11 +155,11 @@ Each part's profile names a **deploy adapter** (PROFILES.md §3). Release runs i
 
 **Ship action (P2-04, ADR-0006 §4, ADR-0015 §10, ADR-0025).** The installed `globalhost-ship.yml` runs `globalhost dispatch ship` (`packages/action`, `step: ship`) from the default branch when an owner applies `factory:ship`, when a labelled PR gets a new push, when `globalhost-ci` completes on a factory PR, or by hand. It checks out no product-repo code. Its only GitHub token is the `globalhost-merge` App's, minted by the token broker for that job (`merge`, environment `globalhost-merge`). One run at a time per repo; each run sweeps every open PR labelled `factory:ship`. For each one it reads everything fresh and posts the required check `globalhost/merge-policy` on the head. The check passes, and the PR merges with GitHub's `sha` precondition, only when all of these hold (`evaluateMergePolicy` in core):
 - the owner's label is bound to the head: applied by a human owner after GitHub recorded the head's push, and not removed since;
-- a label made through a GitHub App (the MCP server) also has the owner's passkey attestation for that repo, PR and head, verified against the public key written in the workflow file, and a review verdict on the head with no escalations;
+- a label made through a GitHub App (the MCP server), or any label while `require-attestation` is on (the default), also has the owner's passkey attestation for that repo, PR and head, verified against the public key written in the workflow file, made shortly before the label and after any removal of it, and a review verdict on the head with no escalations. The attestation stops a stolen owner token; it doesn't stop a compromised MCP Worker, which chooses the challenge (ADR-0025 §4);
 - it's a factory PR whose issue the owner opened or started;
 - it isn't a draft and has no conflict;
 - the factory isn't paused (the public mirror);
-- every check on the head passed.
+- every check on the head passed, including each factory CI check named in the workflow file (`ci-checks`), and every ruleset-required context from the App the rule names.
 
 Pending checks are polled, then left to the next CI completion. A PR that's behind is updated, and the new head needs a new ship. Anything else fails the check with fixed text, and a label that can't count is removed. The merge App and this job are the only factory identity and code that merge.
 

@@ -38,6 +38,9 @@ function env(over: Record<string, string> = {}): Record<string, string> {
     GLOBALHOST_SHIP_FACTORY_APP_SLUG: "globalhost-ai",
     GLOBALHOST_OWNER_PASSKEYS: JSON.stringify([passkey.config]),
     GLOBALHOST_SHIP_WAIT_MINUTES: "0",
+    GLOBALHOST_SHIP_CI_CHECKS: "globalhost-ci",
+    // Most cases here exercise direct labels; the default (on) is tested on its own below.
+    GLOBALHOST_REQUIRE_ATTESTATION: "false",
     ...over,
   };
 }
@@ -45,7 +48,9 @@ function env(over: Record<string, string> = {}): Record<string, string> {
 async function run(s: Scenario, over: Record<string, string> = {}, deps: Partial<ShipDeps> = {}) {
   const gh = fakeGitHub(s);
   const lines: string[] = [];
-  const outcomes = await shipStep({ env: env(over), log: (l) => lines.push(l), fetchImpl: gh.fetchImpl, sleep: async () => undefined, ...deps });
+  const env0 = env(over);
+  for (const [k, v] of Object.entries(over)) if (v === "<unset>") delete env0[k];
+  const outcomes = await shipStep({ env: env0, log: (l) => lines.push(l), fetchImpl: gh.fetchImpl, sleep: async () => undefined, now: () => Date.parse(LABEL_AT) + 60_000, ...deps });
   const merges = gh.calls.filter((c) => c.method === "PUT" && c.path.endsWith("/merge"));
   const removed = gh.calls.some((c) => c.method === "DELETE" && c.path.includes("/labels/"));
   return { outcomes, calls: gh.calls, lines, merges, removed, checks: checkWrites(gh.calls) };
@@ -258,6 +263,82 @@ describe("ship: require-attestation", () => {
     s.prEvents = [{ event: "labeled", actor: OWNER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }];
     const withPasskey = await run(s, { GLOBALHOST_REQUIRE_ATTESTATION: "true" });
     expect(withPasskey.outcomes[0]).toMatchObject({ action: "merged" });
+  });
+});
+
+describe("ship: review fixes", () => {
+  it("requires the passkey for every ship by default (require-attestation unset)", async () => {
+    const direct = await run(scenario(), { GLOBALHOST_REQUIRE_ATTESTATION: "<unset>" });
+    expect(direct.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+    expect(direct.merges).toEqual([]);
+    expect((await run(await viaMcp(), { GLOBALHOST_REQUIRE_ATTESTATION: "<unset>" })).outcomes[0]).toMatchObject({ action: "merged" });
+  });
+
+  it("by default, a stranger's issue started with a 'direct' owner label isn't owner-originated", async () => {
+    const s = await viaMcp({ issue: { user: STRANGER } });
+    const r = await run(s, { GLOBALHOST_REQUIRE_ATTESTATION: "<unset>" });
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "untrusted-origin" });
+  });
+
+  it("removing the label cancels a pending MCP ship: an attestation older than the removal doesn't count", async () => {
+    const a = await passkey.attest({ iat: Date.parse("2026-12-02T10:50:00Z") / 1000 });
+    const via = { slug: "globalhost-owner" };
+    const s = await viaMcp(
+      {
+        prEvents: [
+          { event: "labeled", actor: OWNER, created_at: "2026-12-02T10:51:00Z", label: { name: "factory:ship" }, performed_via_github_app: via },
+          { event: "unlabeled", actor: OWNER, created_at: "2026-12-02T10:55:00Z", label: { name: "factory:ship" }, performed_via_github_app: null },
+          { event: "labeled", actor: OWNER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: via },
+        ],
+      },
+      a,
+    );
+    const r = await run(s);
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+    expect(r.merges).toEqual([]);
+  });
+
+  it("accepts any verified attestation for the head that fits the label, not only the newest", async () => {
+    const fits = await passkey.attest({});
+    const later = await passkey.attest({ iat: LABEL_S + 600 });
+    const s = await viaMcp({}, fits);
+    s.comments = [attestationComment(fits), attestationComment(later)];
+    expect((await run(s)).outcomes[0]).toMatchObject({ action: "merged" });
+  });
+
+  it("refuses an attestation more than 15 minutes old at merge time", async () => {
+    const r = await run(await viaMcp(), {}, { now: () => Date.parse(LABEL_AT) + 16 * 60_000 });
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+  });
+
+  it("refuses a label within a second of the head's push", async () => {
+    const r = await run(scenario({ activity: [{ after: HEAD, ref: "refs/heads/factory/issue-7", timestamp: "2026-12-02T10:59:59Z", activity_type: "push" }] }));
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "stale-head" });
+  });
+
+  it("waits while the factory CI hasn't run, even with another check green", async () => {
+    const r = await run(scenario({ checkRuns: [{ id: 1, name: "lint", status: "completed", conclusion: "success", app: { slug: "github-actions" } }], rules: [] }));
+    expect(r.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+    expect(r.merges).toEqual([]);
+  });
+
+  it("counts a required context only from the App the ruleset names", async () => {
+    const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "globalhost-ci", integration_id: 15368 }] } }];
+    const impostor = await run(scenario({ rules, checkRuns: [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "impostor", id: 7 } }] }));
+    expect(impostor.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+    const real = await run(scenario({ rules, checkRuns: [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions", id: 15368 } }] }));
+    expect(real.outcomes[0]).toMatchObject({ action: "merged" });
+  });
+
+  it("aborts if factory:ship is gone at the last look before merging", async () => {
+    const r = await run(scenario({ labelsAtMerge: [] }));
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "label-removed" });
+    expect(r.merges).toEqual([]);
+    expect(r.checks).toEqual([["completed", "failure"]]);
+  });
+
+  it("refuses to run without ci-checks", async () => {
+    await expect(run(scenario(), { GLOBALHOST_SHIP_CI_CHECKS: "" })).rejects.toThrow(/ci-checks/);
   });
 });
 

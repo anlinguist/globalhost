@@ -36,7 +36,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ship:
+  # Named like the token broker's job for this workflow (`merge`).
+  merge:
     # Cheap pre-filter only; the policy is in the step.
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -44,6 +45,7 @@ jobs:
            && (github.event.label.name == 'factory:ship'
                || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'factory:ship'))))
           || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+              && github.event.workflow_run.head_repository.full_name == github.repository
               && startsWith(github.event.workflow_run.head_branch, 'factory/issue-'))
           || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
@@ -62,9 +64,13 @@ jobs:
           # The owner's passkey public key(s), from the MCP server's `status` tool. Empty: ships confirmed through the
           # MCP server never count; only the owner's own factory:ship on GitHub does.
           owner-passkeys: ""
-          # "true": every ship needs the passkey, even a label GitHub reports as applied directly. Use it where the
-          # globalhost-owner App is installed until a real label event has shown GitHub records performed_via_github_app
-          # for it (PLAN P25-03, ADR-0025).
-          require-attestation: "false"
+          # The factory CI's check-run names (job names in globalhost-ci.yml), comma-separated: each must have
+          # succeeded on the head, so a fast check that's already green can't merge a head whose CI hasn't run.
+          ci-checks: verify
+          # Every ship needs the passkey, even a label GitHub reports as applied directly (ADR-0025). Opt out with
+          # "false" only where the globalhost-owner App isn't installed, or once a real label event made through it has
+          # shown GitHub records performed_via_github_app (PLAN P25-03). Opting out lets an owner's label on GitHub
+          # approve whatever the head is when it's applied.
+          require-attestation: "true"
         env:
           GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}

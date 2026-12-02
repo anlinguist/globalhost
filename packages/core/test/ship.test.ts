@@ -58,6 +58,8 @@ function input(over: Partial<MergePolicyInput> = {}, pr: Partial<MergePolicyInpu
     verdict: undefined,
     checks: { state: "success", failing: [], pending: [] },
     paused: false,
+    alwaysRequireAttestation: false,
+    nowMs: Date.parse(LABEL_AT) + 60_000,
     ...over,
   };
 }
@@ -65,7 +67,7 @@ function input(over: Partial<MergePolicyInput> = {}, pr: Partial<MergePolicyInpu
 const viaApp = (over: Partial<MergePolicyInput> = {}) =>
   input({
     events: [label({ viaApp: true })],
-    attestation: { status: "verified", iat: LABEL_S - 30 },
+    attestation: { status: "verified", iats: [LABEL_S - 30] },
     verdict: { sha: HEAD, verdict: "pass", escalations: false },
     ...over,
   });
@@ -85,6 +87,11 @@ describe("evaluateMergePolicy", () => {
       expect(d).toMatchObject({ action: "refuse", code: "stale-head", clearLabel: true });
     });
 
+    it("refuses a label within a second of the push (both records have one-second resolution)", () => {
+      expect(evaluateMergePolicy(input({ headPushedAt: "2026-12-02T10:59:59Z" })).code).toBe("stale-head");
+      expect(evaluateMergePolicy(input({ headPushedAt: "2026-12-02T10:59:58Z" })).action).toBe("merge");
+    });
+
     it("refuses a label in the same second as the push", () => {
       expect(evaluateMergePolicy(input({ headPushedAt: LABEL_AT })).code).toBe("stale-head");
     });
@@ -99,7 +106,7 @@ describe("evaluateMergePolicy", () => {
 
     it("refuses an attestation made before the head was pushed, even if it names this SHA", () => {
       // A force-push back to an approved SHA: the label is newer, but the passkey approved the head before the push.
-      const d = evaluateMergePolicy(viaApp({ headPushedAt: "2026-12-02T10:58:00Z", attestation: { status: "verified", iat: Date.parse("2026-12-02T10:50:00Z") / 1000 } }));
+      const d = evaluateMergePolicy(viaApp({ headPushedAt: "2026-12-02T10:58:00Z", attestation: { status: "verified", iats: [Date.parse("2026-12-02T10:50:00Z") / 1000] } }));
       expect(d.code).toBe("stale-head");
     });
   });
@@ -132,9 +139,28 @@ describe("evaluateMergePolicy", () => {
       expect(d).toMatchObject({ action: "merge", viaApp: true });
     });
 
+    it("refuses an attestation more than 15 minutes old when it would merge", () => {
+      const d = evaluateMergePolicy(viaApp({ nowMs: (LABEL_S - 30 + 15 * 60 + 1) * 1000 }));
+      expect(d).toMatchObject({ action: "refuse", code: "label-via-app-unverified", clearLabel: true });
+    });
+
+    it("accepts any verified attestation for the head that fits, not just the newest", () => {
+      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iats: [LABEL_S + 600, LABEL_S - 60] } })).action).toBe("merge");
+      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iats: [] } })).code).toBe("label-via-app-unverified");
+    });
+
+    it("a removal cancels a pending MCP ship: an attestation made before the label was removed doesn't count", () => {
+      const app = (action: "labeled" | "unlabeled", at: string) => label({ action, at, viaApp: true });
+      const events = [app("labeled", "2026-12-02T10:50:00Z"), app("unlabeled", "2026-12-02T10:55:00Z"), app("labeled", LABEL_AT)];
+      const before = Date.parse("2026-12-02T10:49:30Z") / 1000;
+      const after = Date.parse("2026-12-02T10:58:00Z") / 1000;
+      expect(evaluateMergePolicy(viaApp({ events, attestation: { status: "verified", iats: [before] } })).code).toBe("label-via-app-unverified");
+      expect(evaluateMergePolicy(viaApp({ events, attestation: { status: "verified", iats: [after] } })).action).toBe("merge");
+    });
+
     it("refuses an attestation made too long before the label, or after it", () => {
-      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iat: LABEL_S - 16 * 60 } })).code).toBe("label-via-app-unverified");
-      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iat: LABEL_S + 120 } })).code).toBe("label-via-app-unverified");
+      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iats: [LABEL_S - 16 * 60] } })).code).toBe("label-via-app-unverified");
+      expect(evaluateMergePolicy(viaApp({ attestation: { status: "verified", iats: [LABEL_S + 120] } })).code).toBe("label-via-app-unverified");
     });
 
     it("refuses when the label was removed after it was applied, or isn't on the PR now", () => {
@@ -225,34 +251,50 @@ describe("evaluateMergePolicy", () => {
 });
 
 describe("summarizeChecks", () => {
-  const run = (id: number, name: string, status: string, conclusion: string | null, appSlug: string | null = "github-actions") => ({ id, name, status, conclusion, appSlug });
+  const run = (id: number, name: string, status: string, conclusion: string | null, appSlug: string | null = "github-actions", appId: number | null = 15368) => ({ id, name, status, conclusion, appSlug, appId });
 
   it("passes when every check passed, ignoring the merge App's own check", () => {
-    const s = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success"), run(2, MERGE_POLICY_CHECK, "completed", "failure", "globalhost-merge")], statuses: [], required: [MERGE_POLICY_CHECK, "ci"], mergeAppSlug: "globalhost-merge" });
+    const s = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success"), run(2, MERGE_POLICY_CHECK, "completed", "failure", "globalhost-merge")], statuses: [], required: [{ context: MERGE_POLICY_CHECK }, { context: "ci" }], ciChecks: [], mergeAppSlug: "globalhost-merge" });
     expect(s.state).toBe("success");
   });
 
   it("counts a merge-policy check from any other App like any check", () => {
-    const s = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success"), run(2, MERGE_POLICY_CHECK, "in_progress", null, "globalhost-ai")], statuses: [], required: [], mergeAppSlug: "globalhost-merge" });
+    const s = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success"), run(2, MERGE_POLICY_CHECK, "in_progress", null, "globalhost-ai")], statuses: [], required: [], ciChecks: [], mergeAppSlug: "globalhost-merge" });
     expect(s.state).toBe("pending");
   });
 
   it("uses the newest run of a re-run check", () => {
-    expect(summarizeChecks({ checkRuns: [run(1, "ci", "completed", "failure"), run(5, "ci", "completed", "success")], statuses: [], required: [], mergeAppSlug: "m" }).state).toBe("success");
-    expect(summarizeChecks({ checkRuns: [run(5, "ci", "completed", "success"), run(6, "ci", "queued", null)], statuses: [], required: [], mergeAppSlug: "m" }).state).toBe("pending");
+    expect(summarizeChecks({ checkRuns: [run(1, "ci", "completed", "failure"), run(5, "ci", "completed", "success")], statuses: [], required: [], ciChecks: [], mergeAppSlug: "m" }).state).toBe("success");
+    expect(summarizeChecks({ checkRuns: [run(5, "ci", "completed", "success"), run(6, "ci", "queued", null)], statuses: [], required: [], ciChecks: [], mergeAppSlug: "m" }).state).toBe("pending");
   });
 
   it("fails on any failing conclusion or status, and waits for a missing required context", () => {
     for (const c of ["failure", "cancelled", "timed_out", "action_required", "stale", null]) {
-      expect(summarizeChecks({ checkRuns: [run(1, "ci", "completed", c)], statuses: [], required: [], mergeAppSlug: "m" }).state).toBe("failure");
+      expect(summarizeChecks({ checkRuns: [run(1, "ci", "completed", c)], statuses: [], required: [], ciChecks: [], mergeAppSlug: "m" }).state).toBe("failure");
     }
-    expect(summarizeChecks({ checkRuns: [], statuses: [{ context: "ext", state: "error" }], required: [], mergeAppSlug: "m" }).state).toBe("failure");
-    const missing = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success")], statuses: [], required: ["ci", "e2e"], mergeAppSlug: "m" });
+    expect(summarizeChecks({ checkRuns: [], statuses: [{ context: "ext", state: "error" }], required: [], ciChecks: [], mergeAppSlug: "m" }).state).toBe("failure");
+    const missing = summarizeChecks({ checkRuns: [run(1, "ci", "completed", "success")], statuses: [], required: [{ context: "ci" }, { context: "e2e" }], ciChecks: [], mergeAppSlug: "m" });
     expect(missing).toEqual({ state: "pending", failing: [], pending: ["e2e"] });
   });
 
+  it("needs every factory CI check to have succeeded: a fast green check and CI not yet queued isn't enough", () => {
+    const fast = summarizeChecks({ checkRuns: [run(1, "lint", "completed", "success")], statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "m" });
+    expect(fast).toEqual({ state: "pending", failing: [], pending: ["verify"] });
+    expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "skipped")], statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "m" }).state).toBe("pending");
+    expect(summarizeChecks({ checkRuns: [], statuses: [{ context: "verify", state: "success" }], required: [], ciChecks: ["verify"], mergeAppSlug: "m" }).state).toBe("pending");
+    expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success")], statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "m" }).state).toBe("success");
+  });
+
+  it("counts a required context only from the App the rule names", () => {
+    const fromOther = summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success", "impostor", 999)], statuses: [], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" });
+    expect(fromOther.state).toBe("pending");
+    const status = summarizeChecks({ checkRuns: [], statuses: [{ context: "verify", state: "success" }], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" });
+    expect(status.state).toBe("pending");
+    expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success")], statuses: [], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" }).state).toBe("success");
+  });
+
   it("is none with nothing on the head", () => {
-    expect(summarizeChecks({ checkRuns: [], statuses: [], required: [], mergeAppSlug: "m" }).state).toBe("none");
+    expect(summarizeChecks({ checkRuns: [], statuses: [], required: [], ciChecks: [], mergeAppSlug: "m" }).state).toBe("none");
   });
 });
 
@@ -274,19 +316,22 @@ describe("headPushTime", () => {
 describe("issueOrigin", () => {
   const bot = { id: 9001, type: "Bot", login: BOT };
   it("is the owner's or the bot's issue by author", () => {
-    expect(issueOrigin({ issueAuthor: OWNER, labelEvents: [], eventsComplete: true }, [1001], BOT)).toBe("owner");
-    expect(issueOrigin({ issueAuthor: bot, labelEvents: [], eventsComplete: true }, [1001], BOT)).toBe("bot");
+    expect(issueOrigin({ issueAuthor: OWNER, labelEvents: [], eventsComplete: true }, [1001], BOT, true)).toBe("owner");
+    expect(issueOrigin({ issueAuthor: bot, labelEvents: [], eventsComplete: true }, [1001], BOT, true)).toBe("bot");
   });
 
   it("is owner-labelled only for a start label an owner applied directly", () => {
     const stranger = { id: 2002, type: "User", login: "s" };
     const ev = (viaApp: boolean | null, label = "factory:build", actor: { id: number; type: string } = OWNER) => ({ issueAuthor: stranger, labelEvents: [{ label, actor, viaApp }], eventsComplete: true });
-    expect(issueOrigin(ev(false), [1001], BOT)).toBe("owner-labelled");
-    expect(issueOrigin(ev(true), [1001], BOT)).toBe("untrusted");
-    expect(issueOrigin(ev(null), [1001], BOT)).toBe("untrusted");
-    expect(issueOrigin(ev(false, "bug"), [1001], BOT)).toBe("untrusted");
-    expect(issueOrigin(ev(false, "factory:plan", stranger), [1001], BOT)).toBe("untrusted");
-    expect(issueOrigin({ ...ev(true), eventsComplete: false }, [1001], BOT)).toBe("unknown");
+    expect(issueOrigin(ev(false), [1001], BOT, true)).toBe("owner-labelled");
+    expect(issueOrigin(ev(true), [1001], BOT, true)).toBe("untrusted");
+    expect(issueOrigin(ev(null), [1001], BOT, true)).toBe("untrusted");
+    expect(issueOrigin(ev(false, "bug"), [1001], BOT, true)).toBe("untrusted");
+    expect(issueOrigin(ev(false, "factory:plan", stranger), [1001], BOT, true)).toBe("untrusted");
+    expect(issueOrigin({ ...ev(true), eventsComplete: false }, [1001], BOT, true)).toBe("unknown");
+    // Until performed_via_github_app is proven on label events, no start label counts as direct.
+    expect(issueOrigin(ev(false), [1001], BOT, false)).toBe("untrusted");
+    expect(issueOrigin({ issueAuthor: OWNER, labelEvents: [], eventsComplete: true }, [1001], BOT, false)).toBe("owner");
   });
 });
 
