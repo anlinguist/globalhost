@@ -61,6 +61,12 @@ config:
     - name: anlinguist/numu-know
       id: "338675328"
       defaultBranch: main
+  # Product repos whose default-branch globalhost-ship.yml `merge` job, in environment `globalhost-merge`, gets a
+  # globalhost-merge App token from the broker (P2-04, ADR-0025). Public repos only: their ruleset enforces the check.
+  globalhost-factory:mergeRepos:
+    - name: anlinguist/numu-know
+      id: "338675328"
+      defaultBranch: main
   # Whose pull_request events get preview credentials: the owner (anlinguist) and the factory App's bot user.
   globalhost-factory:previewActorIds: ["47403803", "350478808"]
   # Published by access-guard-image.yml on main (2b285c9); change only by PR.
