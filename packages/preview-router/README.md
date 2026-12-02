@@ -35,7 +35,7 @@ When Cloud Run has no such tag (the preview isn't deployed yet, or was torn down
 
 ### Other hosts on the zone
 
-The Worker route `*.globalhost.ai/*` catches every host, and the Worker 404s anything that isn't a preview. When a non-preview host lands (e.g. the PWA at `app.globalhost.ai`), carve it out of the route, either with a more specific route that has no Worker or a separate Worker. Otherwise this router will shadow it.
+The Worker route `*.globalhost.ai/*` catches every host, and the Worker 404s anything that isn't a preview. When a non-preview host lands (e.g. the PWA at `app.globalhost.ai`), carve it out with a more specific route: one with no Worker, or one to that host's own Worker. A Workers custom domain alone is not enough; the wildcard route still wins (`mcp.globalhost.ai` needed `mcp.globalhost.ai/*`). Otherwise this router will shadow it.
 
 The previews' Access application covers `*.globalhost.ai`, so a non-preview host also needs its own, more specific Access application. `mcp.globalhost.ai` has one with a bypass policy, because the MCP server authenticates callers itself (`infra/factory/src/previews.ts`). `ship.globalhost.ai` is a DNS-only CNAME to GitHub Pages, so neither Access nor this Worker sees it.
 

@@ -8,7 +8,13 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "mcp.globalhost.ai", "custom_domain": true }],
+  // The custom domain makes the DNS record and certificate. It does not beat the preview router's
+  // `*.globalhost.ai/*` zone route (checked live 2026-12-02), so the more specific zone route below
+  // sends this host to this Worker.
+  "routes": [
+    { "pattern": "mcp.globalhost.ai", "custom_domain": true },
+    { "pattern": "mcp.globalhost.ai/*", "zone_name": "globalhost.ai" }
+  ],
   "durable_objects": {
     "bindings": [{ "name": "STATE", "class_name": "McpState" }]
   },
