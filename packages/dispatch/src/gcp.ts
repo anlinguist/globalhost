@@ -32,6 +32,59 @@ const ListPageSchema = z.object({
 
 export const CONTROL_BUCKET = "globalhost-control";
 export const RUNS_BUCKET = "globalhost-runs";
+/** The world-readable pause mirror the MCP Worker reads (ADR-0021 §7; infra/factory). */
+export const PUBLIC_BUCKET = "globalhost-public";
+export const PAUSE_MIRROR_OBJECT = "pause.json";
+
+/**
+ * Writes `{ "paused": <bool> }` to the pause mirror, retrying. It uses the XML API so the object carries
+ * `Cache-Control: no-store` (readers must never see a cached "not paused"). Throws after the last attempt.
+ */
+export async function writePauseMirror(
+  token: AccessToken,
+  paused: boolean,
+  fetchImpl: typeof fetch = fetch,
+  opts: { attempts?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const attempts = opts.attempts ?? 3;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let last = "";
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const resp = await fetchImpl(`https://storage.googleapis.com/${PUBLIC_BUCKET}/${PAUSE_MIRROR_OBJECT}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json", "cache-control": "no-store" },
+        body: `${JSON.stringify({ paused })}\n`,
+      });
+      if (resp.ok) return;
+      last = `HTTP ${resp.status}`;
+    } catch (err) {
+      last = (err as Error).name;
+    }
+    if (i < attempts - 1) await sleep(500 * 2 ** i);
+  }
+  throw new Error(`couldn't write gs://${PUBLIC_BUCKET}/${PAUSE_MIRROR_OBJECT} (${last})`);
+}
+
+/**
+ * Pauses or resumes the factory: the public mirror first, then `state.json` (ADR-0021 §7). If the mirror can't
+ * be written, `state.json` is left alone. If `state.json` then fails on a resume, the mirror is put back to
+ * paused, so it's never less paused than the real flag for long.
+ */
+export async function setFactoryPaused(
+  token: AccessToken,
+  paused: boolean,
+  fetchImpl: typeof fetch = fetch,
+  opts: { now?: () => Date; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  await writePauseMirror(token, paused, fetchImpl, { sleep: opts.sleep });
+  try {
+    await new ControlPlane(new ObjectStore(token, fetchImpl), opts.now).setPaused(paused);
+  } catch (err) {
+    if (!paused) await writePauseMirror(token, true, fetchImpl, { sleep: opts.sleep }).catch(() => undefined);
+    throw err;
+  }
+}
 export const FACTORY_PROJECT = "globalhost-factory";
 
 export type AccessToken = () => Promise<string>;

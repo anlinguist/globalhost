@@ -194,6 +194,26 @@ export class GitHubReader {
     return resp;
   }
 
+  /** A write (POST/PATCH) with the owner's token, inside the same subrequest budget. */
+  async send<T>(method: "POST" | "PATCH", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
+    if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
+    const resp = await this.fetchImpl(`${API}${path}`, {
+      method,
+      redirect: "error",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${this.token}`,
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "globalhost-mcp",
+      },
+      body: JSON.stringify(body),
+    });
+    if (resp.status === 401) throw new TokenExpiredError();
+    if (!resp.ok) throw new GitHubError(path.split("?")[0]!, resp.status);
+    return schema.parse(await resp.json());
+  }
+
   user(): Promise<z.infer<typeof UserSchema>> {
     return this.get("/user", UserSchema);
   }

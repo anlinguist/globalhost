@@ -1,6 +1,6 @@
 // run.json and the agent's report.json. run.json is written by the harness (trusted). report.json is
 // written by the agent, so it's untrusted: it's parsed strictly, capped, and only ever shown as data.
-import { REVIEW_STATUSES, ReportedToolchainSchema, ReviewOutputSchema, ToolchainRecordSchema } from "@globalhost/core";
+import { REVIEW_STATUSES, ReportedToolchainSchema, ReviewOutputSchema, RunProvenanceSchema, ToolchainRecordSchema } from "@globalhost/core";
 import { z } from "zod";
 
 // Agent-written text is clipped, not rejected: one over-long check name shouldn't fail a run that did the work.
@@ -85,6 +85,11 @@ export const RunRecordSchema = z.object({
   toolchain: ToolchainRecordSchema.optional(),
   /** Harness-side problems with the outputs (missing, oversized, invalid). */
   problems: z.array(z.string()),
+  /**
+   * Whether owner actions behind this run were made through an App acting for the owner (ADR-0015 §7, ADR-0021
+   * §5). Stamped by the dispatcher, which reads it from GitHub; absent (local runs, older records) counts as tainted.
+   */
+  provenance: RunProvenanceSchema.optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 

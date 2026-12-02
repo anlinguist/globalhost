@@ -22,7 +22,8 @@ describe("streamable HTTP", () => {
     };
     expect(r.result.protocolVersion).toBe("2025-06-18");
     expect(r.result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(r.result.instructions).toContain("read-only");
+    expect(r.result.instructions).toContain("Read tools");
+    expect(r.result.instructions).toContain("only when the owner asked");
     expect(r.result.instructions).toContain("<untrusted");
     const other = (await (await mcp(env, world, access, "initialize", { protocolVersion: "1999-01-01" })).json()) as { result: { protocolVersion: string } };
     expect(other.result.protocolVersion).toBe("2025-11-25");

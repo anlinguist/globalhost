@@ -70,6 +70,7 @@ Removing the owner from the merge path removes a check that several existing gua
    - **Taint is a property of what a run could see, and it's set by the harness.** A run is tainted if its prompt contained fenced untrusted input, or if it had tools or egress that reach third-party-authored content (web fetch, vendor MCP, GitHub reads, open package registries).
      - To keep ordinary runs untainted, the harness checks out and installs from the lockfile before the agent starts. L3-eligible runs then get no package or GitHub egress (or only a proxy serving lockfile-pinned packages).
      - Taint carries forward: from planner to builder, from a draft to its approval, and across rounds.
+   - **Made through an App acting for the owner** (ADR-0021 §5): an issue, comment or start label with `performed_via_github_app` (the `globalhost-owner` MCP server) still passes the trust gate, but it taints the run and everything after it, so its PR is never L3-eligible; provenance the dispatcher can't read counts as tainted.
    - **Factory-derived input doesn't taint**, as long as it arrives as schema-validated structured fields and never as free text:
      - CI results: check name, conclusion, test ID, file:line, assertion;
      - review findings: file, line, category, code.

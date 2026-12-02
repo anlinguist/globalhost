@@ -3,7 +3,7 @@
 // GCS is reached through its JSON API with the function's own token from the metadata server, so
 // the only runtime dependency is the Functions Framework.
 import { cloudEvent, type CloudEvent } from "@google-cloud/functions-framework";
-import { applyBudgetNotification, parseBudgetNotification, type ControlStore } from "./pause.js";
+import { applyBudgetNotification, parseBudgetNotification, type ControlStore, type PauseMirror } from "./pause.js";
 
 interface PubSubEventData {
   message?: { data?: unknown };
@@ -60,12 +60,27 @@ export function gcsControlStore(bucket: string, object: string): ControlStore {
   };
 }
 
+/** The public pause mirror, written with the XML API so the object gets `Cache-Control: no-store`. */
+export function gcsPauseMirror(bucket: string, object: string): PauseMirror {
+  return {
+    async write(body) {
+      const res = await fetch(`https://storage.googleapis.com/${encodeURIComponent(bucket)}/${encodeURIComponent(object)}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json", "Cache-Control": "no-store" },
+        body,
+      });
+      if (!res.ok) throw new Error(`write mirror ${object}: HTTP ${res.status}`);
+    },
+  };
+}
+
 cloudEvent<PubSubEventData>("budgetPause", async (event: CloudEvent<PubSubEventData>) => {
   const notification = parseBudgetNotification(event.data?.message?.data);
   const store = gcsControlStore(env("CONTROL_BUCKET"), process.env.STATE_OBJECT ?? "state.json");
   const outcome = await applyBudgetNotification(store, notification, {
     expectedBudgetName: env("BUDGET_DISPLAY_NAME"),
     now: new Date(),
+    mirror: gcsPauseMirror(env("PUBLIC_BUCKET"), process.env.PAUSE_MIRROR_OBJECT ?? "pause.json"),
   });
   log(outcome === "paused" ? "WARNING" : "INFO", `budget notification: ${outcome}`, {
     costAmount: notification.costAmount,
