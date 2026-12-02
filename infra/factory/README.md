@@ -12,7 +12,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | WIF pool | `github` | **imported**, not created: it already exists from `infra/bootstrap/security-audit.sh`. `protect: true`. That script still owns the audit provider `github-actions` |
 | WIF provider | `github/globalhost-dispatch` | GitHub OIDC; condition pins `repository_owner_id` 47403803, the environment `globalhost`, and each configured repo ID on its default branch |
 | Service account | `globalhost-gh-dispatch` | the dispatcher (`sa:gh-dispatch`). Bucket- and secret-level roles only; impersonable only via `principalSet://…/attribute.dispatch/<repo id>@globalhost` |
-| Secret | `github-app-key` | no version: the owner adds it with `infra/github-app`. Authoritative IAM policy: only `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` can access it |
+| Secret | `github-app-key` | no version: the owner adds it with `infra/github-app`. Authoritative IAM policy: the token broker's identity (once `tokenBroker` is set) and, until `removeDirectAppKeyAccess` is true, `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` |
 | Budget | `globalhost-factory-monthly` | $25/month on this project, 40/80/100% → Pub/Sub `globalhost-budget-alerts` |
 | Function | `globalhost-budget-pause` | 2nd gen, Node 24, Pub/Sub trigger. At ≥100% writes `{ "paused": true }` to the public mirror `gs://globalhost-public/pause.json` (retried; a failure throws before `state.json` changes, so Pub/Sub retries), then sets `paused: true` in `gs://globalhost-control/state.json` with a generation-match write. Never un-pauses |
 | Bucket | `globalhost-public` | world-readable (`legacyObjectReader`: get, no list), holds only `pause.json` (`{ "paused": <bool> }`, `Cache-Control: no-store`) for the MCP Worker (ADR-0021 §7). Created by Pulumi as paused; after that only the pause and resume paths change it. No versioning; its only writer is the budget-pause identity, limited to that object |
@@ -24,7 +24,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 
 | Where | Resource | Notes |
 |---|---|---|
-| factory | AR `globalhost-images`, SA `globalhost-image-publisher`, WIF provider `globalhost-images` | `access-guard` image; only `access-guard-image.yml` on main can push (provider pins `job_workflow_ref`) |
+| factory | AR `globalhost-images`, SA `globalhost-image-publisher`, WIF provider `globalhost-images` | `access-guard` and `token-broker` images; only `access-guard-image.yml` and `token-broker-image.yml` on main can push (provider pins `job_workflow_ref`) |
 | factory | WIF provider `<product>-preview` per product | only `globalhost-preview.yml` on the repo's default branch (`job_workflow_ref`), in environment `preview-deploy` or `preview-screenshots`; `workflow_run` needs an actor in `previewActorIds` (owner + factory bot) |
 | `<product>-dev` | APIs, AR `previews` (untagged 1 day, all 30 days), SAs `preview-deployer`, `preview-screenshots`, `preview-runtime`, custom role `globalhostPreviewAuthDomains` | deployer: push, read `globalhost-images` (deploy checks the guard image), `run.developer` on its services, act as runtime, the custom role (`firebaseauth.configs.get/update`); screenshots: the token secrets and creating screenshot objects; runtime: `datastore.user` |
 | `<product>-dev` | bucket `<dev project>-previews` | public read by URL, not listable (PR comment screenshots, dev data only), deleted after 30 days |
@@ -61,7 +61,7 @@ Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` 
 | `globalhost-control` | `roles/storage.objectUser` | `reviews/<owner>/<name>/` (lowercased) and `spend/*/<owner>__<name>.json`, per listed repo | review claims and the PR ledger, and the day's spend shared with builders (compare-and-swap) |
 | `globalhost-control` | `roles/storage.objectViewer` | `state.json` | the kill switch, read-only |
 | `globalhost-runs` | `roles/storage.objectCreator` | `<owner>/<name>/reviews/` (lowercased), per listed repo | create-only review archive; no read, overwrite or delete |
-| secret `github-app-key` | `roles/secretmanager.secretAccessor` | — | mint the review-scoped installation token (`REVIEW_PERMISSIONS`). The key can mint any of the App's permissions, so that scoping is self-restraint (ADR-0018) |
+| secret `github-app-key` | `roles/secretmanager.secretAccessor` | — | mint the review-scoped installation token (`REVIEW_PERMISSIONS`). The key can mint any of the App's permissions, so that scoping is self-restraint (ADR-0018). Removed when `removeDirectAppKeyAccess` is true: the review job then gets its token from the broker |
 
 Nothing at project level, no lock objects, no other repo's review state. Renaming a product repo means updating its `reviewRepos` (and `dispatchRepos`) name, or the name conditions stop matching and reviews fail closed. The name must use GitHub's canonical casing (`gh api repos/<owner>/<name> --jq .full_name`). The `reviews/` and runs prefixes are lowercased, but the spend records (`spend/<day>/<owner>__<name>.json`, which builders share) keep `GITHUB_REPOSITORY`'s case, and IAM conditions can't compare case-insensitively. A mismatch fails closed: the review can't reserve its spend. It talks to Anthropic with its own GitHub OIDC token through its own federation rule (Console; environment `globalhost-review`).
 
@@ -99,6 +99,40 @@ Nothing at project level, and no secret. After `pulumi up`, set this repo's vari
 
 Nothing on a prod project or `globalhost-runs`, no images, no secret. After `pulumi up`, set this repo's variables `GCP_CLEANUP_WIF_PROVIDER` and `GCP_CLEANUP_SA` from `pulumi stack output cleanupWorkloadIdentityProvider` and `cleanupServiceAccount`. The job then dry-runs each night. Set `CLEANUP_APPLY` to `true` once a dry run has looked right.
 
+### Token broker (ADR-0022 §2, `src/broker.ts`, `packages/token-broker`)
+
+Created once `tokenBroker` (`{ image, appId }`) is set. The allowlist is derived from `dispatchRepos` (each repo's `dispatch` job) and `reviewRepos` (its `review` job), validated with the broker's own schema at `pulumi preview`, and passed to the service as `TOKEN_BROKER_CONFIG`.
+
+| Resource | Notes |
+|---|---|
+| SA `globalhost-token-broker` | the service's runtime identity. Its only grant: `secretAccessor` on `github-app-key` (in the secret's authoritative policy) |
+| Cloud Run `globalhost-token-broker` | image pinned by digest (`tokenBroker.image`, published by `token-broker-image.yml`), min 0 / max 2 instances, 16 requests per instance, 30 s timeout, 512 MiB with CPU only during requests. The App key comes in as a Secret Manager env reference (`latest`, read when an instance starts) |
+| `run.invoker` for `allUsers` | deliberate: the callers are GitHub-hosted runners with no Google identity, and the broker verifies every request's GitHub OIDC token and allowlist itself. Cloud Run IAM in front would mean a shared impersonable identity per job, which ADR-0022 removes |
+
+A job's token must match one allowlist entry exactly: `repository_id` (the key), `repository_owner_id`, `workflow_ref`, `job_workflow_ref`, the default branch's `ref`, an allowed `event_name`, the job's `environment`, and `runner_environment` = `github-hosted`. The token it returns covers only that repository (`repository_ids`) and only that job's permissions (`DISPATCH_PERMISSIONS` or `REVIEW_PERMISSIONS`, which mirror packages/dispatch). Each mint and refusal is one JSON log line in Cloud Logging (`message` = `minted` or `refused`) with the repository, run, job and reason, never the token or the JWT.
+
+Cost: nothing while idle (scale to zero, no minimum instances). Each mint is one short request, well inside Cloud Run's free tier at the factory's volume. The image is one more in `globalhost-images`, under its cleanup policy.
+
+#### Owner rollout (in order)
+
+Merging the code changes nothing live: `tokenBroker` is unset and no product repo sets `GLOBALHOST_TOKEN_BROKER_URL`, so the dispatcher and reviewer keep reading the key as before.
+
+1. `pulumi preview`, then `pulumi up`: updates the `globalhost-images` provider condition so `token-broker-image.yml` can publish (and the publisher's display name). Nothing else.
+2. Run the `token-broker-image` workflow on main (`workflow_dispatch`). Its summary prints the image digest.
+3. By PR, set in `Pulumi.prod.yaml`:
+   ```yaml
+   globalhost-factory:tokenBroker:
+     image: <digest from step 2>
+     appId: "<the App ID, same as the repo variable GLOBALHOST_APP_ID>"
+   ```
+   Then `pulumi preview` (expect: the SA, the service, its `allUsers` invoker binding, and the broker added to the `github-app-key` policy next to the dispatcher and reviewer) and `pulumi up`.
+4. Check it answers and refuses: a `POST` to `<tokenBrokerUrl>/token` with body `{"job":"dispatch"}` and no token returns `{"error":"invalid_token"}`, and Cloud Logging shows a `refused` line.
+5. In each product repo: re-render the installed `globalhost.yml` and `globalhost-review.yml` (they gain the `GLOBALHOST_TOKEN_BROKER_URL` line) and merge that, then set the repo variable `GLOBALHOST_TOKEN_BROKER_URL` to the stack output `tokenBrokerUrl`.
+6. Run one planner or builder and one review there. In the service's logs, confirm a `minted` line for job `dispatch` and one for `review`, each with that repo's `repository_id`.
+7. By PR, set `globalhost-factory:removeDirectAppKeyAccess: true`, then `pulumi up`. The `github-app-key` IAM policy must list only `globalhost-token-broker`.
+
+To roll back before step 7, delete the repo variable: the jobs go back to the key. After step 7, set the flag back to false and `pulumi up` first.
+
 ### Permissions of `sa:globalhost-gh-dispatch`
 
 | Scope | Role | Why |
@@ -106,7 +140,7 @@ Nothing on a prod project or `globalhost-runs`, no images, no secret. After `pul
 | `globalhost-control` | `roles/storage.objectUser` | read/write/delete `state.json`, spend records, lock objects, review claims and ledgers (compare-and-swap via generation match) |
 | `globalhost-runs` | `roles/storage.objectCreator` | archive run artifacts (no overwrite or delete) |
 | `globalhost-runs` | `roles/storage.objectViewer` | read run artifacts |
-| secret `github-app-key` | `roles/secretmanager.secretAccessor` | mint App installation tokens |
+| secret `github-app-key` | `roles/secretmanager.secretAccessor` | mint App installation tokens. Removed when `removeDirectAppKeyAccess` is true (the broker mints them then) |
 
 Nothing at project level. It does not talk to Anthropic: the dispatcher job authenticates there with its own GitHub OIDC token (ADR-0014).
 
@@ -163,7 +197,8 @@ In each product repo, create the GitHub environment `globalhost` and restrict it
 # gh-dispatch holds no project-level role (expect no output)
 gcloud projects get-iam-policy globalhost-factory --format=json \
   | jq -r '.bindings[] | select(.members[] | contains("globalhost-gh-dispatch")) | .role'
-# Only gh-dispatch and gh-review on the App key secret
+# The App key's readers: gh-dispatch and gh-review, plus the broker once tokenBroker is set; only the broker once
+# removeDirectAppKeyAccess is true
 gcloud secrets get-iam-policy github-app-key --project=globalhost-factory
 # Simulated 100% budget message flips paused (then resume by hand)
 gcloud pubsub topics publish globalhost-budget-alerts --project=globalhost-factory \

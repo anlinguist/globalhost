@@ -3,7 +3,8 @@
 # reply on a planned issue starts work. Owners are matched by immutable user ID from factory.yaml on the default branch.
 # Repo variables (identifiers, not secrets): ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_FEDERATION_RULE_ID,
 # ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA,
-# GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG.
+# GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG, and GLOBALHOST_TOKEN_BROKER_URL (optional: when set, the App token comes from the
+# token broker for this job's OIDC token instead of from the App key; ADR-0022).
 name: globalhost
 
 on:
@@ -61,7 +62,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      id-token: write # WIF: GCP as sa:globalhost-gh-dispatch, Anthropic via the dispatch federation rule
+      id-token: write # WIF: GCP as sa:globalhost-gh-dispatch, Anthropic via the dispatch federation rule, the token broker
     steps:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -79,6 +80,7 @@ jobs:
           GLOBALHOST_COMMENT: ${{ needs.gate.outputs.comment }}
           GLOBALHOST_APP_ID: ${{ vars.GLOBALHOST_APP_ID }}
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
+          GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}

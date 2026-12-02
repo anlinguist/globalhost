@@ -11,6 +11,7 @@ import { ReviewRecordSchema, type Finding, type ReviewOutput } from "@globalhost
 import { ReviewNotStartedError, ReviewRunError, ReviewRunSchema, type ManagedAgentsApi, type ReviewBundle, type ReviewRun, type ReviewSpec } from "@globalhost/runner";
 import { CONTROL_BUCKET, ControlPlane, ObjectStore, RUNS_BUCKET, reviewClaimObject } from "../src/gcp.js";
 import { parseRuns } from "../src/metrics.js";
+import { REVIEW_PERMISSIONS } from "../src/github.js";
 import { REVIEW_TOKEN_REUSE_MS, reviewStep, type ReviewDeps } from "../src/review.js";
 import { FakeCloud, OWNER, REPO, git, registry } from "./fakes.js";
 import { CI_RUN, ISSUE, PR, ciRun, eventFile, labelEvent, pull, routePull, workflowRunEvent } from "./review-fixtures.js";
@@ -576,6 +577,44 @@ describe("reviewStep: the review App token", () => {
     expect(mints()).toBe(1);
     const order = s.cloud.calls.map((c) => c.path);
     expect(order.indexOf("/app/installations/77/access_tokens")).toBeLessThan(order.findIndex((p) => /\/pulls\/\d+\/reviews/.test(p)));
+  });
+
+  it("gets the review token from the broker when GLOBALHOST_TOKEN_BROKER_URL is set, never reading the App key", async () => {
+    const run = stubRun(output());
+    const broker = "https://broker.example.run.app";
+    const s = setup({
+      start: run.fn,
+      env: {
+        GLOBALHOST_TOKEN_BROKER_URL: broker,
+        GITHUB_REPOSITORY_ID: "338675328",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "bearer",
+      },
+    });
+    delete s.deps.reviewToken;
+    s.cloud.raw.set("GET https://oidc.example/token?audience=globalhost-token-broker", () => Response.json({ value: "oidc" }));
+    s.cloud.raw.set(`POST ${broker}/token`, () =>
+      Response.json({ token: "review-app-token", expires_at: "x", permissions: REVIEW_PERMISSIONS, repository_id: "338675328", job: "review" }),
+    );
+    const out = await reviewStep(s.deps);
+    expect(out).toMatchObject({ outcome: "reviewed", posted: expect.any(Number) });
+    const paths = s.cloud.calls.map((c) => c.path);
+    expect(paths).toContain(`${broker}/token`);
+    expect(paths.some((p) => p.includes("secretmanager") || p.includes("/access_tokens"))).toBe(false);
+  });
+
+  it("fails before claiming when the broker refuses the review job", async () => {
+    const run = stubRun(output());
+    const broker = "https://broker.example.run.app";
+    const s = setup({
+      start: run.fn,
+      env: { GLOBALHOST_TOKEN_BROKER_URL: broker, GITHUB_REPOSITORY_ID: "338675328", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "b" },
+    });
+    delete s.deps.reviewToken;
+    s.cloud.raw.set("GET https://oidc.example/token?audience=globalhost-token-broker", () => Response.json({ value: "oidc" }));
+    s.cloud.raw.set(`POST ${broker}/token`, () => Response.json({ error: "not_allowed" }, { status: 403 }));
+    await expect(reviewStep(s.deps)).rejects.toThrow(/review App token.*token broker.*HTTP 403/);
+    await nothingClaimed(s, run);
   });
 
   it("mints again to post when the review outlasted the token's reuse window", async () => {

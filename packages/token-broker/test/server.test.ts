@@ -1,0 +1,174 @@
+import { generateKeyPairSync } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+import { MintError, type MintOptions } from "../src/github.js";
+import type { LogFields, Severity } from "../src/log.js";
+import { createBroker, MAX_BODY_BYTES } from "../src/server.js";
+import { CONFIG, NOW, NUMU, PUBLISH, RELATED, REVIEW, claims, close, listen, makeKey, reviewClaims, sign, signHs256WithPublicKey, staticKeys } from "./helpers.js";
+
+const key = makeKey("gh-1");
+const APP_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+const MINTED = "ghs_minted_token_value";
+
+interface Setup {
+  url: string;
+  mints: MintOptions[];
+  logs: { severity: Severity; message: string; fields: LogFields }[];
+}
+
+let servers: { close: () => Promise<void> }[] = [];
+afterEach(async () => {
+  await Promise.all(servers.map((s) => s.close()));
+  servers = [];
+});
+
+async function setup(mintImpl?: (o: MintOptions) => Promise<{ token: string; expiresAt: string; permissions: Record<string, string> }>): Promise<Setup> {
+  const s: Setup = { url: "", mints: [], logs: [] };
+  const broker = createBroker({
+    config: CONFIG,
+    keys: staticKeys(key),
+    appPrivateKey: APP_KEY,
+    now: () => NOW,
+    log: (severity, message, fields = {}) => s.logs.push({ severity, message, fields }),
+    mint:
+      mintImpl ??
+      (async (o) => {
+        s.mints.push(o);
+        return { token: MINTED, expiresAt: "2027-01-15T08:00:00Z", permissions: { ...o.permissions } };
+      }),
+  });
+  const port = await listen(broker.server);
+  servers.push({ close: () => close(broker.server) });
+  s.url = `http://127.0.0.1:${port}`;
+  return s;
+}
+
+async function post(s: Setup, token: string | undefined, body: unknown = { job: "dispatch" }, path = "/token", method = "POST") {
+  const res = await fetch(`${s.url}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(token === undefined ? {} : { authorization: `Bearer ${token}` }) },
+    ...(method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, unknown>, cache: res.headers.get("cache-control") };
+}
+
+describe("token broker", () => {
+  it("mints the dispatcher's token: its own repository by id, exactly PUBLISH permissions", async () => {
+    const s = await setup();
+    const r = await post(s, sign(key));
+    expect(r.status).toBe(200);
+    expect(r.cache).toBe("no-store");
+    expect(r.body).toEqual({ token: MINTED, expires_at: "2027-01-15T08:00:00Z", permissions: PUBLISH, repository_id: NUMU.id, job: "dispatch" });
+    expect(s.mints).toHaveLength(1);
+    expect(s.mints[0]!.repository.id).toBe(NUMU.id);
+    expect(s.mints[0]!.permissions).toEqual(PUBLISH);
+    expect(s.mints[0]!.appId).toBe("123456");
+  });
+
+  it("mints the reviewer's token with REVIEW permissions only (no contents)", async () => {
+    const s = await setup();
+    const r = await post(s, sign(key, reviewClaims()), { job: "review" });
+    expect(r.status).toBe(200);
+    expect(s.mints[0]!.permissions).toEqual(REVIEW);
+    expect(s.mints[0]!.permissions).not.toHaveProperty("contents");
+  });
+
+  it("logs every mint with the run's identity, never the token or the JWT", async () => {
+    const s = await setup();
+    const jwt = sign(key);
+    await post(s, jwt);
+    const minted = s.logs.find((l) => l.message === "minted");
+    expect(minted?.fields).toMatchObject({ job: "dispatch", repository_id: NUMU.id, run_id: "1234567890", event_name: "issue_comment" });
+    expect(minted?.fields.permissions).toBe("contents:write,issues:write,metadata:read,pull_requests:write");
+    const all = JSON.stringify(s.logs);
+    expect(all).not.toContain(MINTED);
+    expect(all).not.toContain(jwt.split(".")[2]);
+    expect(all).not.toContain(jwt.split(".")[1]);
+  });
+
+  it("AC: a numu-know workflow can't get a token for related", async () => {
+    const s = await setup();
+    // A validly signed token claiming related's repository_id from numu-know's workflow.
+    expect((await post(s, sign(key, claims({ repository_id: RELATED.id })))).status).toBe(403);
+    // There is no way to name a repository in the request: extra fields are ignored and the mint is numu-know's.
+    const r = await post(s, sign(key), { job: "dispatch", repository: RELATED.name, repository_id: RELATED.id });
+    expect(r.status).toBe(200);
+    expect(s.mints.map((m) => m.repository.id)).toEqual([NUMU.id]);
+  });
+
+  it.each([
+    ["HS256 alg confusion", () => signHs256WithPublicKey(key)],
+    ["alg none", () => `${Buffer.from('{"alg":"none","kid":"gh-1"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims())).toString("base64url")}.c2ln`],
+    ["wrong audience", () => sign(key, claims({ aud: "sts.amazonaws.com" }))],
+    ["wrong issuer", () => sign(key, claims({ iss: "https://evil.example" }))],
+    ["expired", () => sign(key, claims({ iat: NOW - 1000, nbf: NOW - 1000, exp: NOW - 100 }))],
+    ["not yet valid", () => sign(key, claims({ nbf: NOW + 600, exp: NOW + 900 }))],
+    ["unknown kid", () => sign(makeKey("rotated-away"))],
+    ["oversized", () => "a".repeat(9000)],
+    ["garbage", () => "not-a-jwt"],
+  ])("401s an invalid token: %s, and mints nothing", async (_name, token) => {
+    const s = await setup();
+    const r = await post(s, token());
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ error: "invalid_token" });
+    expect(s.mints).toEqual([]);
+  });
+
+  it.each([
+    ["another repo's id with a valid signature", claims({ repository_id: "1" }), "dispatch"],
+    ["a PR ref", claims({ ref: "refs/pull/5/merge" }), "dispatch"],
+    ["a reusable-workflow caller", claims({ workflow_ref: `${NUMU.name}/.github/workflows/caller.yml@refs/heads/main` }), "dispatch"],
+    ["a mismatched job_workflow_ref", claims({ job_workflow_ref: "x/y/.github/workflows/z.yml@refs/heads/main" }), "dispatch"],
+    ["a self-hosted runner", claims({ runner_environment: "self-hosted" }), "dispatch"],
+    ["pull_request_target on the dispatcher", claims({ event_name: "pull_request_target" }), "dispatch"],
+    ["the review job asking for dispatch permissions", reviewClaims(), "dispatch"],
+    ["an unlisted job", claims(), "publish"],
+  ])("403s %s", async (_name, c, job) => {
+    const s = await setup();
+    const r = await post(s, sign(key, c), { job });
+    expect(r.status).toBe(403);
+    expect(r.body).toEqual({ error: "not_allowed" });
+    expect(s.mints).toEqual([]);
+    expect(s.logs.find((l) => l.message === "refused")?.fields.status).toBe(403);
+  });
+
+  it("logs only the reason for an unverified token, nothing from its claims", async () => {
+    const s = await setup();
+    await post(s, sign(makeKey("unknown"), claims({ repository: "evil/injected" })));
+    expect(JSON.stringify(s.logs)).not.toContain("evil/injected");
+    expect(s.logs[0]!.fields).toEqual({ reason: "unknown_kid", job: "dispatch", status: 401 });
+  });
+
+  it("400s a missing, malformed or oversized body before looking at the token", async () => {
+    const s = await setup();
+    expect((await post(s, sign(key), "not json")).status).toBe(400);
+    expect((await post(s, sign(key), {})).status).toBe(400);
+    expect((await post(s, sign(key), { job: "Dispatch!" })).status).toBe(400);
+    expect((await post(s, sign(key), [])).status).toBe(400);
+    expect((await post(s, sign(key), { job: "dispatch", pad: "x".repeat(MAX_BODY_BYTES) })).status).toBe(400);
+    expect(s.mints).toEqual([]);
+  });
+
+  it("401s a missing or non-Bearer authorization header", async () => {
+    const s = await setup();
+    expect((await post(s, undefined)).status).toBe(401);
+    const res = await fetch(`${s.url}/token`, { method: "POST", headers: { authorization: `Basic ${sign(key)}` }, body: '{"job":"dispatch"}' });
+    expect(res.status).toBe(401);
+  });
+
+  it("serves only POST /token", async () => {
+    const s = await setup();
+    expect((await post(s, sign(key), undefined, "/token", "GET")).status).toBe(405);
+    expect((await post(s, sign(key), { job: "dispatch" }, "/token?x=1")).status).toBe(404);
+    expect((await post(s, sign(key), { job: "dispatch" }, "/")).status).toBe(404);
+  });
+
+  it("502s when the mint fails, without leaking why to the caller", async () => {
+    const s = await setup(async () => {
+      throw new MintError("installation_404");
+    });
+    const r = await post(s, sign(key));
+    expect(r.status).toBe(502);
+    expect(r.body).toEqual({ error: "mint_failed" });
+    expect(s.logs.find((l) => l.message === "mint failed")?.fields.reason).toBe("installation_404");
+  });
+});

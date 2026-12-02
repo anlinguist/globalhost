@@ -15,6 +15,8 @@ import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.j
 export const IMAGES_REPO = "globalhost-images";
 export const IMAGES_PROVIDER_ID = "globalhost-images";
 export const IMAGE_WORKFLOW = ".github/workflows/access-guard-image.yml";
+/** Every workflow allowed to publish images: each builds one factory image from this public repo. */
+export const IMAGE_WORKFLOWS = [IMAGE_WORKFLOW, ".github/workflows/token-broker-image.yml"] as const;
 /** The product repo's deploy/teardown workflow. It runs from the default branch (workflow_run, pull_request_target). */
 export const PREVIEW_WORKFLOW = ".github/workflows/globalhost-preview.yml";
 /** GitHub environments that pick the identity: deploying, and screenshotting (which runs a browser on PR code). */
@@ -63,7 +65,7 @@ export function serviceBaseHost(service: string, projectNumber: string, region: 
 const celList = (ids: readonly string[]) => `[${ids.map((id) => `'${id}'`).join(", ")}]`;
 
 /**
- * Only the factory repo's image workflow on main may push images. `job_workflow_ref` pins the workflow file, so
+ * Only the factory repo's image workflows on main may push images. `job_workflow_ref` pins the workflow files, so
  * another workflow on main (or a PR) can't mint this identity.
  */
 export function imagesProviderCondition(config: FactoryConfig, factoryRepoName: string): string {
@@ -71,7 +73,7 @@ export function imagesProviderCondition(config: FactoryConfig, factoryRepoName: 
     `assertion.repository_owner_id == '${config.githubOwnerId}'`,
     `assertion.repository_id == '${config.factoryRepoId}'`,
     `assertion.ref == 'refs/heads/main'`,
-    `assertion.job_workflow_ref == '${factoryRepoName}/${IMAGE_WORKFLOW}@refs/heads/main'`,
+    `assertion.job_workflow_ref in [${IMAGE_WORKFLOWS.map((w) => `'${factoryRepoName}/${w}@refs/heads/main'`).join(", ")}]`,
   ].join(" && ");
 }
 
@@ -120,7 +122,7 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       repositoryId: IMAGES_REPO,
       format: "DOCKER",
       // Every product's dev deployer and Cloud Run can read this repo: only images built from this public repo go here.
-      description: "Factory-built public images (access-guard), readable by every product's dev projects. Nothing private.",
+      description: "Factory-built public images (access-guard, token-broker), readable by every product's dev projects. Nothing private.",
       cleanupPolicyDryRun: false,
       // Tagged images are kept: the pinned accessGuardImage must never be deleted from under the services.
       cleanupPolicies: [
@@ -139,7 +141,7 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       workloadIdentityPoolId: pool.workloadIdentityPoolId,
       workloadIdentityPoolProviderId: IMAGES_PROVIDER_ID,
       displayName: "globalhost image publisher",
-      description: `Factory repo main, ${IMAGE_WORKFLOW} only -> sa:globalhost-image-publisher`,
+      description: "Factory repo main, the *-image.yml workflows only -> sa:globalhost-image-publisher",
       oidc: { issuerUri: "https://token.actions.githubusercontent.com" },
       attributeMapping: {
         "google.subject": "assertion.sub",
@@ -155,7 +157,7 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     {
       project,
       accountId: "globalhost-image-publisher",
-      displayName: "globalhost image publisher (access-guard-image.yml on main)",
+      displayName: "globalhost image publisher (*-image.yml on main)",
       description: "Pushes to Artifact Registry globalhost-images. Nothing else.",
     },
     afterApis,

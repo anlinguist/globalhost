@@ -88,6 +88,19 @@ export const CloudflareConfigSchema = z
   .strict();
 export type CloudflareConfig = z.infer<typeof CloudflareConfigSchema>;
 
+/** The token broker (ADR-0022 §2, `src/broker.ts`). Its service is created once this is set. */
+export const TokenBrokerConfigSchema = z
+  .object({
+    /** Published by token-broker-image.yml on main; change only by PR. */
+    image: z
+      .string()
+      .regex(/^[a-z0-9-]+-docker\.pkg\.dev\/[a-z0-9-]+\/[a-z0-9-]+\/token-broker@sha256:[a-f0-9]{64}$/, "expected a token-broker image pinned by digest"),
+    /** The factory GitHub App's ID (not a secret: product repos hold it as the variable GLOBALHOST_APP_ID). */
+    appId: numericId,
+  })
+  .strict();
+export type TokenBrokerConfig = z.infer<typeof TokenBrokerConfigSchema>;
+
 export const FactoryConfigSchema = z
   .object({
     project: projectId,
@@ -118,6 +131,13 @@ export const FactoryConfigSchema = z
      * Enforced in the WIF provider condition, so a PR from anyone else gets no GCP credentials at all.
      */
     previewActorIds: z.array(numericId).default([]),
+    tokenBroker: TokenBrokerConfigSchema.optional(),
+    /**
+     * Rollout flag (ADR-0022 §2): when true, sa:gh-dispatch and the reviewer lose `secretAccessor` on `github-app-key`
+     * and the broker is its only reader. Flip it only after both jobs have been seen minting through the broker
+     * (README, "Token broker").
+     */
+    removeDirectAppKeyAccess: z.boolean().default(false),
     /** `<region>-docker.pkg.dev/...@sha256:<digest>`; preview services are created once it is set. */
     accessGuardImage: z
       .string()
@@ -158,6 +178,9 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
     if (!d || d.name !== r.name || d.defaultBranch !== r.defaultBranch) {
       throw new Error(`reviewRepos: ${r.name} must match a dispatchRepos entry (name, id and default branch)`);
     }
+  }
+  if (config.removeDirectAppKeyAccess && !config.tokenBroker) {
+    throw new Error("removeDirectAppKeyAccess needs tokenBroker: without it nothing could mint App tokens");
   }
   // A separate environment is the point (ADR-0018): sharing one would let either job's token reach both identities.
   if (config.reviewEnvironment === config.dispatchEnvironment) throw new Error("reviewEnvironment must differ from dispatchEnvironment");
