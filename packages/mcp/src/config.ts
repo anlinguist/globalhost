@@ -94,7 +94,9 @@ export interface Config {
   allowedOrigins: Set<string>;
 }
 
-export class ConfigError extends Error {}
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
 
 export function loadConfig(env: Env): Config {
   const origin = z.url({ protocol: /^https$/ }).safeParse(env.PUBLIC_ORIGIN ?? "");

@@ -199,8 +199,13 @@ export async function safeHandle(req: Request, env: Env, deps: Deps): Promise<Re
   }
 }
 
+/** The production deps. Exported so tests pin the wiring (redirects refused) without a live network. */
+export function productionDeps(ctx: ExecutionContextLike, base: FetchLike = (i, init) => fetch(i, init)): Deps {
+  return { fetch: noRedirectFetch(base), now: Date.now, log: defaultLog, waitUntil: (p) => ctx.waitUntil(p) };
+}
+
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
-    return safeHandle(req, env, { fetch: noRedirectFetch((i, init) => fetch(i, init)), now: Date.now, log: defaultLog, waitUntil: (p) => ctx.waitUntil(p) });
+    return safeHandle(req, env, productionDeps(ctx));
   },
 };

@@ -9,6 +9,7 @@ const WEB = "https://github.com";
 export const MAX_USER_TOKEN_S = 8 * 3600;
 
 export class GitHubError extends Error {
+  override name = "GitHubError";
   constructor(
     readonly path: string,
     readonly status: number,
@@ -154,7 +155,9 @@ export const RepoSchema = z.object({ full_name: z.string(), private: z.boolean()
 export type Repo = z.infer<typeof RepoSchema>;
 
 /** Thrown when GitHub says the user token is no longer good. */
-export class TokenExpiredError extends Error {}
+export class TokenExpiredError extends Error {
+  override name = "TokenExpiredError";
+}
 
 export class GitHubReader {
   /** Subrequest budget per tool call: Workers' free plan allows 50 per request. */

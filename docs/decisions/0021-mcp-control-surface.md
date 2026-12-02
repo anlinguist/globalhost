@@ -91,7 +91,7 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
    - Every write tool reads it and fails closed if it can't.
    - The dispatcher keeps checking the real flag, so a run can't start while paused either way.
 8. **Rate limits:** write tools share a Workers rate limit of 30 per hour. `ship` is limited to 5 per hour.
-9. **Audit:** the durable record is GitHub, since every write is an owner-attributed GitHub event that names `globalhost-owner`. Worker logs are structured JSON (tool, repo, number, outcome) and never include tokens or tool text.
+9. **Audit:** the durable record is GitHub, since every write is an owner-attributed GitHub event that names `globalhost-owner`. Worker logs are structured JSON (tool, repo, number, outcome) and never include tokens or tool text. One exception: an uncaught error is also written with `console.error`, message and stack, as Workers would log an uncaught exception anyway. The errors that can escape carry paths and statuses, never tokens or tool text.
 
 ## Consequences
 
