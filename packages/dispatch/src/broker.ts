@@ -14,6 +14,11 @@ export const BROKER_URL_ENV = "GLOBALHOST_TOKEN_BROKER_URL";
 export type BrokerJob = "dispatch" | "review";
 
 const TIMEOUT_MS = 30_000;
+/** Retries after the first attempt, on 429, 5xx and network errors only. */
+export const BROKER_RETRIES = 3;
+/** First backoff; doubled each retry, plus up to 100% jitter (about 1 s, 2 s, 4 s on average). */
+export const BROKER_BACKOFF_MS = 700;
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const BrokerResponse = z.object({
   token: z.string().min(1),
@@ -55,19 +60,37 @@ export interface BrokerTokenOptions {
   expected: Readonly<Record<string, "read" | "write">>;
   env: Env;
   fetchImpl?: typeof fetch;
+  /** Test seam for the retry backoff. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
-export async function brokerInstallationToken({ url, job, expected, env, fetchImpl = fetch }: BrokerTokenOptions): Promise<string> {
+export async function brokerInstallationToken({ url, job, expected, env, fetchImpl = fetch, sleep }: BrokerTokenOptions): Promise<string> {
   const repoId = env.GITHUB_REPOSITORY_ID;
   if (!repoId || !/^[1-9][0-9]{0,19}$/.test(repoId)) throw new Error("GITHUB_REPOSITORY_ID is not set");
   const oidc = await githubActionsIdentity(env as NodeJS.ProcessEnv, fetchImpl, BROKER_AUDIENCE)();
-  const resp = await fetchImpl(new URL("token", url.href.endsWith("/") ? url : `${url.href}/`), {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-    headers: { authorization: `Bearer ${oidc}`, "content-type": "application/json" },
-    body: JSON.stringify({ job }),
-  });
+  const target = new URL("token", url.href.endsWith("/") ? url : `${url.href}/`);
+  const call = () =>
+    fetchImpl(target, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { authorization: `Bearer ${oidc}`, "content-type": "application/json" },
+      body: JSON.stringify({ job }),
+    });
+  // A cold start, a 429 or a 5xx is retried with backoff; a 4xx refusal never is, and nothing falls back to the key.
+  let resp: Response | undefined;
+  for (let attempt = 0; ; attempt++) {
+    let transient: string;
+    try {
+      resp = await call();
+      if (resp.status !== 429 && resp.status < 500) break;
+      transient = `HTTP ${resp.status}`;
+    } catch (err) {
+      transient = (err as Error).name || "network error";
+    }
+    if (attempt >= BROKER_RETRIES) throw new Error(`token broker unavailable for the ${job} job after ${attempt + 1} attempts: ${transient}`);
+    await (sleep ?? defaultSleep)(BROKER_BACKOFF_MS * 2 ** attempt * (1 + Math.random()));
+  }
   // Only the status: the broker's refusal reasons are in its own log.
   if (!resp.ok) throw new Error(`token broker refused the ${job} job: HTTP ${resp.status}`);
   const parsed = BrokerResponse.safeParse(await resp.json().catch(() => undefined));

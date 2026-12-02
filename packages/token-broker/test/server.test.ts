@@ -2,7 +2,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { MintError, type MintOptions } from "../src/github.js";
 import type { LogFields, Severity } from "../src/log.js";
-import { createBroker, MAX_BODY_BYTES } from "../src/server.js";
+import http from "node:http";
+import { createBroker, MAX_BODY_BYTES, MAX_IN_FLIGHT } from "../src/server.js";
 import { CONFIG, NOW, NUMU, PUBLISH, RELATED, REVIEW, claims, close, listen, makeKey, reviewClaims, sign, signHs256WithPublicKey, staticKeys } from "./helpers.js";
 
 const key = makeKey("gh-1");
@@ -28,6 +29,7 @@ async function setup(mintImpl?: (o: MintOptions) => Promise<{ token: string; exp
     keys: staticKeys(key),
     appPrivateKey: APP_KEY,
     now: () => NOW,
+    bodyDeadlineMs: 300,
     log: (severity, message, fields = {}) => s.logs.push({ severity, message, fields }),
     mint:
       mintImpl ??
@@ -170,5 +172,98 @@ describe("token broker", () => {
     expect(r.status).toBe(502);
     expect(r.body).toEqual({ error: "mint_failed" });
     expect(s.logs.find((l) => l.message === "mint failed")?.fields.reason).toBe("installation_404");
+  });
+});
+
+/** A raw request that sends its headers and `partial` of a declared 100-byte body, then stalls or aborts. */
+function partialRequest(s: Setup, partial: string, opts: { abortAfterMs?: number; token?: string } = {}) {
+  return new Promise<{ status: number | undefined; aborted: boolean }>((resolve) => {
+    const req = http.request(`${s.url}/token`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${opts.token ?? sign(key)}`, "content-type": "application/json", "content-length": "100" },
+    });
+    req.on("response", (res) => {
+      res.resume();
+      resolve({ status: res.statusCode, aborted: false });
+    });
+    req.on("error", () => resolve({ status: undefined, aborted: true }));
+    req.write(partial);
+    if (opts.abortAfterMs !== undefined) setTimeout(() => req.destroy(), opts.abortAfterMs);
+  });
+}
+
+describe("token broker under abuse", () => {
+  it("401s a non-JWT-shaped bearer before reading the body", async () => {
+    const s = await setup();
+    // A body that never finishes: refused at once anyway, because the header is checked first.
+    const r = await partialRequest(s, '{"job":', { token: "not-a-jwt" });
+    expect(r.status).toBe(401);
+    expect(s.logs.filter((l) => l.message === "refused").map((l) => l.fields.reason)).toEqual(["no_bearer"]);
+  });
+
+  it("400s a body that stalls past its own deadline, well before requestTimeout", async () => {
+    const s = await setup();
+    const started = Date.now();
+    const r = await partialRequest(s, '{"job":');
+    expect(r.status).toBe(400);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(s.logs.find((l) => l.message === "refused")?.fields.reason).toBe("body_timeout");
+    expect(s.mints).toEqual([]);
+  });
+
+  it("releases the slot when a client aborts mid-body, so aborted requests can't use up MAX_IN_FLIGHT", async () => {
+    const s = await setup();
+    for (let i = 0; i < MAX_IN_FLIGHT + 4; i++) await partialRequest(s, '{"jo', { abortAfterMs: 10 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.logs.filter((l) => l.fields.reason === "aborted").length).toBe(MAX_IN_FLIGHT + 4);
+    expect((await post(s, sign(key))).status).toBe(200);
+  });
+
+  it("503s past MAX_IN_FLIGHT concurrent mints, then serves again", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const s = await setup(async (o) => {
+      await gate;
+      return { token: MINTED, expiresAt: "x", permissions: { ...o.permissions } };
+    });
+    const held = Array.from({ length: MAX_IN_FLIGHT }, () => post(s, sign(key)));
+    await new Promise((r) => setTimeout(r, 100));
+    const busy = await post(s, sign(key));
+    expect(busy.status).toBe(503);
+    expect(busy.body).toEqual({ error: "busy" });
+    release();
+    expect((await Promise.all(held)).map((r) => r.status)).toEqual(Array(MAX_IN_FLIGHT).fill(200));
+    expect((await post(s, sign(key))).status).toBe(200);
+  });
+
+  it("logs unauthenticated refusals at DEBUG, with a count by reason at most once a minute", async () => {
+    let t = 1_000_000;
+    const logs: { severity: Severity; message: string; fields: LogFields }[] = [];
+    const broker = createBroker({
+      config: CONFIG,
+      keys: staticKeys(key),
+      appPrivateKey: APP_KEY,
+      now: () => NOW,
+      nowMs: () => t,
+      log: (severity, message, fields = {}) => logs.push({ severity, message, fields }),
+      mint: async () => ({ token: MINTED, expiresAt: "x", permissions: {} }),
+    });
+    const port = await listen(broker.server);
+    servers.push({ close: () => close(broker.server) });
+    const s: Setup = { url: `http://127.0.0.1:${port}`, mints: [], logs: [] };
+    await post(s, "garbage");
+    await post(s, sign(makeKey("unknown")));
+    await post(s, sign(makeKey("unknown")));
+    t += 60_000;
+    await post(s, signHs256WithPublicKey(key));
+    expect(logs.filter((l) => l.message === "refused").every((l) => l.severity === "DEBUG")).toBe(true);
+    const summaries = logs.filter((l) => l.message === "refusals");
+    expect(summaries.map((l) => [l.severity, l.fields])).toEqual([
+      ["WARNING", { "401:no_bearer": 1 }],
+      ["WARNING", { "401:unknown_kid": 2, "401:unsupported_alg": 1 }],
+    ]);
+    // A 403 needs a GitHub-signed token for our audience: still its own WARNING line.
+    await post(s, sign(key, claims({ ref: "refs/pull/1/merge" })));
+    expect(logs.at(-1)).toMatchObject({ severity: "WARNING", message: "refused", fields: { reason: "bad_ref", status: 403 } });
   });
 });

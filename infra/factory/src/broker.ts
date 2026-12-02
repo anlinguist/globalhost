@@ -6,8 +6,9 @@
 // of their own. Requiring Cloud Run IAM would mean giving each job a service account it can impersonate just to mint
 // an ID token for this service, which is the shared-identity shape this ADR removes. So the service is public
 // (`allUsers` may invoke) and is its own gate: it verifies the OIDC token's signature, issuer, audience and times and
-// matches the claims against the allowlist below before it touches the key. It has no other endpoint. Abuse is
-// bounded by scale-to-zero, two instances and a per-instance request cap; a refused request costs a few ms.
+// matches the claims against the allowlist below before it touches the key. It has no other endpoint. Under a flood,
+// CPU time is bounded by two instances and a per-instance request cap, and 4xx logs are excluded from ingestion, but
+// Cloud Run's per-request charge is not bounded (README "Token broker", cost; ADR-0022 §2 as built).
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import { parseBrokerConfig, type BrokerConfig, type BrokerConfigInput, type Permissions } from "@globalhost/token-broker";
@@ -17,6 +18,17 @@ import { REVIEW_WORKFLOW } from "./reviews.js";
 export const BROKER_SERVICE = "globalhost-token-broker";
 export const BROKER_ACCOUNT_ID = "globalhost-token-broker";
 export const BROKER_MAX_INSTANCES = 2;
+export const APP_KEY_MOUNT = "/secrets";
+export const APP_KEY_FILE = "github-app-key.pem";
+
+/** Cloud Logging filter for what the broker's exclusion drops (see createTokenBrokerService). */
+export function brokerLogExclusionFilter(): string {
+  return [
+    `resource.type="cloud_run_revision"`,
+    `resource.labels.service_name="${BROKER_SERVICE}"`,
+    `((log_id("run.googleapis.com/requests") AND httpRequest.status>=400 AND httpRequest.status<500) OR severity=DEBUG)`,
+  ].join(" AND ");
+}
 
 /** The installed dispatcher workflow (templates/.github/workflows/globalhost.yml): its `dispatch` job. */
 export const DISPATCH_WORKFLOW = ".github/workflows/globalhost.yml";
@@ -115,15 +127,17 @@ export function createTokenBrokerService({ config, identity, appKeySecretId, dep
         scaling: { minInstanceCount: 0, maxInstanceCount: BROKER_MAX_INSTANCES },
         maxInstanceRequestConcurrency: 16,
         timeout: "30s",
+        // The App key as a file, read once at startup (never an env var, so never in /proc/self/environ).
+        volumes: [{ name: "app-key", secret: { secret: appKeySecretId, items: [{ version: "latest", path: APP_KEY_FILE }] } }],
         containers: [
           {
             image: broker.image,
             ports: { containerPort: 8080 },
             envs: [
               { name: "TOKEN_BROKER_CONFIG", value: JSON.stringify(allowlist) },
-              // Resolved when an instance starts; the broker drops it from its environment once read.
-              { name: "GITHUB_APP_PRIVATE_KEY", valueSource: { secretKeyRef: { secret: appKeySecretId, version: "latest" } } },
+              { name: "GITHUB_APP_PRIVATE_KEY_FILE", value: `${APP_KEY_MOUNT}/${APP_KEY_FILE}` },
             ],
+            volumeMounts: [{ name: "app-key", mountPath: APP_KEY_MOUNT }],
             resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
           },
         ],
@@ -131,6 +145,15 @@ export function createTokenBrokerService({ config, identity, appKeySecretId, dep
     },
     { dependsOn },
   );
+  // A flood of the public endpoint shouldn't become a logging bill: drop this service's 4xx request logs and its
+  // DEBUG lines (per-request refusals of unauthenticated calls) before ingestion. Kept: 2xx/5xx request logs, the
+  // broker's mint lines, 403 refusals (they need a GitHub-signed token) and its once-a-minute refusal counts.
+  new gcp.logging.ProjectExclusion("token-broker-noise", {
+    project,
+    name: "globalhost-token-broker-noise",
+    description: "Token broker: 4xx request logs and DEBUG refusals of unauthenticated calls (ADR-0022 §2)",
+    filter: brokerLogExclusionFilter(),
+  });
   // Explicit and deliberate (see the top of this file): the broker authenticates every caller itself.
   new gcp.cloudrunv2.ServiceIamMember("token-broker-public", {
     project,

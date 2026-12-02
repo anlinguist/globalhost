@@ -106,12 +106,20 @@ Created once `tokenBroker` (`{ image, appId }`) is set. The allowlist is derived
 | Resource | Notes |
 |---|---|
 | SA `globalhost-token-broker` | the service's runtime identity. Its only grant: `secretAccessor` on `github-app-key` (in the secret's authoritative policy) |
-| Cloud Run `globalhost-token-broker` | image pinned by digest (`tokenBroker.image`, published by `token-broker-image.yml`), min 0 / max 2 instances, 16 requests per instance, 30 s timeout, 512 MiB with CPU only during requests. The App key comes in as a Secret Manager env reference (`latest`, read when an instance starts) |
+| Cloud Run `globalhost-token-broker` | image pinned by digest (`tokenBroker.image`, published by `token-broker-image.yml`), min 0 / max 2 instances, 16 requests per instance, 30 s timeout, 512 MiB with CPU only during requests. The App key is a Secret Manager volume (`latest`) at `/secrets/github-app-key.pem`, read once at startup; it is never an env var |
+| Logging exclusion `globalhost-token-broker-noise` | drops this service's 4xx request logs and its DEBUG lines (per-request refusals of unauthenticated calls) before ingestion |
 | `run.invoker` for `allUsers` | deliberate: the callers are GitHub-hosted runners with no Google identity, and the broker verifies every request's GitHub OIDC token and allowlist itself. Cloud Run IAM in front would mean a shared impersonable identity per job, which ADR-0022 removes |
 
-A job's token must match one allowlist entry exactly: `repository_id` (the key), `repository_owner_id`, `workflow_ref`, `job_workflow_ref`, the default branch's `ref`, an allowed `event_name`, the job's `environment`, and `runner_environment` = `github-hosted`. The token it returns covers only that repository (`repository_ids`) and only that job's permissions (`DISPATCH_PERMISSIONS` or `REVIEW_PERMISSIONS`, which mirror packages/dispatch). Each mint and refusal is one JSON log line in Cloud Logging (`message` = `minted` or `refused`) with the repository, run, job and reason, never the token or the JWT.
+A job's token must match one allowlist entry exactly: `repository_id` (the key), `repository_owner_id`, `workflow_ref`, `job_workflow_ref`, the default branch's `ref`, an allowed `event_name`, the job's `environment`, and `runner_environment` = `github-hosted`. The token it returns covers only that repository (`repository_ids`) and only that job's permissions (`DISPATCH_PERMISSIONS` or `REVIEW_PERMISSIONS`, which mirror packages/dispatch). Each mint is one JSON log line in Cloud Logging (`message` = `minted`) with the repository, run and job, never the token or the JWT. A 403 refusal (a real GitHub token that doesn't match) is a WARNING line of its own; refusals of unauthenticated calls (400, 401) are DEBUG, excluded from ingestion, and counted by reason in a `refusals` WARNING line at most once a minute.
 
-Cost: nothing while idle (scale to zero, no minimum instances). Each mint is one short request, well inside Cloud Run's free tier at the factory's volume. The image is one more in `globalhost-images`, under its cleanup policy.
+Repository names in `dispatchRepos`/`reviewRepos` must follow a rename. The broker restricts the token by ID, but finds the App installation by name (`GET /repos/<name>/installation`, with redirects refused, so GitHub's rename redirect isn't followed): a stale name fails closed with `mint_failed` until the config is updated.
+
+Cost (ADR-0022 §2, as built):
+
+- **Idle:** $0. It scales to zero with no minimum instances. Each real mint is one short request, inside Cloud Run's free tier at the factory's volume.
+- **Under a flood:** the endpoint is public, so anyone can send requests. CPU and memory time is bounded by 2 instances × 16 requests and the 2 s body deadline. Per-request charges are not bounded: roughly $0.40 per million requests beyond the free tier. 4xx request logs and per-request refusal lines are excluded from ingestion, so logging adds little.
+- **Outside budget-pause:** the budget's pause flag stops factory runs, not this service. To cut it off, set the service's ingress to internal only or remove the `allUsers` invoker binding (in the console, then by a PR here). Not max instances 0: in the Cloud Run v2 API that means the default limit, not none. App tokens then fail closed until it is restored.
+- The image is one more in `globalhost-images`, under its cleanup policy.
 
 #### Owner rollout (in order)
 

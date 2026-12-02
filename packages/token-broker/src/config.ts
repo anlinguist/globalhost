@@ -107,12 +107,16 @@ export interface Env {
 export interface RuntimeConfig {
   broker: BrokerConfig;
   port: number;
-  /** PEM, from the Cloud Run secret env var. */
+  /** PEM, read once from the Cloud Run secret volume (GITHUB_APP_PRIVATE_KEY_FILE). */
   appPrivateKey: string;
 }
 
-/** Reads and validates the container's environment. Throws ConfigError with a message that names no secret. */
-export function loadRuntimeConfig(env: Env): RuntimeConfig {
+/**
+ * Reads and validates the container's environment and reads the App key file once. The key is never in the
+ * environment (so not in /proc/self/environ or a child's env); the env var holds only its path. Throws ConfigError
+ * with a message that names no secret.
+ */
+export function loadRuntimeConfig(env: Env, readFile: (path: string) => string): RuntimeConfig {
   const raw = env.TOKEN_BROKER_CONFIG;
   if (!raw) throw new ConfigError("TOKEN_BROKER_CONFIG is not set");
   let json: unknown;
@@ -122,8 +126,15 @@ export function loadRuntimeConfig(env: Env): RuntimeConfig {
     throw new ConfigError("TOKEN_BROKER_CONFIG is not JSON");
   }
   const broker = parseBrokerConfig(json);
-  const key = env.GITHUB_APP_PRIVATE_KEY;
-  if (!key || !/-----BEGIN (RSA )?PRIVATE KEY-----/.test(key)) throw new ConfigError("GITHUB_APP_PRIVATE_KEY is missing or not a PEM private key");
+  const path = env.GITHUB_APP_PRIVATE_KEY_FILE;
+  if (!path || !path.startsWith("/")) throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE is not an absolute path");
+  let key: string;
+  try {
+    key = readFile(path);
+  } catch {
+    throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE can't be read");
+  }
+  if (!/-----BEGIN (RSA )?PRIVATE KEY-----/.test(key)) throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE is not a PEM private key");
   const port = Number(env.PORT ?? "8080");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError("PORT is not a port number");
   return { broker, port, appPrivateKey: key };

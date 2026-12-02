@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - packages/token-broker/**
+      - pnpm-lock.yaml # the image installs zod and the toolchain from it
       - .github/workflows/token-broker-image.yml
   workflow_dispatch:
 

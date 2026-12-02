@@ -1,4 +1,5 @@
 /** Container entrypoint: validate env, listen, drain on SIGTERM. */
+import { readFileSync } from "node:fs";
 import { ConfigError, GITHUB_OIDC_JWKS_URL, loadRuntimeConfig, type RuntimeConfig } from "./config.js";
 import { JwksCache } from "./jwks.js";
 import { jsonLogger } from "./log.js";
@@ -9,14 +10,13 @@ const SHUTDOWN_GRACE_MS = 8_000;
 
 let config: RuntimeConfig;
 try {
-  config = loadRuntimeConfig(process.env);
+  // The key is read once from the secret volume and kept in memory; it is never put in the environment.
+  config = loadRuntimeConfig(process.env, (path) => readFileSync(path, "utf8"));
 } catch (err) {
   const message = err instanceof ConfigError ? err.message : "invalid configuration";
   jsonLogger("ERROR", "token-broker refusing to start", { reason: "config", detail: message });
   process.exit(1);
 }
-// The key stays in this module's memory only; nothing later (or a child process) can read it from the environment.
-delete process.env.GITHUB_APP_PRIVATE_KEY;
 
 const keys = new JwksCache({ url: GITHUB_OIDC_JWKS_URL, log: jsonLogger });
 const broker = createBroker({ config: config.broker, keys, appPrivateKey: config.appPrivateKey, log: jsonLogger });

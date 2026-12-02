@@ -26,6 +26,10 @@ export interface BrokerDeps {
   log?: Logger;
   /** Seconds since epoch, for JWT checks. */
   now?: () => number;
+  /** Milliseconds since epoch, for the refusal summary. */
+  nowMs?: () => number;
+  /** Test seam; defaults to BODY_DEADLINE_MS. */
+  bodyDeadlineMs?: number;
   /** Test seam; defaults to a real mint against api.github.com. */
   mint?: (opts: MintOptions) => Promise<MintedToken>;
   fetch?: typeof globalThis.fetch;
@@ -39,18 +43,33 @@ export interface Broker {
 
 class BodyError extends Error {}
 
-function readBody(req: http.IncomingMessage): Promise<string> {
+/**
+ * Reads at most MAX_BODY_BYTES within `deadlineMs` (a body is a few bytes; a slow one is refused long before
+ * requestTimeout). Always settles: on end, on overflow, on the deadline, on error, or when the client goes away.
+ */
+function readBody(req: http.IncomingMessage, deadlineMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let done = false;
+    const settle = (err?: BodyError) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const timer = setTimeout(() => settle(new BodyError("body_timeout")), deadlineMs);
+    timer.unref();
     req.on("data", (c: Buffer) => {
       total += c.length;
       // Past the cap, stop keeping anything; the 400 goes out and the rest is drained (requestTimeout bounds it).
-      if (total > MAX_BODY_BYTES) reject(new BodyError("too_large"));
-      else chunks.push(c);
+      if (total > MAX_BODY_BYTES) settle(new BodyError("too_large"));
+      else if (!done) chunks.push(c);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", () => reject(new BodyError("read_error")));
+    req.on("end", () => settle());
+    req.on("error", () => settle(new BodyError(req.readableAborted ? "aborted" : "read_error")));
+    req.on("close", () => settle(new BodyError("aborted"))); // a no-op after `end`
   });
 }
 
@@ -65,7 +84,10 @@ function send(res: http.ServerResponse, status: number, body: Record<string, unk
   res.end(text);
 }
 
-const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/;
+/** `Bearer` and three base64url parts (the signature may be empty only so `alg: none` reaches the verifier's refusal). */
+const BEARER = /^Bearer ([A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{0,8192})$/;
+export const BODY_DEADLINE_MS = 2_000;
+export const SUMMARY_INTERVAL_MS = 60_000;
 const JOB = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function createBroker(deps: BrokerDeps): Broker {
@@ -89,20 +111,47 @@ export function createBroker(deps: BrokerDeps): Broker {
     }
   }
 
+  /**
+   * Refusals of unauthenticated requests (400, 401) are what a flood of the public endpoint produces, so each one is
+   * logged at DEBUG only (excluded from ingestion, infra/factory broker.ts) and a count by reason goes out at most
+   * once a minute. A 403 needs a real GitHub-signed token for our audience and stays a WARNING line of its own.
+   */
+  const refusals = new Map<string, number>();
+  let lastSummary = 0;
+  function refusedCheaply(fields: { reason: string; status: number; job?: string }) {
+    log("DEBUG", "refused", fields);
+    const key = `${fields.status}:${fields.reason}`;
+    refusals.set(key, (refusals.get(key) ?? 0) + 1);
+    const nowMs = (deps.nowMs ?? Date.now)();
+    if (nowMs - lastSummary >= SUMMARY_INTERVAL_MS) {
+      lastSummary = nowMs;
+      log("WARNING", "refusals", Object.fromEntries(refusals));
+      refusals.clear();
+    }
+  }
+
   async function mintFor(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // The header is checked before the body is read, so a request without a JWT-shaped bearer costs nothing more.
+    const auth = req.headers.authorization;
+    const bearer = typeof auth === "string" ? BEARER.exec(auth)?.[1] : undefined;
+    if (bearer === undefined) {
+      refusedCheaply({ reason: "no_bearer", status: 401 });
+      res.setHeader("connection", "close");
+      return send(res, 401, { error: "invalid_token" });
+    }
+
     let job: string;
     try {
-      const body: unknown = JSON.parse(await readBody(req));
+      const body: unknown = JSON.parse(await readBody(req, deps.bodyDeadlineMs ?? BODY_DEADLINE_MS));
       const name = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { job?: unknown }).job : undefined;
       if (typeof name !== "string" || !JOB.test(name)) throw new BodyError("bad_job");
       job = name;
     } catch (err) {
-      log("WARNING", "refused", { reason: err instanceof BodyError ? err.message : "bad_json", status: 400 });
-      return send(res, 400, { error: "bad_request" });
+      refusedCheaply({ reason: err instanceof BodyError ? err.message : "bad_json", status: 400 });
+      if (!res.destroyed) send(res, 400, { error: "bad_request" });
+      return;
     }
 
-    const auth = req.headers.authorization;
-    const bearer = typeof auth === "string" ? BEARER.exec(auth)?.[1] : undefined;
     const verified = await verifyGitHubOidc(bearer, {
       issuer: GITHUB_OIDC_ISSUER,
       audience: deps.config.audience,
@@ -111,7 +160,7 @@ export function createBroker(deps: BrokerDeps): Broker {
     });
     if (!verified.ok) {
       // Nothing from an unverified token is logged: only why it failed.
-      log("WARNING", "refused", { reason: verified.reason, job, status: 401 });
+      refusedCheaply({ reason: verified.reason, job, status: 401 });
       return send(res, 401, { error: "invalid_token" });
     }
 

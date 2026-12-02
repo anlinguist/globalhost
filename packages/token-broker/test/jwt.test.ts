@@ -71,7 +71,7 @@ describe("verifyGitHubOidc", () => {
   });
 
   it("refuses a wrong, missing or multi-valued audience", async () => {
-    for (const aud of ["sts.amazonaws.com", "https://github.com/anlinguist", "", undefined, [AUD, "other"], [], ["other"]]) {
+    for (const aud of ["sts.amazonaws.com", "https://github.com/anlinguist", "", undefined, [AUD, "other"], [], ["other"], 1, [1], { aud: AUD }, null]) {
       expect(await reason(sign(key, claims({ aud })))).toBe("bad_audience");
     }
   });
@@ -84,6 +84,7 @@ describe("verifyGitHubOidc", () => {
 
   it("refuses tokens not yet valid or issued in the future", async () => {
     expect(await reason(sign(key, claims({ nbf: NOW + 120, iat: NOW - 10 })))).toBe("not_yet_valid");
+    expect(await reason(sign(key, claims({ nbf: 99_999_999_999, iat: NOW - 10 })))).toBe("not_yet_valid");
     expect(await reason(sign(key, claims({ iat: NOW + 120, nbf: NOW - 10, exp: NOW + 400 })))).toBe("issued_in_future");
   });
 

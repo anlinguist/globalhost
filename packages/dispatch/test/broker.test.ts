@@ -1,6 +1,6 @@
 // The token broker client (ADR-0022 §2): when it's used, what it sends, and what it refuses to accept back.
 import { describe, expect, it } from "vitest";
-import { BROKER_AUDIENCE, brokerInstallationToken, brokerUrl } from "../src/broker.js";
+import { BROKER_AUDIENCE, BROKER_BACKOFF_MS, BROKER_RETRIES, brokerInstallationToken, brokerUrl } from "../src/broker.js";
 import { PUBLISH_PERMISSIONS, REVIEW_PERMISSIONS } from "../src/github.js";
 
 const OIDC_URL = "https://pipelines.actions.githubusercontent.com/oidc/token?api-version=2.0";
@@ -74,6 +74,47 @@ describe("brokerInstallationToken", () => {
     await expect(brokerInstallationToken({ url: new URL(BROKER), job: "dispatch", expected: PUBLISH_PERMISSIONS, env: ENV, fetchImpl: f.fetchImpl })).rejects.toThrow(
       "token broker refused the dispatch job: HTTP 403",
     );
+  });
+
+  describe("retries", () => {
+    const sequence = (steps: (number | "throw")[]) => {
+      let i = 0;
+      return fake(() => {
+        const step = steps[Math.min(i++, steps.length - 1)]!;
+        if (step === "throw") throw new TypeError("fetch failed");
+        return step === 200 ? ok()() : Response.json({ error: "x" }, { status: step });
+      });
+    };
+    const sleeps: number[] = [];
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+    };
+    const run = (f: ReturnType<typeof fake>) =>
+      brokerInstallationToken({ url: new URL(BROKER), job: "dispatch", expected: PUBLISH_PERMISSIONS, env: ENV, fetchImpl: f.fetchImpl, sleep });
+    const brokerCalls = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c.url === `${BROKER}/token`).length;
+
+    it("retries 429, 5xx and network errors with growing, jittered backoff, then succeeds", async () => {
+      sleeps.length = 0;
+      const f = sequence([503, 429, "throw", 200]);
+      expect(await run(f)).toBe("ghs_broker");
+      expect(brokerCalls(f)).toBe(4);
+      expect(sleeps).toHaveLength(3);
+      expect(sleeps[0]).toBeGreaterThanOrEqual(BROKER_BACKOFF_MS);
+      expect(sleeps[0]).toBeLessThan(2 * BROKER_BACKOFF_MS);
+      expect(sleeps[2]).toBeGreaterThanOrEqual(4 * BROKER_BACKOFF_MS);
+    });
+
+    it("gives up after BROKER_RETRIES retries", async () => {
+      const f = sequence([502]);
+      await expect(run(f)).rejects.toThrow(`token broker unavailable for the dispatch job after ${BROKER_RETRIES + 1} attempts: HTTP 502`);
+      expect(brokerCalls(f)).toBe(BROKER_RETRIES + 1);
+    });
+
+    it.each([400, 401, 403, 404])("never retries a %i refusal", async (status) => {
+      const f = sequence([status, 200]);
+      await expect(run(f)).rejects.toThrow(`HTTP ${status}`);
+      expect(brokerCalls(f)).toBe(1);
+    });
   });
 
   it("needs the job's repository id and an OIDC token", async () => {

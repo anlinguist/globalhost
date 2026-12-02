@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { authorize, parseBrokerConfig } from "@globalhost/token-broker";
 import { parseFactoryConfig } from "../src/config.js";
-import { BROKER_MAX_INSTANCES, brokerAllowlist } from "../src/broker.js";
+import { PUBLISH_PERMISSIONS, REVIEW_PERMISSIONS } from "@globalhost/dispatch";
+import { BROKER_MAX_INSTANCES, DISPATCH_PERMISSIONS, REVIEW_PERMISSIONS as BROKER_REVIEW_PERMISSIONS, brokerAllowlist } from "../src/broker.js";
 import { BASE, BROKER_IMAGE, NUMU, PROJECT, RELATED, appKeyReaders, ofType, one, runFactory } from "./harness.js";
 
 const DISPATCH = `serviceAccount:globalhost-gh-dispatch@${PROJECT}.iam.gserviceaccount.com`;
@@ -33,19 +34,40 @@ describe("with tokenBroker, flag off (broker deployed, direct path still live)",
     const t = svc.inputs.template as {
       serviceAccount: string;
       scaling: { minInstanceCount: number; maxInstanceCount: number };
-      containers: { image: string; envs: { name: string; value?: string; valueSource?: { secretKeyRef: { secret: string; version: string } } }[] }[];
+      volumes: unknown[];
+      containers: { image: string; envs: { name: string; value?: string; valueSource?: unknown }[]; volumeMounts: unknown[] }[];
     };
     expect(t.serviceAccount).toBe(`globalhost-token-broker@${PROJECT}.iam.gserviceaccount.com`);
     expect(t.scaling).toEqual({ minInstanceCount: 0, maxInstanceCount: BROKER_MAX_INSTANCES });
     expect(t.containers).toHaveLength(1);
     expect(t.containers[0]!.image).toBe(BROKER_IMAGE);
+    // The key is a mounted file, never an env var.
+    expect(t.volumes).toEqual([{ name: "app-key", secret: { secret: "github-app-key", items: [{ version: "latest", path: "github-app-key.pem" }] } }]);
+    expect(t.containers[0]!.volumeMounts).toEqual([{ name: "app-key", mountPath: "/secrets" }]);
     const env = Object.fromEntries(t.containers[0]!.envs.map((e) => [e.name, e]));
-    expect(env.GITHUB_APP_PRIVATE_KEY?.valueSource?.secretKeyRef).toEqual({ secret: "github-app-key", version: "latest" });
-    expect(env.GITHUB_APP_PRIVATE_KEY?.value).toBeUndefined();
+    expect(env.GITHUB_APP_PRIVATE_KEY_FILE?.value).toBe("/secrets/github-app-key.pem");
+    expect(t.containers[0]!.envs.some((e) => e.valueSource !== undefined)).toBe(false);
     const allowlist = parseBrokerConfig(JSON.parse(env.TOKEN_BROKER_CONFIG!.value!));
     expect(allowlist.appId).toBe("1234567");
     expect(allowlist.repositories.map((r) => r.id)).toEqual([NUMU.id, RELATED.id]);
     expect(outputs.tokenBrokerUrl).toBe("https://globalhost-token-broker-abc123-uc.a.run.app");
+  });
+
+  it("excludes the service's 4xx request logs and DEBUG refusals from ingestion, and nothing else", async () => {
+    const { resources } = await runFactory({ tokenBroker: TOKEN_BROKER });
+    const ex = ofType(resources, "gcp:logging/projectExclusion:ProjectExclusion");
+    expect(ex.map((r) => r.inputs.filter)).toEqual([
+      'resource.type="cloud_run_revision" AND resource.labels.service_name="globalhost-token-broker" AND ' +
+        '((log_id("run.googleapis.com/requests") AND httpRequest.status>=400 AND httpRequest.status<500) OR severity=DEBUG)',
+    ]);
+    expect(ex[0]!.inputs.disabled).toBeUndefined();
+    // Not created without the broker.
+    expect(ofType((await runFactory()).resources, "gcp:logging/projectExclusion:ProjectExclusion")).toEqual([]);
+  });
+
+  it("keeps its permission sets equal to packages/dispatch's, which the clients check the token against", () => {
+    expect(DISPATCH_PERMISSIONS).toEqual(PUBLISH_PERMISSIONS);
+    expect(BROKER_REVIEW_PERMISSIONS).toEqual(REVIEW_PERMISSIONS);
   });
 
   it("makes allUsers its only invoker binding, and gives the broker identity nothing but the secret", async () => {

@@ -45,20 +45,33 @@ describe("broker config", () => {
 
 describe("loadRuntimeConfig", () => {
   const PEM = "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n";
-  it("reads config, key and port", () => {
-    const r = loadRuntimeConfig({ TOKEN_BROKER_CONFIG: JSON.stringify(base), GITHUB_APP_PRIVATE_KEY: PEM, PORT: "9000" });
+  const FILE = "/secrets/github-app-key.pem";
+  const files = (content: string) => (path: string) => {
+    if (path !== FILE) throw new Error("ENOENT");
+    return content;
+  };
+  const env = (over: Record<string, string> = {}) => ({ TOKEN_BROKER_CONFIG: JSON.stringify(base), GITHUB_APP_PRIVATE_KEY_FILE: FILE, ...over });
+
+  it("reads config, port, and the key from the secret file (not the environment)", () => {
+    const r = loadRuntimeConfig(env({ PORT: "9000" }), files(PEM));
     expect(r.port).toBe(9000);
+    expect(r.appPrivateKey).toBe(PEM);
     expect(r.broker.repositories).toHaveLength(2);
   });
-  it("refuses to start without valid config or a PEM key, and never echoes the key", () => {
-    expect(() => loadRuntimeConfig({ GITHUB_APP_PRIVATE_KEY: PEM })).toThrow(/TOKEN_BROKER_CONFIG is not set/);
-    expect(() => loadRuntimeConfig({ TOKEN_BROKER_CONFIG: "{", GITHUB_APP_PRIVATE_KEY: PEM })).toThrow(/not JSON/);
+
+  it("refuses to start without valid config or a readable PEM key file, and never echoes the key", () => {
+    expect(() => loadRuntimeConfig({ GITHUB_APP_PRIVATE_KEY_FILE: FILE }, files(PEM))).toThrow(/TOKEN_BROKER_CONFIG is not set/);
+    expect(() => loadRuntimeConfig(env({ TOKEN_BROKER_CONFIG: "{" }), files(PEM))).toThrow(/not JSON/);
+    expect(() => loadRuntimeConfig(env({ GITHUB_APP_PRIVATE_KEY_FILE: "" }), files(PEM))).toThrow(/absolute path/);
+    expect(() => loadRuntimeConfig(env({ GITHUB_APP_PRIVATE_KEY_FILE: "relative.pem" }), files(PEM))).toThrow(/absolute path/);
+    expect(() => loadRuntimeConfig(env({ GITHUB_APP_PRIVATE_KEY_FILE: "/nope" }), files(PEM))).toThrow(/can't be read/);
     try {
-      loadRuntimeConfig({ TOKEN_BROKER_CONFIG: JSON.stringify(base), GITHUB_APP_PRIVATE_KEY: "s3cret-not-a-pem" });
+      loadRuntimeConfig(env(), files("s3cret-not-a-pem"));
       expect.unreachable();
     } catch (err) {
+      expect((err as Error).message).toMatch(/not a PEM/);
       expect((err as Error).message).not.toContain("s3cret");
     }
-    expect(() => loadRuntimeConfig({ TOKEN_BROKER_CONFIG: JSON.stringify(base), GITHUB_APP_PRIVATE_KEY: PEM, PORT: "0" })).toThrow(/PORT/);
+    expect(() => loadRuntimeConfig(env({ PORT: "0" }), files(PEM))).toThrow(/PORT/);
   });
 });

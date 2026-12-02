@@ -221,7 +221,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
       project,
       accountId: "globalhost-gh-dispatch",
       displayName: "globalhost dispatcher (product repos' globalhost.yml)",
-      description: "Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs, the App key.",
+      description: `Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
     },
     afterApis,
   );
