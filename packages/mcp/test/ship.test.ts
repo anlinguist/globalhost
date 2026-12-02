@@ -486,6 +486,47 @@ describe("ship: confirming on the ship page", () => {
     ]);
   });
 
+  it("after the attestation comment, any failure says the label may or may not be on, never that nothing changed", async () => {
+    const PARTIAL = "The passkey confirmation comment was posted, but applying factory:ship failed or couldn't be confirmed.";
+    const cases: Array<[string, () => void, (m: string) => void]> = [
+      ["label POST 500", () => world.routes.unshift((url, init) => (init.method === "POST" && url.pathname.endsWith("/issues/12/labels") ? jsonResp({ message: "x" }, 500) : undefined)), () => {}],
+      // The label may have landed with its response lost.
+      ["label POST rejected", () => world.routes.unshift((url, init) => (init.method === "POST" && url.pathname.endsWith("/issues/12/labels") ? Promise.reject(new TypeError("network")) : undefined)), () => {}],
+      // A DELETE failure leaves the earlier label on.
+      ["DELETE 500 with the label on", () => {
+        s.labels = [SHIP_LABEL];
+        world.routes.unshift((url, init) => (init.method === "DELETE" ? jsonResp({ message: "x" }, 500) : undefined));
+      }, () => {}],
+      // Last: a 401 also drops the stored GitHub token.
+      ["label POST 401", () => world.routes.unshift((url, init) => (init.method === "POST" && url.pathname.endsWith("/issues/12/labels") ? jsonResp({ message: "x" }, 401) : undefined)), (m) => {
+        expect(m).toContain("/signin before shipping again");
+        expect(m).not.toContain("confirm again");
+      }],
+    ];
+    for (const [name, arrange, extra] of cases) {
+      const route = world.routes.length;
+      arrange();
+      const r = await pageConfirm(linkOf((await askShip()).text));
+      expect(r.status, name).toBeGreaterThanOrEqual(400);
+      expect(r.message, name).toContain(PARTIAL);
+      expect(r.message, name).toContain("Check the PR");
+      expect(r.message, name).not.toContain("Nothing was changed");
+      extra(r.message);
+      world.routes.splice(0, world.routes.length - route);
+      s.labels = [];
+      writes = [];
+    }
+  });
+
+  it("still says nothing changed when a failure comes before any write", async () => {
+    world.routes.unshift((url, init) =>
+      (init.method ?? "GET") === "POST" && url.pathname === `/repos/${REPO}/issues/12/comments` ? jsonResp({ message: "boom" }, 500) : undefined,
+    );
+    const r = await pageConfirm(linkOf((await askShip()).text));
+    expect(r.status).toBe(502);
+    expect(r.message).toContain("Nothing was changed");
+  });
+
   it("logs fixed fields only: no title, token, nonce or assertion", async () => {
     const r = await pageConfirm(linkOf((await askShip()).text));
     const logs = world.rawLogs.join("\n");

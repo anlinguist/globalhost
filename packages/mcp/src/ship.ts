@@ -220,8 +220,22 @@ interface Failure {
 }
 const isFailure = (x: unknown): x is Failure => typeof x === "object" && x !== null && (x as { failed?: unknown }).failed === true;
 
-async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => Promise<T>): Promise<T | Failure> {
-  const fail = (reason: string, detail: string, status: number): Failure => ({ failed: true, reason, detail, status });
+/** Set by the confirmation once the attestation comment is posted, so a later failure doesn't claim nothing changed. */
+interface Progress {
+  commented: boolean;
+}
+/**
+ * After the attestation comment, a failure can't say whether factory:ship ended up on the PR: the POST may have landed
+ * with its response lost, or a DELETE may have left the old label on. Either way only the confirmed head can merge.
+ */
+const PARTIAL =
+  "The passkey confirmation comment was posted, but applying factory:ship failed or couldn't be confirmed. Check the PR: if factory:ship is on, the ship action merges the confirmed commit once its checks pass; if it isn't, nothing will merge, so ask for ship again.";
+
+async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => Promise<T>, progress?: Progress): Promise<T | Failure> {
+  const fail = (reason: string, detail: string, status: number): Failure =>
+    progress?.commented
+      ? { failed: true, reason, detail: reason === "github_401" ? `GitHub no longer accepts the server's sign-in; open ${ctx.cfg.origin}/signin before shipping again. ${PARTIAL}` : PARTIAL, status }
+      : { failed: true, reason, detail, status };
   const tok = await ownerToken(ctx);
   if (!tok.ok) return fail("signed_out", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
   try {
@@ -361,6 +375,7 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
   } catch (err) {
     return refused(err instanceof WriteRefused ? err.reason : "pause", err instanceof WriteRefused ? err.userText : "The factory is paused.", 409);
   }
+  const progress: Progress = { commented: false };
   const result = await withGitHub(ctx, async (gh) => {
     const view = await shipChecks(ctx, gh, link.repo, link.pr, await assertProduct(gh, link.repo), link.sha);
     if (!(await ctx.state.takeShipLink(link.nonce))) throw new WriteRefused("unknown_link", "This ship link was already used. Nothing was changed.");
@@ -384,6 +399,7 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
       { body: `globalhost: the owner confirmed shipping \`${link.sha}\` with their ship passkey.\n\n${renderShipAttestationMarker(attestation)}` },
       z.object({}).loose(),
     );
+    progress.commented = true;
     // A fresh `labeled` event, after the attestation: if the label is already on (an earlier ship), take it off first, so
     // the ship action sees a label made within its window of this attestation.
     const labels = await gh.get(`/repos/${link.repo}/issues/${link.pr}/labels?per_page=100`, z.array(z.object({ name: z.string() })));
@@ -396,7 +412,7 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
     }
     await gh.send("POST", `/repos/${link.repo}/issues/${link.pr}/labels`, { labels: [SHIP_LABEL] }, z.array(z.object({}).loose()));
     return view;
-  });
+  }, progress);
   if (isFailure(result)) return refused(result.reason, result.detail, result.status);
   ctx.deps.log({ event: "ship", step: "confirm", ...where, outcome: "ok" });
   return shipCors(ctx, json({ message: `Confirmed. ${SHIP_LABEL} is on ${link.repo}#${link.pr} for ${link.sha.slice(0, 12)}; the ship action merges it once its checks pass.`, done: true }));
