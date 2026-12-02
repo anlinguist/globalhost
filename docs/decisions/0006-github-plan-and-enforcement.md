@@ -1,6 +1,6 @@
 # ADR-0006: Stay on free GitHub; enforce the gate through credentials, not plan features
 
-- Status: proposed; amended by ADR-0015 (agent merge through a separate merge App and a required check, on repos with enforced rulesets)
+- Status: proposed; amended by ADR-0015 (agent merge through a separate merge App and a required check, on repos with enforced rulesets) and ADR-0022 (GitHub Pro before the first private product repo)
 - Date: 2026-10-27
 
 ## Context

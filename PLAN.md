@@ -205,13 +205,38 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 
 The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
 
-- P25-01 Scope run, spend and claim reads per repository (ADR-0022 §2). **Blocks any private-repo run.**
-- P25-02 MCP server, read and file tools: `packages/mcp` Worker, OAuth, the `globalhost-owner` App (owner creates it), `products`/`inbox`/`item`/`status`/`file_idea`/`plan`/`build`/`steer`/`discard` (ADR-0021). AC: from the Claude phone app, the owner files an idea on numu-know and labels it for build; GitHub shows the owner as sender and the trust gate passes; non-owner text in results is fenced; a second GitHub account is refused at sign-in.
-- P25-03 `ship` with the ADR-0021 §5 guard. AC: adversarial fixtures for each condition, including a stale `expected_head_sha`, a non-factory branch, an untrusted-origin issue and a pending check; one real merge on numu-know from the phone.
-- P25-04 Onboard `related` (private, ADR-0022): `factory.yaml`, CI, sample-family previews in `related-dev`, own Access app and token. Owner creates `related-dev`.
-- P25-05 `gce-vm-pull` adapter, release workflow, VM script, `/api/health`, observer support, disk snapshots (ADR-0022 §6–10). AC: a merge reaches the VM and the observer confirms the commit; a broken release rolls back by itself.
-- P25-06 `create_product` with step-up auth and `templates/products/web-app` (ADR-0023). AC: a new private repo created from the phone, installed and with a `factory:plan` issue, without stored admin credentials.
+- P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:**
+  - GitHub Pro (owner buys it) and the `related` ruleset;
+  - a release-time check that the commit is an owner-merged PR;
+  - the token broker, with direct App-key access removed from the dispatcher and reviewer;
+  - per-repository bucket principals;
+  - deleting private-repo sessions.
 
+  AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a direct push to `related`'s `main` is refused.
+- P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).
+
+  AC:
+  - from the Claude phone app, the owner sees numu-know's inbox;
+  - non-owner text is fenced;
+  - a second GitHub account is refused;
+  - an unregistered redirect URI is refused before sign-in.
+- P25-03 MCP write tools `file_idea`/`plan`/`build`/`steer`/`discard`, the public pause mirror, rate limits, and the ADR-0015 §7 taint rule for `performed_via_github_app`.
+
+  AC: an owner label set through the server passes the trust gate; a run is refused while paused; the merge policy marks server-written text as tainted (tests).
+- P25-04 `ship` with out-of-band passkey confirmation and the ADR-0021 §6 checks.
+
+  AC:
+  - adversarial fixtures for each condition: a stale head, a non-factory branch, an untrusted origin, a missing verdict, a pending check, paused;
+  - one real merge on numu-know from the phone.
+- P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`.
+- P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
+
+  AC: a merge reaches the VM and the observer confirms the commit; an unsigned or tampered tarball is refused; a broken release rolls back once and isn't retried.
+- P25-07 `new_product` and the template repos (ADR-0023).
+
+  AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.
+
+## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
 
