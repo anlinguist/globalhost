@@ -138,6 +138,13 @@ export const FactoryConfigSchema = z
      * (README, "Token broker").
      */
     removeDirectAppKeyAccess: z.boolean().default(false),
+    /**
+     * Rollout flag (ADR-0022 §3, `src/principals.ts`): how the dispatcher and reviewer jobs reach the buckets.
+     * `service-account`: the shared sa:gh-dispatch / sa:globalhost-gh-review (today). `both`: also one principal set per
+     * repository, conditioned on that repo's objects, while product repos drop the service-account variables.
+     * `per-repo`: only the per-repo principals; the shared accounts are deleted. Needs removeDirectAppKeyAccess.
+     */
+    bucketPrincipals: z.enum(["service-account", "both", "per-repo"]).default("service-account"),
     /** `<region>-docker.pkg.dev/...@sha256:<digest>`; preview services are created once it is set. */
     accessGuardImage: z
       .string()
@@ -181,6 +188,10 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   }
   if (config.removeDirectAppKeyAccess && !config.tokenBroker) {
     throw new Error("removeDirectAppKeyAccess needs tokenBroker: without it nothing could mint App tokens");
+  }
+  // The per-repo principals can't read the App key, and `per-repo` deletes the accounts that can.
+  if (config.bucketPrincipals === "per-repo" && !config.removeDirectAppKeyAccess) {
+    throw new Error("bucketPrincipals per-repo needs removeDirectAppKeyAccess (App tokens come only from the broker then)");
   }
   // A separate environment is the point (ADR-0018): sharing one would let either job's token reach both identities.
   if (config.reviewEnvironment === config.dispatchEnvironment) throw new Error("reviewEnvironment must differ from dispatchEnvironment");

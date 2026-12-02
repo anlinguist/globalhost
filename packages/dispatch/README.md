@@ -136,7 +136,7 @@ Env: `GITHUB_TOKEN`, and `CLEANUP_APPLY`, which must be exactly `true` for any w
      | Variable | Value |
      |---|---|
      | `GLOBALHOST_WIF_PROVIDER` | stack output `workloadIdentityProvider` |
-     | `GLOBALHOST_DISPATCH_SA` | `globalhost-gh-dispatch@globalhost-factory.iam.gserviceaccount.com` |
+     | `GLOBALHOST_DISPATCH_SA` | `globalhost-gh-dispatch@globalhost-factory.iam.gserviceaccount.com`; leave unset once the factory uses per-repository principals (`infra/factory/README.md`, same for `GLOBALHOST_REVIEW_SA`) |
      | `GLOBALHOST_APP_ID`, `GLOBALHOST_APP_SLUG` | printed by `infra/github-app` |
      | `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID` | the existing dispatcher rule's (step 2) |
      | `GLOBALHOST_TOKEN_BROKER_URL` | optional until the broker is deployed: stack output `tokenBrokerUrl` (see "App tokens" below) |

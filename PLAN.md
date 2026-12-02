@@ -213,7 +213,7 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 
-  **Status (part b):** the token broker (`packages/token-broker`, `infra/factory/src/broker.ts`) and the dispatcher's and reviewer's broker clients are in, gated on the repo variable `GLOBALHOST_TOKEN_BROKER_URL`; removing their direct key access is the flag `removeDirectAppKeyAccess`. Not deployed: the owner rollout is in `infra/factory/README.md` ("Token broker").
+  **Status (part b):** the token broker (`packages/token-broker`, `infra/factory/src/broker.ts`) and the dispatcher's and reviewer's broker clients are in, gated on the repo variable `GLOBALHOST_TOKEN_BROKER_URL`; removing their direct key access is the flag `removeDirectAppKeyAccess`. Per-repository bucket principals (`infra/factory/src/principals.ts`) are behind `bucketPrincipals` (`service-account` → `both` → `per-repo`). Not deployed: the owner rollouts are in `infra/factory/README.md` ("Token broker", then "Per-repository principals").
 
   Follow-up (not in P25-01): build provenance for the factory images (an attestation on the `token-broker` and `access-guard` images, checked before a digest goes into Pulumi config), and a separate publisher identity per image workflow instead of the shared `sa:globalhost-image-publisher`.
 - P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).

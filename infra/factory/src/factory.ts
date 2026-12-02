@@ -11,6 +11,7 @@ import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createPreviews } from "./previews.js";
+import { createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
 import { createReviewer } from "./reviews.js";
 
@@ -214,43 +215,59 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     afterApis,
   );
 
-  // ── Service accounts ────────────────────────────────────────────────────────────────────────────
-  const ghDispatch = new gcp.serviceaccount.Account(
-    "gh-dispatch",
-    {
-      project,
-      accountId: "globalhost-gh-dispatch",
-      displayName: "globalhost dispatcher (product repos' globalhost.yml)",
-      description: `Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
-    },
-    afterApis,
-  );
-  const ghDispatchMember = pulumi.interpolate`serviceAccount:${ghDispatch.email}`;
+  // ── Dispatcher's bucket identity ────────────────────────────────────────────────────────────────
+  // ADR-0022 §3 moves it from one shared service account to one principal set per repository, in steps the owner
+  // takes (`bucketPrincipals`, README "Per-repository principals"): `service-account` (today), `both` (the per-repo
+  // grants exist next to the shared ones while jobs switch), then `per-repo` (the shared account is gone).
+  const dispatchPrincipal = (repo: DispatchRepo) =>
+    pulumi.interpolate`principalSet://iam.googleapis.com/${pool.name}/attribute.dispatch/${dispatchAttributeValue(repo, config.dispatchEnvironment)}`;
+  let ghDispatch: gcp.serviceaccount.Account | undefined;
+  if (config.bucketPrincipals !== "per-repo") {
+    const sa = new gcp.serviceaccount.Account(
+      "gh-dispatch",
+      {
+        project,
+        accountId: "globalhost-gh-dispatch",
+        displayName: "globalhost dispatcher (product repos' globalhost.yml)",
+        description: `Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
+      },
+      afterApis,
+    );
+    const member = pulumi.interpolate`serviceAccount:${sa.email}`;
 
-  config.dispatchRepos.forEach((repo) => {
-    new gcp.serviceaccount.IAMMember(`gh-dispatch-wif-${repo.id}`, {
-      serviceAccountId: ghDispatch.name,
-      role: "roles/iam.workloadIdentityUser",
-      member: pulumi.interpolate`principalSet://iam.googleapis.com/${pool.name}/attribute.dispatch/${dispatchAttributeValue(repo, config.dispatchEnvironment)}`,
+    config.dispatchRepos.forEach((repo) => {
+      new gcp.serviceaccount.IAMMember(`gh-dispatch-wif-${repo.id}`, {
+        serviceAccountId: sa.name,
+        role: "roles/iam.workloadIdentityUser",
+        member: dispatchPrincipal(repo),
+      });
     });
-  });
 
-  // gh-dispatch: bucket- and secret-level only. No project-level role.
-  new gcp.storage.BucketIAMMember("gh-dispatch-control-rw", {
-    bucket: control.name,
-    role: "roles/storage.objectUser", // read/write/delete: state.json, spend, lock objects (CAS via generation match)
-    member: ghDispatchMember,
-  });
-  new gcp.storage.BucketIAMMember("gh-dispatch-runs-create", {
-    bucket: runs.name,
-    role: "roles/storage.objectCreator", // archive bundle + run.json; no overwrite or delete
-    member: ghDispatchMember,
-  });
-  new gcp.storage.BucketIAMMember("gh-dispatch-runs-read", {
-    bucket: runs.name,
-    role: "roles/storage.objectViewer",
-    member: ghDispatchMember,
-  });
+    // gh-dispatch: bucket- and secret-level only. No project-level role.
+    new gcp.storage.BucketIAMMember("gh-dispatch-control-rw", {
+      bucket: control.name,
+      role: "roles/storage.objectUser", // read/write/delete: state.json, spend, lock objects (CAS via generation match)
+      member,
+    });
+    new gcp.storage.BucketIAMMember("gh-dispatch-runs-create", {
+      bucket: runs.name,
+      role: "roles/storage.objectCreator", // archive bundle + run.json; no overwrite or delete
+      member,
+    });
+    new gcp.storage.BucketIAMMember("gh-dispatch-runs-read", {
+      bucket: runs.name,
+      role: "roles/storage.objectViewer",
+      member,
+    });
+    ghDispatch = sa;
+  }
+  const ghDispatchMember = ghDispatch ? pulumi.interpolate`serviceAccount:${ghDispatch.email}` : undefined;
+  // One principal set per repository, each conditioned on that repo's own objects only (src/principals.ts).
+  if (config.bucketPrincipals !== "service-account") {
+    for (const repo of config.dispatchRepos) {
+      createRepoBucketGrants({ kind: "dispatch", repo, member: dispatchPrincipal(repo), control, runs, controlStateObject: CONTROL_STATE_OBJECT });
+    }
+  }
 
   // ── Reviewer (PLAN P2-01, ADR-0018): its own provider and identity; review objects only ─────────────
   const reviewer = createReviewer({ config, pool, control, runs, controlStateObject: CONTROL_STATE_OBJECT, afterApis });
@@ -278,7 +295,9 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
   // The direct readers, until the owner flips removeDirectAppKeyAccess after verifying the broker. The reviewer mints
   // only REVIEW_PERMISSIONS tokens with it, but the key itself can mint any of the App's permissions: that scoping is
   // self-restraint in trusted code (ADR-0018), which is what the broker replaces.
-  const directReaders = config.removeDirectAppKeyAccess ? [] : reviewer ? [ghDispatchMember, reviewer.member] : [ghDispatchMember];
+  const directReaders = config.removeDirectAppKeyAccess
+    ? []
+    : [ghDispatchMember, reviewer?.member].filter((m): m is pulumi.Output<string> => m !== undefined);
   const appKeyReaders = brokerIdentity ? [brokerIdentity.member, ...directReaders] : directReaders;
   // Authoritative: this is the secret's entire IAM policy, so nothing else can be granted on it
   // out of band without showing up as drift.
@@ -520,7 +539,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     controlStateObject: CONTROL_STATE_OBJECT,
     publicBucket: publicBucket.name,
     pauseMirrorUrl: pulumi.interpolate`https://storage.googleapis.com/${publicBucket.name}/${PAUSE_MIRROR_OBJECT}`,
-    ghDispatchServiceAccount: ghDispatch.email,
+    ghDispatchServiceAccount: ghDispatch?.email,
     workloadIdentityProvider: dispatchProvider.name,
     githubAppKeySecret: appKey.id,
     budgetTopic: budgetTopic.id,
