@@ -5,6 +5,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { DispatchRepo, FactoryConfig } from "./config.js";
+import { createRepoBucketGrants } from "./principals.js";
 
 export const REVIEW_WORKFLOW = ".github/workflows/globalhost-review.yml";
 export const REVIEW_PROVIDER_ID = "globalhost-review";
@@ -57,17 +58,22 @@ const objectPrefix = (bucket: string, prefix: string) => `resource.name.startsWi
  * or another repo's objects.
  */
 export function reviewControlCondition(config: FactoryConfig, bucket: string): string {
-  return config.reviewRepos
-    .map((r) => {
-      const spend = `resource.name.endsWith("/${r.name.replace("/", "__")}.json")`;
-      return `${objectPrefix(bucket, `reviews/${r.name.toLowerCase()}/`)} || (${objectPrefix(bucket, "spend/")} && ${spend})`;
-    })
-    .join(" || ");
+  return config.reviewRepos.map((r) => reviewRepoControlCondition(r, bucket)).join(" || ");
+}
+
+/** One repo's part of reviewControlCondition: the whole condition of its own per-repository principal (ADR-0022 §3). */
+export function reviewRepoControlCondition(r: DispatchRepo, bucket: string): string {
+  const spend = `resource.name.endsWith("/${r.name.replace("/", "__")}.json")`;
+  return `${objectPrefix(bucket, `reviews/${r.name.toLowerCase()}/`)} || (${objectPrefix(bucket, "spend/")} && ${spend})`;
 }
 
 /** Runs bucket, create only: each review repo's `<owner>/<name>/reviews/` archive (lowercased). */
 export function reviewRunsCondition(config: FactoryConfig, bucket: string): string {
-  return config.reviewRepos.map((r) => objectPrefix(bucket, `${r.name.toLowerCase()}/reviews/`)).join(" || ");
+  return config.reviewRepos.map((r) => reviewRepoRunsCondition(r, bucket)).join(" || ");
+}
+
+export function reviewRepoRunsCondition(r: DispatchRepo, bucket: string): string {
+  return objectPrefix(bucket, `${r.name.toLowerCase()}/reviews/`);
 }
 
 export interface ReviewInputs {
@@ -79,7 +85,10 @@ export interface ReviewInputs {
   afterApis: pulumi.CustomResourceOptions;
 }
 
-/** Nothing is created until a repo is listed in `reviewRepos`. Returns the member to add to the App key's policy. */
+/**
+ * Nothing is created until a repo is listed in `reviewRepos`. Returns the shared identity's member for the App key's
+ * policy, which is absent once `bucketPrincipals` is `per-repo` (there is no shared identity then).
+ */
 export function createReviewer({ config, pool, control, runs, controlStateObject, afterApis }: ReviewInputs) {
   if (config.reviewRepos.length === 0) return undefined;
   const { project } = config;
@@ -106,48 +115,63 @@ export function createReviewer({ config, pool, control, runs, controlStateObject
     afterApis,
   );
 
-  const sa = new gcp.serviceaccount.Account(
-    "gh-review",
-    {
-      project,
-      accountId: REVIEW_ACCOUNT_ID,
-      displayName: "globalhost reviewer (product repos' globalhost-review.yml)",
-      description: `Review claims/ledgers and spend in globalhost-control, review archives in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
-    },
-    afterApis,
-  );
-  const member = pulumi.interpolate`serviceAccount:${sa.email}`;
+  const principal = (repo: DispatchRepo) =>
+    pulumi.interpolate`principalSet://iam.googleapis.com/${pool.name}/attribute.review/${reviewAttributeValue(repo, config.reviewEnvironment)}`;
 
-  config.reviewRepos.forEach((repo) => {
-    new gcp.serviceaccount.IAMMember(`gh-review-wif-${repo.id}`, {
-      serviceAccountId: sa.name,
-      role: "roles/iam.workloadIdentityUser",
-      member: pulumi.interpolate`principalSet://iam.googleapis.com/${pool.name}/attribute.review/${reviewAttributeValue(repo, config.reviewEnvironment)}`,
+  // The shared review identity, until the owner moves to per-repository principals (ADR-0022 §3, `bucketPrincipals`).
+  let shared: { member: pulumi.Output<string>; serviceAccount: pulumi.Output<string> } | undefined;
+  if (config.bucketPrincipals !== "per-repo") {
+    const sa = new gcp.serviceaccount.Account(
+      "gh-review",
+      {
+        project,
+        accountId: REVIEW_ACCOUNT_ID,
+        displayName: "globalhost reviewer (product repos' globalhost-review.yml)",
+        description: `Review claims/ledgers and spend in globalhost-control, review archives in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
+      },
+      afterApis,
+    );
+    const member = pulumi.interpolate`serviceAccount:${sa.email}`;
+
+    config.reviewRepos.forEach((repo) => {
+      new gcp.serviceaccount.IAMMember(`gh-review-wif-${repo.id}`, {
+        serviceAccountId: sa.name,
+        role: "roles/iam.workloadIdentityUser",
+        member: principal(repo),
+      });
     });
-  });
 
-  // Bucket-level and conditioned on object names. No project-level role.
-  new gcp.storage.BucketIAMMember("gh-review-control-rw", {
-    bucket: control.name,
-    role: "roles/storage.objectUser",
-    member,
-    condition: { title: "review-and-spend-objects", expression: control.name.apply((b) => reviewControlCondition(config, b)) },
-  });
-  new gcp.storage.BucketIAMMember("gh-review-control-state", {
-    bucket: control.name,
-    role: "roles/storage.objectViewer", // the kill switch: read state.json, never write it
-    member,
-    condition: {
-      title: "state-object-read",
-      expression: pulumi.interpolate`resource.name == "projects/_/buckets/${control.name}/objects/${controlStateObject}"`,
-    },
-  });
-  new gcp.storage.BucketIAMMember("gh-review-runs-create", {
-    bucket: runs.name,
-    role: "roles/storage.objectCreator", // create-only archive; no read, overwrite or delete
-    member,
-    condition: { title: "review-archives", expression: runs.name.apply((b) => reviewRunsCondition(config, b)) },
-  });
+    // Bucket-level and conditioned on object names. No project-level role.
+    new gcp.storage.BucketIAMMember("gh-review-control-rw", {
+      bucket: control.name,
+      role: "roles/storage.objectUser",
+      member,
+      condition: { title: "review-and-spend-objects", expression: control.name.apply((b) => reviewControlCondition(config, b)) },
+    });
+    new gcp.storage.BucketIAMMember("gh-review-control-state", {
+      bucket: control.name,
+      role: "roles/storage.objectViewer", // the kill switch: read state.json, never write it
+      member,
+      condition: {
+        title: "state-object-read",
+        expression: pulumi.interpolate`resource.name == "projects/_/buckets/${control.name}/objects/${controlStateObject}"`,
+      },
+    });
+    new gcp.storage.BucketIAMMember("gh-review-runs-create", {
+      bucket: runs.name,
+      role: "roles/storage.objectCreator", // create-only archive; no read, overwrite or delete
+      member,
+      condition: { title: "review-archives", expression: runs.name.apply((b) => reviewRunsCondition(config, b)) },
+    });
+    shared = { member, serviceAccount: sa.email };
+  }
 
-  return { member, serviceAccount: sa.email, workloadIdentityProvider: provider.name };
+  // One principal set per repository, each conditioned on that repo's own objects only (ADR-0022 §3).
+  if (config.bucketPrincipals !== "service-account") {
+    for (const repo of config.reviewRepos) {
+      createRepoBucketGrants({ kind: "review", repo, member: principal(repo), control, runs, controlStateObject });
+    }
+  }
+
+  return { member: shared?.member, serviceAccount: shared?.serviceAccount, workloadIdentityProvider: provider.name };
 }

@@ -11,7 +11,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | Bucket | `globalhost-control` | `state.json` (kill switch), daily spend ledger (`spend/<UTC day>/<owner>__<name>.json`), lock objects, review claims and per-PR review ledgers (`reviews/`), nightly reports (`metrics/`, deleted after 400 days); versioned; noncurrent versions deleted after 30 days or beyond 100 newer |
 | WIF pool | `github` | **imported**, not created: it already exists from `infra/bootstrap/security-audit.sh`. `protect: true`. That script still owns the audit provider `github-actions` |
 | WIF provider | `github/globalhost-dispatch` | GitHub OIDC; condition pins `repository_owner_id` 47403803, the environment `globalhost`, and each configured repo ID on its default branch |
-| Service account | `globalhost-gh-dispatch` | the dispatcher (`sa:gh-dispatch`). Bucket- and secret-level roles only; impersonable only via `principalSet://…/attribute.dispatch/<repo id>@globalhost` |
+| Service account | `globalhost-gh-dispatch` | the dispatcher (`sa:gh-dispatch`). Bucket- and secret-level roles only; impersonable only via `principalSet://…/attribute.dispatch/<repo id>@globalhost`. Deleted when `bucketPrincipals` is `per-repo` (each repo's principal then holds its own narrowed grants) |
 | Secret | `github-app-key` | no version: the owner adds it with `infra/github-app`. Authoritative IAM policy: the token broker's identity (once `tokenBroker` is set) and, until `removeDirectAppKeyAccess` is true, `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` |
 | Budget | `globalhost-factory-monthly` | $25/month on this project, 40/80/100% → Pub/Sub `globalhost-budget-alerts` |
 | Function | `globalhost-budget-pause` | 2nd gen, Node 24, Pub/Sub trigger. At ≥100% writes `{ "paused": true }` to the public mirror `gs://globalhost-public/pause.json` (retried; a failure throws before `state.json` changes, so Pub/Sub retries), then sets `paused: true` in `gs://globalhost-control/state.json` with a generation-match write. Never un-pauses |
@@ -54,7 +54,7 @@ Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` 
 | Resource | Notes |
 |---|---|
 | WIF provider `github/globalhost-review` | only `globalhost-review.yml` on a listed repo's default branch (`job_workflow_ref` and `workflow_ref`), event `workflow_run` or `pull_request_target`, environment `globalhost-review`, GitHub-hosted runner |
-| SA `globalhost-gh-review` | impersonable only via `principalSet://…/attribute.review/<repo id>@globalhost-review` |
+| SA `globalhost-gh-review` | impersonable only via `principalSet://…/attribute.review/<repo id>@globalhost-review`. Deleted when `bucketPrincipals` is `per-repo` |
 
 | Scope | Role | Condition (object names) | Why |
 |---|---|---|---|
@@ -140,6 +140,39 @@ Merging the code changes nothing live: `tokenBroker` is unset and no product rep
 7. By PR, set `globalhost-factory:removeDirectAppKeyAccess: true`, then `pulumi up`. The `github-app-key` IAM policy must list only `globalhost-token-broker`.
 
 To roll back before step 7, delete the repo variable: the jobs go back to the key. After step 7, set the flag back to false and `pulumi up` first.
+
+### Per-repository principals (ADR-0022 §3, `src/principals.ts`)
+
+`bucketPrincipals` decides how the dispatcher and reviewer jobs reach the buckets:
+
+| Value | What exists |
+|---|---|
+| `service-account` (default, today) | the shared `sa:gh-dispatch` and `sa:globalhost-gh-review`, impersonated by every listed repo's job |
+| `both` (transition) | the shared accounts, plus one principal set per repository with the grants below |
+| `per-repo` (target) | only the per-repository principals; the shared accounts, their WIF bindings and grants are deleted. Needs `removeDirectAppKeyAccess` |
+
+Each repository's dispatcher job is `principalSet://…/attribute.dispatch/<repo id>@globalhost` and its review job `principalSet://…/attribute.review/<repo id>@globalhost-review`. These attributes are mapped only by the dispatch and review providers (whose conditions already pin owner, repo ID, default branch and environment), not the pool-wide `attribute.repository_id`, which the preview provider also maps for PR-triggered workflows. Every grant is bucket-level and conditioned on that repository's object names:
+
+| Principal | Scope | Role | Condition (object names) |
+|---|---|---|---|
+| dispatch, per repo | `globalhost-control` | `roles/storage.objectUser` | `spend/*/<owner>__<name>.json`, `locks/<owner>__<name>/` |
+| dispatch, per repo | `globalhost-control` | `roles/storage.objectViewer` | `state.json` |
+| dispatch, per repo | `globalhost-runs` | `roles/storage.objectCreator`, `roles/storage.objectViewer` | `<owner>/<name>/` |
+| review, per repo | `globalhost-control` | `roles/storage.objectUser` | `reviews/<owner>/<name>/` (lowercased), `spend/*/<owner>__<name>.json` |
+| review, per repo | `globalhost-control` | `roles/storage.objectViewer` | `state.json` |
+| review, per repo | `globalhost-runs` | `roles/storage.objectCreator` | `<owner>/<name>/reviews/` (lowercased) |
+
+The objects were already keyed by repository, so nothing moves. The spend, lock and dispatcher run keys keep `GITHUB_REPOSITORY`'s case: the configured name must be GitHub's canonical casing, and a mismatch fails closed. No condition matches the bucket itself, so neither principal can list; neither job lists. The nightly metrics and cleanup identities keep their full reads: they run only factory code from this repo's main (`nightly.yml`, `cleanup.yml`).
+
+#### Owner rollout (in order, after the token broker's step 6)
+
+The per-repository principals can't read the App key, so each product repo must already get its App tokens from the broker.
+
+1. By PR, set `globalhost-factory:bucketPrincipals: both`, then `pulumi preview` (expect only new `dispatch-<id>-*` and `review-<id>-*` bucket grants) and `pulumi up`.
+2. In each product repo, delete the repo variables `GLOBALHOST_DISPATCH_SA` and `GLOBALHOST_REVIEW_SA`. With `service_account` empty, the auth step federates the job directly as its repository's principal. Run one planner or builder and one review, and check both finish.
+3. By PR, set `removeDirectAppKeyAccess: true` (if it isn't yet) and `bucketPrincipals: per-repo`, then `pulumi preview` (expect the two shared accounts, their WIF bindings and their bucket grants deleted) and `pulumi up`.
+
+To roll back from step 3, set `both` and `pulumi up`, then restore the two variables.
 
 ### Permissions of `sa:globalhost-gh-dispatch`
 

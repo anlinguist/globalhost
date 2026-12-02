@@ -2,7 +2,8 @@
 # Only an owner's factory:plan / factory:build label, an owner's comment on a factory/* PR, or an owner's
 # reply on a planned issue starts work. Owners are matched by immutable user ID from factory.yaml on the default branch.
 # Repo variables (identifiers, not secrets): ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_FEDERATION_RULE_ID,
-# ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA,
+# ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA (unset under per-repository
+# principals: the job then federates as its own repository; ADR-0022 §3),
 # GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG, and GLOBALHOST_TOKEN_BROKER_URL (optional: when set, the App token comes from the
 # token broker for this job's OIDC token instead of from the App key; ADR-0022).
 name: globalhost

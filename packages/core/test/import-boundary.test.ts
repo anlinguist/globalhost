@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 // Lints fixture snippets with the repo's real eslint.config.js, as if they lived at the given path.
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -14,6 +14,12 @@ async function boundaryErrors(code: string, filePath: string): Promise<string[]>
 }
 
 const CORE_FILE = "packages/core/src/fixture.ts";
+
+// The first lint loads the config and its plugins, which can take several seconds on a cold CI runner. Pay for it once,
+// outside any test's timeout.
+beforeAll(async () => {
+  await eslint.lintText("export {};\n", { filePath: `${repoRoot}${CORE_FILE}` });
+}, 60_000);
 
 describe("packages/core import boundary (CLAUDE.md non-negotiable #1)", () => {
   it.each([

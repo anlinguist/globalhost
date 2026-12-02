@@ -4,7 +4,8 @@
 # archives and posts them as a COMMENT review; an escalation adds `needs:owner-approval`. It merges and deploys nothing.
 # Runs from the default branch only: no job checks out or runs PR code (the reviewer runs in the Managed Agents sandbox).
 # Repo variables (identifiers, not secrets): GLOBALHOST_REVIEW_WIF_PROVIDER, GLOBALHOST_REVIEW_SA (the review identity,
-# bound to this workflow on the default branch in the `globalhost-review` environment), GLOBALHOST_APP_ID,
+# bound to this workflow on the default branch in the `globalhost-review` environment; unset under per-repository
+# principals, where the job federates as its own repository, ADR-0022 §3), GLOBALHOST_APP_ID,
 # GLOBALHOST_APP_SLUG, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_WORKSPACE_ID, and the review's own Anthropic federation
 # rule: ANTHROPIC_REVIEW_FEDERATION_RULE_ID, ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID. Optional: GLOBALHOST_TOKEN_BROKER_URL (when set,
 # the review-scoped App token comes from the token broker for this job's OIDC token instead of from the App key; ADR-0022).

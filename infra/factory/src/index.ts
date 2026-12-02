@@ -47,6 +47,7 @@ const config = parseFactoryConfig({
   ...(cfg.get("accessGuardImage") ? { accessGuardImage: cfg.get("accessGuardImage") } : {}),
   ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
   removeDirectAppKeyAccess: cfg.getBoolean("removeDirectAppKeyAccess") ?? false,
+  ...(cfg.get("bucketPrincipals") ? { bucketPrincipals: cfg.get("bucketPrincipals") } : {}),
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));

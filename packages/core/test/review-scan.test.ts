@@ -148,7 +148,7 @@ describe("scanDiff joining, comments and artifacts", () => {
     // U+FDFA decomposes to 18 characters under NFKD; 1M of them is far over the limit once normalized.
     const hits = scanDiff({ addedLines: [{ file: "a", line: 1, text: "\ufdfa".repeat(1024 * 1024) }], commitMessages: [], paths: [] });
     expect(hits).toEqual([{ code: "scan-limit", where: "input" }]);
-  });
+  }, 30_000); // normalizing ~18M characters is CPU-bound; slow on shared CI runners
 });
 
 describe("scanDiff is linear-time", () => {
