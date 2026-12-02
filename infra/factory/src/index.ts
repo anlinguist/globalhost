@@ -44,6 +44,8 @@ const config = parseFactoryConfig({
   vmReleases: cfg.getObject("vmReleases") ?? [],
   reviewRepos: cfg.getObject("reviewRepos") ?? [],
   ...(cfg.get("reviewEnvironment") ? { reviewEnvironment: cfg.get("reviewEnvironment") } : {}),
+  mergeRepos: cfg.getObject("mergeRepos") ?? [],
+  ...(cfg.get("mergeEnvironment") ? { mergeEnvironment: cfg.get("mergeEnvironment") } : {}),
   previewActorIds: cfg.getObject("previewActorIds") ?? [],
   ...(cfg.get("accessGuardImage") ? { accessGuardImage: cfg.get("accessGuardImage") } : {}),
   ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
