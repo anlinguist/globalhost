@@ -30,8 +30,8 @@ export interface Env {
   SETUP_SECRET?: string;
 }
 
-/** Anthropic's published outbound range (claude.com connector docs, "Network reference"). */
-export const DEFAULT_TRUSTED_CIDRS = "160.79.104.0/21";
+/** Anthropic's published outbound ranges (platform.claude.com/docs/en/api/ip-addresses: outbound, which includes MCP tool calls). */
+export const DEFAULT_TRUSTED_CIDRS = "160.79.104.0/21,153.61.208.0/20";
 
 const CLIENT_ID = /^[A-Za-z0-9._-]{1,64}$/;
 

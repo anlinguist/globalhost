@@ -29,7 +29,7 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
   - `/setup` and the admin endpoints count only failed secrets: 5 an hour. A correct secret from an IP that isn't locked out always works.
   - `/token` counts only failed requests: 60 per 10 minutes. An unknown `client_id` is refused from config without touching the Durable Object.
   - Failed bearer auth on `/mcp` is limited to 30 a minute per IP, in isolate memory, before the Durable Object is touched.
-  - Addresses in `TRUSTED_CLIENT_CIDRS` (Anthropic's egress range by default) are never locked out by failure counts: every Claude user shares them, so a stranger could otherwise drive failures from there.
+  - Addresses in `TRUSTED_CLIENT_CIDRS` (Anthropic's published outbound ranges by default; IPv6 is never exempt) are never locked out by failure counts: every Claude user shares them, so a stranger could otherwise drive failures from there.
   - The counters live in the Durable Object, apart from the `/mcp` one. The Workers rate-limiting binding isn't used.
 - **Origin:** `/mcp` refuses a browser `Origin` not in `MCP_ALLOWED_ORIGINS` (this server's own origin is always allowed). Requests without an `Origin`, such as Claude's backend, are allowed.
 - **Untrusted text:** anything not written by the owner (matched by user id and type `User`, never login) is passed through `packages/sanitize` and fenced as `<untrusted …>`, and the result starts with the standing instruction.
