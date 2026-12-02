@@ -78,6 +78,16 @@ importers:
         specifier: workspace:*
         version: link:../../core
 
+  packages/adapters/gce-vm-pull:
+    dependencies:
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../../core
+    devDependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
   packages/assess:
     dependencies:
       '@globalhost/core':
@@ -111,6 +121,9 @@ importers:
       '@globalhost/adapter-cloud-build-trigger':
         specifier: workspace:*
         version: link:../adapters/cloud-build-trigger
+      '@globalhost/adapter-gce-vm-pull':
+        specifier: workspace:*
+        version: link:../adapters/gce-vm-pull
       '@globalhost/assess':
         specifier: workspace:*
         version: link:../assess
@@ -151,6 +164,9 @@ importers:
       '@globalhost/adapter-cloud-build-trigger':
         specifier: workspace:*
         version: link:../adapters/cloud-build-trigger
+      '@globalhost/adapter-gce-vm-pull':
+        specifier: workspace:*
+        version: link:../adapters/gce-vm-pull
       '@globalhost/core':
         specifier: workspace:*
         version: link:../core

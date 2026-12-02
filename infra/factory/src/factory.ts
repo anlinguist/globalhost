@@ -13,6 +13,7 @@ import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createPreviews } from "./previews.js";
 import { createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
+import { createVmReleases } from "./vm-releases.js";
 import { createReviewer } from "./reviews.js";
 
 export const RUNS_BUCKET = "globalhost-runs";
@@ -520,6 +521,8 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
   // ── Previews (PLAN P1-11): image registry, edge, and each product's dev-project resources ─────────
   // ── Release observation (PLAN P1-12): read-only Cloud Build access on prod projects ───────────────
   const releases = createReleaseObservers({ config, pool, afterApis });
+  // ── VM releases (ADR-0022 §8-12): signing key, release bucket, signer identity, VM snapshots ─────────
+  const vmReleases = createVmReleases({ config, pool, afterApis });
 
   const previews = createPreviews({
     config,
@@ -573,6 +576,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     imagesWorkloadIdentityProvider: previews.imagesWorkloadIdentityProvider,
     previews: previews.previews,
     releaseObservers: releases.releaseObservers,
+    vmReleases: vmReleases.vmReleases,
     reviewServiceAccount: reviewer?.serviceAccount,
     reviewWorkloadIdentityProvider: reviewer?.workloadIdentityProvider,
     nightlyServiceAccount: nightly.serviceAccount,

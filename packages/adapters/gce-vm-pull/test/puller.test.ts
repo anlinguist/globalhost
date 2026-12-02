@@ -1,0 +1,385 @@
+// The VM puller (templates/gce-vm-pull/deploy/globalhost-pull.mjs) run as a real process against a temp dir: a local
+// HTTP server plays the bucket, the metadata server and the app's health endpoint, and a fake `systemctl` on PATH
+// "restarts" the app by copying `current/.release.env` to where the health endpoint reads it. No root, no systemd.
+// Releases come from the real publisher (publishRelease) for the merge-shaped flow, and are hand-built for the
+// adversarial fixtures, so both ends of the format are tested against each other.
+import { execFile } from "node:child_process";
+import { createHash, sign, type KeyObject } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { manifestBytes, pointerBytes, type Manifest } from "../src/manifest.js";
+import { publishRelease } from "../src/publish.js";
+import { TEMPLATE_DIR } from "../src/render.js";
+import { BUCKET, FakeCloud, GCP_TOKEN, GH_TOKEN, KEY_VERSION, REPO, keyPair, startVmServer, type VmServer } from "./fakes.js";
+
+const run = promisify(execFile);
+const PULLER = `${TEMPLATE_DIR}deploy/globalhost-pull.mjs`;
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+const SHA_C = "c".repeat(40);
+const SHA_D = "d".repeat(40);
+const HEAVY = 30_000;
+
+interface World {
+  dir: string;
+  root: string;
+  bucketDir: string;
+  loaded: string;
+  systemctlLog: string;
+  key: { privateKey: KeyObject; publicPem: string };
+  server: VmServer;
+  env: Record<string, string>;
+}
+
+let w: World;
+
+beforeEach(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-pull-"));
+  const root = join(dir, "opt", "example");
+  const bucketDir = join(dir, "bucket");
+  const bin = join(dir, "bin");
+  mkdirSync(bucketDir, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  const loaded = join(dir, "app-loaded.env");
+  const systemctlLog = join(dir, "systemctl.log");
+  // The fake app reads its commit at start, like the real unit's EnvironmentFile. A release with BROKEN never comes up.
+  writeFileSync(
+    join(bin, "systemctl"),
+    `#!/bin/sh\necho "$@" >> "${systemctlLog}"\ncur="${root}/current"\nif [ -f "$cur/BROKEN" ]; then rm -f "${loaded}"; else cp "$cur/.release.env" "${loaded}"; fi\n`,
+  );
+  chmodSync(join(bin, "systemctl"), 0o755);
+  const key = keyPair();
+  writeFileSync(join(dir, "release-signing.pem"), key.publicPem);
+  const server = await startVmServer(bucketDir, loaded, (p) => (existsSync(p) ? readFileSync(p) : undefined));
+  w = {
+    dir,
+    root,
+    bucketDir,
+    loaded,
+    systemctlLog,
+    key,
+    server,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GLOBALHOST_PRODUCT: "example",
+      GLOBALHOST_REPO: REPO,
+      GLOBALHOST_BUCKET: BUCKET,
+      GLOBALHOST_PUBLIC_KEY: join(dir, "release-signing.pem"),
+      GLOBALHOST_RELEASE_ROOT: root,
+      GLOBALHOST_HEALTH_URL: `${server.url}/api/health`,
+      GLOBALHOST_HEALTH_TIMEOUT_SECONDS: "10",
+      GLOBALHOST_GCS_API: server.url,
+      GLOBALHOST_METADATA_URL: server.url,
+    },
+  };
+});
+
+afterEach(async () => {
+  await w.server.close();
+  rmSync(w.dir, { recursive: true, force: true });
+});
+
+interface PullResult {
+  code: number;
+  events: Array<Record<string, unknown>>;
+}
+
+async function pull(cmd = "check", env: Record<string, string> = {}): Promise<PullResult> {
+  let stdout: string;
+  let code = 0;
+  try {
+    stdout = (await run(process.execPath, [PULLER, cmd], { env: { ...w.env, ...env }, timeout: HEAVY })).stdout;
+  } catch (e) {
+    const err = e as { code?: number; stdout?: string };
+    code = typeof err.code === "number" ? err.code : -1;
+    stdout = err.stdout ?? "";
+  }
+  return { code, events: stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) };
+}
+
+const events = (r: PullResult) => r.events.map((e) => e.event);
+const running = () => {
+  try {
+    return readlinkSync(join(w.root, "current"));
+  } catch {
+    return null;
+  }
+};
+const bad = () => (existsSync(join(w.root, "state", "bad-releases")) ? readFileSync(join(w.root, "state", "bad-releases"), "utf8") : "");
+const restarts = () => (existsSync(w.systemctlLog) ? readFileSync(w.systemctlLog, "utf8").split("\n").filter(Boolean) : []);
+
+/** A release tarball like the build job's: package.json, node_modules, dist. */
+async function tarball(sha: string, opts: { broken?: boolean } = {}): Promise<Buffer> {
+  const src = mkdtempSync(join(w.dir, "src-"));
+  mkdirSync(join(src, "dist", "server"), { recursive: true });
+  mkdirSync(join(src, "node_modules", "hono"), { recursive: true });
+  writeFileSync(join(src, "package.json"), JSON.stringify({ name: "example", private: true }));
+  writeFileSync(join(src, "node_modules", "hono", "index.js"), "export {};\n");
+  writeFileSync(join(src, "dist", "server", "index.js"), `// ${sha}\n`);
+  if (opts.broken) writeFileSync(join(src, "BROKEN"), "");
+  const out = join(w.dir, `${sha}.tgz`);
+  await run("tar", ["-czf", out, "-C", src, "package.json", "node_modules", "dist", ...(opts.broken ? ["BROKEN"] : [])]);
+  return readFileSync(out);
+}
+
+function put(name: string, body: Buffer | string) {
+  const file = join(w.bucketDir, name);
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, body);
+}
+
+/** Hand-built release, signed like KMS would (DER ECDSA P-256 over SHA-256), with knobs for every way to get it wrong. */
+async function release(
+  sha: string,
+  seq: number,
+  opts: {
+    previous?: string | null;
+    broken?: boolean;
+    manifest?: Partial<Manifest>;
+    signer?: KeyObject;
+    unsigned?: boolean;
+    tamper?: boolean;
+    pointer?: Partial<{ repo: string; sha: string; seq: number }>;
+  } = {},
+) {
+  const tgz = await tarball(sha, { broken: opts.broken });
+  const m: Manifest = {
+    v: 1,
+    repo: REPO,
+    sha,
+    sha256: createHash("sha256").update(tgz).digest("hex"),
+    seq,
+    previous: opts.previous ?? null,
+    ...opts.manifest,
+  };
+  const bytes = manifestBytes(m);
+  put(`releases/${sha}/release.tgz`, opts.tamper ? Buffer.concat([tgz, Buffer.from("x")]) : tgz);
+  put(`releases/${sha}/manifest.json`, bytes);
+  if (!opts.unsigned) put(`releases/${sha}/manifest.sig`, sign("sha256", bytes, opts.signer ?? w.key.privateKey));
+  put("current.json", pointerBytes({ repo: REPO, sha, seq, ...opts.pointer }));
+}
+
+describe("VM puller: merge-shaped flow", () => {
+  it(
+    "installs releases the real publisher signed, in order, and refuses a rollback at both ends",
+    async () => {
+      const cloud = new FakeCloud(w.key.privateKey, w.key.publicPem);
+      const tarPath = join(w.dir, "release.tgz");
+      const publish = async (sha: string, seq: number, previous: string | null) => {
+        const tgz = await tarball(sha);
+        writeFileSync(tarPath, tgz);
+        cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha, sha256: createHash("sha256").update(tgz).digest("hex"), seq, previous }));
+        return publishRelease(
+          { repo: REPO, sha, tarballPath: tarPath, bucket: BUCKET, keyVersion: KEY_VERSION },
+          { githubToken: GH_TOKEN, accessToken: async () => GCP_TOKEN, fetch: cloud.fetch, log: () => undefined },
+        );
+      };
+
+      // First merge: nothing released yet.
+      expect(await publish(SHA_A, 1, null)).toMatchObject({ outcome: "published", seq: 1, previous: null });
+      cloud.materialize(w.bucketDir);
+      let r = await pull();
+      expect(r.code).toBe(0);
+      expect(events(r)).toEqual(["pull.new_release", "pull.switched", "pull.released"]);
+      expect(running()).toBe(`releases/${SHA_A}`);
+      expect(readFileSync(join(w.root, "current", ".release.env"), "utf8")).toBe(`GLOBALHOST_RELEASE_COMMIT=${SHA_A}\n`);
+      expect(readFileSync(join(w.root, "current", "dist", "server", "index.js"), "utf8")).toContain(SHA_A);
+      expect(restarts()).toEqual(["restart example.service"]);
+
+      // Nothing new: a quiet no-op.
+      r = await pull();
+      expect(r).toEqual({ code: 0, events: [] });
+      expect(restarts()).toHaveLength(1);
+
+      // Second merge, a descendant.
+      cloud.compare.set(`${SHA_A}...${SHA_B}`, { status: "ahead", ahead_by: 2, behind_by: 0 });
+      expect(await publish(SHA_B, 2, SHA_A)).toMatchObject({ outcome: "published", seq: 2, previous: SHA_A });
+      cloud.materialize(w.bucketDir);
+      r = await pull();
+      expect(r.code).toBe(0);
+      expect(running()).toBe(`releases/${SHA_B}`);
+
+      // A force-push back to A's (owner-merged) commit: the signer refuses it, and signs nothing.
+      cloud.compare.set(`${SHA_B}...${SHA_A}`, { status: "behind", ahead_by: 0, behind_by: 2 });
+      const signs = cloud.calls.filter((c) => c.includes("asymmetricSign")).length;
+      await expect(publish(SHA_A, 3, SHA_B)).rejects.toMatchObject({ code: "not-descendant" });
+      expect(cloud.calls.filter((c) => c.includes("asymmetricSign")).length).toBe(signs);
+
+      // Even if current.json were pointed back at A's still-valid signed release, the VM refuses it as not newer.
+      put("current.json", pointerBytes({ repo: REPO, sha: SHA_A, seq: 1 }));
+      r = await pull();
+      expect(r.code).toBe(1);
+      expect(r.events.at(-1)).toMatchObject({ event: "pull.refused", sha: SHA_A, code: "not-newer" });
+      expect(running()).toBe(`releases/${SHA_B}`);
+      expect(restarts()).toHaveLength(2);
+    },
+    HEAVY,
+  );
+});
+
+describe("VM puller: refusals", () => {
+  // Each starts from a healthy running release A, then offers B wrongly.
+  const cases: Array<[string, () => Promise<void>, string]> = [
+    ["unsigned", () => release(SHA_B, 2, { unsigned: true }), "unsigned"],
+    ["signed by another key", () => release(SHA_B, 2, { signer: keyPair().privateKey }), "bad-signature"],
+    ["signed for another repo", () => release(SHA_B, 2, { manifest: { repo: "example-owner/other" } }), "wrong-repo"],
+    ["pointed at by another repo's current.json", () => release(SHA_B, 2, { pointer: { repo: "example-owner/other" } }), "wrong-repo"],
+    ["signed for another commit", () => release(SHA_B, 2, { manifest: { sha: SHA_C } }), "wrong-sha"],
+    ["a tampered tarball", () => release(SHA_B, 2, { tamper: true }), "tarball-hash"],
+    ["a manifest whose seq disagrees with current.json", () => release(SHA_B, 2, { pointer: { seq: 3 } }), "wrong-seq"],
+    ["not newer than what's installed", () => release(SHA_B, 1), "not-newer"],
+    [
+      "a corrupted signature",
+      async () => {
+        await release(SHA_B, 2);
+        const sig = readFileSync(join(w.bucketDir, `releases/${SHA_B}/manifest.sig`));
+        sig.writeUInt8(sig.readUInt8(sig.length - 1) ^ 0xff, sig.length - 1);
+        put(`releases/${SHA_B}/manifest.sig`, sig);
+      },
+      "bad-signature",
+    ],
+    [
+      "a missing tarball",
+      async () => {
+        await release(SHA_B, 2);
+        rmSync(join(w.bucketDir, `releases/${SHA_B}/release.tgz`));
+      },
+      "missing-tarball",
+    ],
+  ];
+
+  it.each(cases)(
+    "refuses %s once, keeps the running release and never retries it",
+    async (_name, offer, code) => {
+      await release(SHA_A, 1);
+      expect((await pull()).code).toBe(0);
+      expect(running()).toBe(`releases/${SHA_A}`);
+
+      await offer();
+      const r = await pull();
+      expect(r.code).toBe(1);
+      expect(r.events.at(-1)).toMatchObject({ event: "pull.refused", sha: SHA_B, code });
+      expect(running()).toBe(`releases/${SHA_A}`);
+      expect(existsSync(join(w.root, "releases", SHA_B))).toBe(false);
+      expect(bad()).toMatch(new RegExp(`^${SHA_B} ${code} `, "m"));
+      expect(restarts()).toHaveLength(1);
+
+      // Next tick: skipped, quietly.
+      expect(await pull()).toEqual({ code: 0, events: [] });
+      expect(restarts()).toHaveLength(1);
+    },
+    HEAVY,
+  );
+
+  it(
+    "refuses the very first release when it isn't signed, and installs nothing",
+    async () => {
+      await release(SHA_A, 1, { signer: keyPair().privateKey });
+      const r = await pull();
+      expect(r.code).toBe(1);
+      expect(r.events.at(-1)).toMatchObject({ event: "pull.refused", code: "bad-signature" });
+      expect(running()).toBeNull();
+      expect(restarts()).toEqual([]);
+    },
+    HEAVY,
+  );
+
+  it(
+    "doesn't mark anything bad when the bucket or the key is the problem",
+    async () => {
+      await release(SHA_A, 1);
+      w.server.failBucketWith = 503;
+      let r = await pull();
+      expect(r.code).toBe(75);
+      expect(events(r)).toEqual(["pull.transient"]);
+      w.server.failBucketWith = undefined;
+
+      rmSync(w.env.GLOBALHOST_PUBLIC_KEY!);
+      r = await pull();
+      expect(r.code).toBe(1);
+      expect(events(r)).toEqual(["pull.error"]);
+      expect(bad()).toBe("");
+      expect(running()).toBeNull();
+    },
+    HEAVY,
+  );
+});
+
+describe("VM puller: broken releases and rollback", () => {
+  it(
+    "rolls a release that never reports healthy back once, and doesn't retry it",
+    async () => {
+      await release(SHA_A, 1);
+      expect((await pull()).code).toBe(0);
+
+      await release(SHA_B, 2, { previous: SHA_A, broken: true });
+      const started = Date.now();
+      const r = await pull("check", { GLOBALHOST_HEALTH_TIMEOUT_SECONDS: "2" });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(2_000);
+      expect(r.code).toBe(1);
+      expect(events(r)).toEqual(["pull.new_release", "pull.switched", "pull.rolled_back"]);
+      expect(running()).toBe(`releases/${SHA_A}`);
+      expect(bad()).toMatch(new RegExp(`^${SHA_B} unhealthy `, "m"));
+      // Restarted into B, then back into A, which is serving again.
+      expect(restarts()).toEqual(["restart example.service", "restart example.service", "restart example.service"]);
+      expect(readFileSync(w.loaded, "utf8")).toContain(SHA_A);
+
+      // No loop: the same current.json is skipped from now on.
+      expect(await pull()).toEqual({ code: 0, events: [] });
+      expect(restarts()).toHaveLength(3);
+
+      // The next good release still goes out: its seq is above the bad one's.
+      await release(SHA_C, 3, { previous: SHA_B });
+      expect((await pull()).code).toBe(0);
+      expect(running()).toBe(`releases/${SHA_C}`);
+    },
+    HEAVY,
+  );
+
+  it(
+    "takes the owner's rollback to the previous release on disk, and won't reinstall the one rolled back",
+    async () => {
+      await release(SHA_A, 1);
+      expect((await pull()).code).toBe(0);
+      await release(SHA_B, 2, { previous: SHA_A });
+      expect((await pull()).code).toBe(0);
+
+      const r = await pull("rollback");
+      expect(r.code).toBe(0);
+      expect(r.events.at(-1)).toMatchObject({ event: "pull.owner_rollback", from: SHA_B, to: SHA_A, healthy: true });
+      expect(running()).toBe(`releases/${SHA_A}`);
+      expect(bad()).toMatch(new RegExp(`^${SHA_B} owner-rollback `, "m"));
+      expect(await pull()).toEqual({ code: 0, events: [] });
+      expect(running()).toBe(`releases/${SHA_A}`);
+    },
+    HEAVY,
+  );
+
+  it(
+    "keeps a bounded number of releases on disk",
+    async () => {
+      const shas = [SHA_A, SHA_B, SHA_C, SHA_D];
+      for (const [i, sha] of shas.entries()) {
+        await release(sha, i + 1);
+        expect((await pull("check", { GLOBALHOST_KEEP_RELEASES: "2" })).code).toBe(0);
+      }
+      expect(readdirSync(join(w.root, "releases")).sort()).toEqual([SHA_C, SHA_D]);
+      expect(existsSync(join(w.root, "state", "incoming"))).toBe(false);
+    },
+    HEAVY,
+  );
+
+  it(
+    "refuses to run with a malformed config instead of guessing",
+    async () => {
+      const r = await pull("check", { GLOBALHOST_REPO: "not a repo" });
+      expect(r.code).toBe(1);
+      expect(r.events).toEqual([{ event: "pull.config_error", error: "GLOBALHOST_REPO is missing or malformed" }]);
+      expect(existsSync(w.root)).toBe(false);
+    },
+    HEAVY,
+  );
+});

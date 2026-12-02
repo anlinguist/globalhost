@@ -1,0 +1,29 @@
+# example, run from the release the puller installed (ADR-0022 §9, §11). Data lives in /var/lib/example and is
+# never part of a release; secrets live in /etc/example/app.env (root-owned, mode 0600, set by the owner).
+[Unit]
+Description=example
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=example
+Group=example
+WorkingDirectory=/opt/example/current
+# GLOBALHOST_RELEASE_COMMIT, written by the puller; /api/health reports it as {"commit": "<sha>"}.
+EnvironmentFile=/opt/example/current/.release.env
+EnvironmentFile=/etc/example/app.env
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DATA_DIR=/var/lib/example
+ExecStart=/usr/bin/node /opt/example/current/dist/server/index.js
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/example
+
+[Install]
+WantedBy=multi-user.target
