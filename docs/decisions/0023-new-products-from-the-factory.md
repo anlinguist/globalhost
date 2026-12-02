@@ -6,24 +6,25 @@
 
 ## Context
 
-The family tree site was built by hand in Claude Code and then moved into the factory. The owner wants to start the next product from the factory instead. Starting one creates a GitHub repo, which CLAUDE.md lists as outward-facing and owner-approved, and needs permissions the MCP server's normal credential deliberately doesn't have.
+The family tree site was built by hand in Claude Code and then moved into the factory. The owner wants to start the next product from the factory instead.
+
+Starting one creates a GitHub repo, which CLAUDE.md lists as outward-facing and owner-approved. A credential that can create repos can also delete them or make a private repo public, and GitHub re-authorizes Apps silently, so a stored or one-tap credential is not a real check. Neither factory App can write workflow files, and a product repo needs them.
 
 ## Decision
 
-1. **Shaping happens in the owner's own chat.** The owner talks it through with Claude, or any MCP client. That conversation picks the name, visibility, profile, hosting and a first-build spec. The factory runs no planner for this step, and no idea text lands in the public `globalhost` repo.
-2. **`create_product` is one confirmed tool call with step-up auth.**
-   - Creating a repo needs GitHub's administration permission, which also allows deleting repos. So it isn't on `globalhost-owner` (ADR-0021).
-   - The tool returns a sign-in link for a second App, `globalhost-bootstrap`, which has administration write and nothing else. The owner opens the link and approves.
-   - The server uses that token once, inside the request, and discards it. It's never stored.
-3. **What the tool does, in order:**
-   - **Create the repo,** private by default, from `templates/products/<profile>`: a minimal app, `CLAUDE.md`, `factory.yaml`, CI and the installed factory workflows at the current pin.
-   - **Add the repo to the `globalhost-ai` installation.** If GitHub refuses that from a user token, the tool returns the one-tap settings link instead.
-   - **Open the first issue** with the spec from step 1, labelled `factory:plan`, as the owner.
-4. **Cloud resources are separate.** A dev project, the release bucket and identities, and DNS are a Pulumi change in this repo, shown to the owner as a PR. They are applied the way factory infra is today. The tool never creates GCP projects or DNS records.
-5. **Hosting defaults:** Cloud Run (`cloud-build-trigger` or a future `cloud-run` adapter) for stateless apps; `gce-vm-pull` (ADR-0022) when the app needs a local disk on a small budget. The choice is recorded in `factory.yaml` and needs no other ADR.
+1. **Shaping happens in the owner's own chat.** The owner talks it through with Claude, or any MCP client. That conversation picks the name, visibility, profile, hosting and a first-build spec. No idea text lands in the public `globalhost` repo.
+2. **The owner creates the repo with GitHub's own button, so the factory never holds an administration credential.**
+   - The factory keeps one template repo per profile: `anlinguist/globalhost-template-<profile>`. Each is public, holds no secrets, and is built from `templates/` in this repo, so it's reviewed like factory code.
+   - A template holds a minimal app, `CLAUDE.md`, `factory.yaml` and CI, plus the installed factory workflows at the current pin.
+   - The MCP tool `new_product` returns two links: GitHub's "Use this template" page with name and visibility filled in (private by default), and the one-tap pages that add the new repo to the `globalhost-ai` and `globalhost-owner` installations.
+   - The owner taps Create on GitHub and approves both installations. Because the owner creates the repo, its workflow files come from the template under their own authority.
+3. **Then `new_product` continues as the owner, through ADR-0021's normal permissions.** It checks that the repo exists and is installed, then opens the first issue with the spec from step 1, labelled `factory:plan`.
+4. **Cloud resources are separate.** A dev project, release bucket and identities, and DNS are a Pulumi change in this repo, shown to the owner as a PR and applied as factory infra is today. A private product also needs ADR-0022 §1–4 in place first, which happens once and isn't per product.
+5. **Hosting defaults:** Cloud Run for stateless apps; `gce-vm-pull` (ADR-0022) when the app needs a local disk on a small budget. The choice is recorded in `factory.yaml` and needs no other ADR.
 
 ## Consequences
 
-- A second App and a template set to maintain. Templates are factory code, reviewed like any other.
-- Every new repo costs nothing until its first run. Its dev resources are visible in a Pulumi PR before they exist.
+- No factory component ever holds administration or workflow-write permission. Creating, deleting or exposing a repo stays a deliberate owner tap in GitHub.
+- Templates need upkeep: a pin bump updates each template repo. They are factory code, and changes reach them by PR.
+- A new repo costs nothing until its first run. Its dev resources are visible in a Pulumi PR before they exist.
 - Until this ships, new products start as they do now: a hand-made repo, then onboarding (ONBOARDING.md).
