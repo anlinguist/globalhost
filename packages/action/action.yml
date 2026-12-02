@@ -5,13 +5,20 @@
 #   observe        globalhost-release.yml (post-merge deploy report)
 #   review-gate    globalhost-review.yml, read-only job: outputs action, pr, timeout
 #   review         globalhost-review.yml, environment globalhost-review: claim, reserve, review, archive, post
+#   verify-owner-merge  any release job, before it signs or deploys (ADR-0022 §1): fails unless the pushed commit
+#                  is the merge commit of a PR an owner merged into the default branch. Needs `owner-ids` and a
+#                  GITHUB_TOKEN with contents: read and pull-requests: read, nothing else.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate or review)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review or verify-owner-merge)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review
+    description: gate | run | observe | review-gate | review | verify-owner-merge
     required: true
+  owner-ids:
+    description: "verify-owner-merge: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
+    required: false
+    default: ""
 outputs:
   action:
     description: "gate: ignore | start | resume. review-gate: ignore | review | unlabel"
@@ -50,4 +57,5 @@ runs:
       shell: bash
       env:
         STEP: ${{ inputs.step }}
+        GLOBALHOST_OWNER_IDS: ${{ inputs.owner-ids }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

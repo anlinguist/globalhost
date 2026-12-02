@@ -206,10 +206,10 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
 
 - P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:**
-  - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1);
+  - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1). Built (2026-12-02): `step: verify-owner-merge`; the `gce-vm-pull` publish job runs it before signing in P25-06;
   - the token broker, with direct App-key access removed from the dispatcher and reviewer;
   - per-repository bucket principals;
-  - deleting private-repo sessions.
+  - deleting private-repo sessions. Built (2026-12-02) in `cleanup.yml`. Owner: create the cleanup's Anthropic federation rule (ADR-0014 cleanup row) and set `ANTHROPIC_CLEANUP_FEDERATION_RULE_ID`, `ANTHROPIC_CLEANUP_SERVICE_ACCOUNT_ID` and `ANTHROPIC_RUNNERS_WORKSPACE_ID` on the factory repo before `related` runs; until then the job reports "not swept".
 
   AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 

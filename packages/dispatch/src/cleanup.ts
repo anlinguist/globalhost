@@ -5,6 +5,7 @@
 // goes only if it's empty too: one that records a review is the shadow index and the PR's budget.
 // Names match exactly or not at all, and anything that doesn't is left alone.
 import { addUsd, type ReviewLedger } from "@globalhost/core";
+import { SESSION_METADATA } from "@globalhost/runner";
 
 /** The workflow's own teardown runs on close, so anything younger could still be in its hands. */
 export const ORPHAN_MIN_CLOSED_MS = 60 * 60_000;
@@ -108,6 +109,65 @@ export function dispatchHoldReleasable(at: string, nowMs: number): boolean {
   return !Number.isNaN(ms) && nowMs - ms > RELEASE_DISPATCH_HOLD_AFTER_HOURS * HOUR_MS;
 }
 
+// ---- Managed Agents sessions of private repos (ADR-0022 §4) ----
+//
+// A session holds the repo's source text in the shared workspace, so a private repo's sessions are deleted once their
+// run is over and its records archived. "Over" is read from the session itself: it isn't running, and it hasn't
+// changed for long enough that nothing will resume it. Reviews and assessments are never resumed; a planner or builder
+// session is resumed by an owner's reply or steering comment, so it's kept for a week after its last turn. A repo is
+// public only when GitHub says so right now; anything else, including an error, counts as private. A session without
+// the factory's repo metadata isn't the factory's, and is left alone. A failed deletion is reported (the job fails)
+// and, since the session is still listed, tried again the next night.
+
+/** Never resumed: the run archives its records as it ends, so a day covers any job still reading its outputs. */
+export const SESSION_RETENTION_HOURS_UNRESUMED = 24;
+/** Planner and builder sessions (and any role this code doesn't know): an owner can resume them, so a week. */
+export const SESSION_RETENTION_HOURS_RESUMABLE = REVIEW_STATE_RETENTION_DAYS * 24;
+/** The most sessions one sweep lists. Beyond it the sweep still works on what it listed, and reports a failure. */
+export const MAX_SESSIONS_LISTED = 5000;
+const SESSION_REPO_KEY = SESSION_METADATA.repo;
+const SESSION_ROLE_KEY = SESSION_METADATA.role;
+
+const UNRESUMED_ROLES: ReadonlySet<string> = new Set(["reviewer", "assessor"]);
+
+export interface SweepSessionView {
+  status: "rescheduling" | "running" | "idle" | "terminated";
+  updatedAt: string;
+  metadata: Record<string, string>;
+}
+
+/** The repo a session names in its metadata, lowercased, or null when it names none (not a factory session). */
+export function sessionRepo(s: Pick<SweepSessionView, "metadata">, isSlug: (repo: string) => boolean): string | null {
+  const repo = s.metadata[SESSION_REPO_KEY];
+  if (typeof repo !== "string" || !isSlug(repo)) return null;
+  return repo.toLowerCase();
+}
+
+export type SessionKeptReason = "running" | "recent" | "unreadable time";
+export type SessionVerdict = { kind: "delete" } | { kind: "keep"; why: SessionKeptReason } | { kind: "public" };
+
+/** What to do with one factory session. `isPublic` is GitHub's clean "public" answer; anything else is false. */
+export function sessionVerdict(s: SweepSessionView, isPublic: boolean, nowMs: number): SessionVerdict {
+  if (isPublic) return { kind: "public" };
+  if (s.status === "running" || s.status === "rescheduling") return { kind: "keep", why: "running" };
+  const updated = Date.parse(s.updatedAt);
+  if (Number.isNaN(updated)) return { kind: "keep", why: "unreadable time" };
+  const role = s.metadata[SESSION_ROLE_KEY] ?? "";
+  const hours = UNRESUMED_ROLES.has(role) ? SESSION_RETENTION_HOURS_UNRESUMED : SESSION_RETENTION_HOURS_RESUMABLE;
+  // Strictly older than the retention; a time in the future is "recent".
+  return nowMs - updated > hours * HOUR_MS ? { kind: "delete" } : { kind: "keep", why: "recent" };
+}
+
+/** What the session sweep did, in counts: session IDs and repo names stay out of the public log. */
+export interface SessionSweepReport {
+  /** False when the job has no Anthropic federation for the sweep: nothing was listed. */
+  configured: boolean;
+  /** Deleted (or, in a dry run, due for deletion). */
+  deleted: number;
+  /** Private-repo sessions not deleted, by reason. "recent" and "running" are normal and aren't shown. */
+  kept: Partial<Record<SessionKeptReason, number>>;
+}
+
 /** The cap, at most: exactly MAX_CHANGES_PER_RUN goes ahead. */
 export const overCap = (changes: number): boolean => changes > MAX_CHANGES_PER_RUN;
 
@@ -133,6 +193,8 @@ export interface CleanupReport {
   reservations: { pr: number; usd: number }[];
   dispatchHolds: { usd: number }[];
   kept: Kept[];
+  /** Managed Agents sessions of private repos (ADR-0022 §4). */
+  sessions: SessionSweepReport;
   /** Fixed text and HTTP statuses only. Any of these fails the job. */
   failures: string[];
 }
@@ -156,10 +218,15 @@ export function renderCleanupReport(r: CleanupReport): string {
     `- ${release} review reservations: ${list(r.reservations.map((x) => x.pr))}`,
     `- ${release} dead session holds: ${r.dispatchHolds.length}`,
     ...(held > 0 ? [`- Held amount: $${held.toFixed(2)}. Not in the ledger, and those sessions may have spent up to it.`] : []),
+    r.sessions.configured
+      ? `- ${r.mode === "apply" ? "Deleted" : "Would delete"} private repos' Managed Agents sessions: ${r.sessions.deleted}`
+      : "- Private repos' Managed Agents sessions: not swept (this job has no Anthropic federation for the sweep)",
   ];
-  if (r.kept.length > 0) {
+  const keptSessions = Object.entries(r.sessions.kept).filter(([why, n]) => why !== "recent" && why !== "running" && n > 0);
+  if (r.kept.length > 0 || keptSessions.length > 0) {
     lines.push("", "### Kept", "");
     for (const k of r.kept) lines.push(`- ${k.what} of #${k.pr}: ${k.why}`);
+    for (const [why, n] of keptSessions) lines.push(`- ${n} private repo session(s): ${why}`);
   }
   if (r.failures.length > 0) {
     lines.push("", "### Failures", "");

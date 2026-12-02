@@ -4,6 +4,7 @@
 - Date: 2026-10-29
 - Amends: ADR-0004 decision 1, ADR-0011 (session creation), ARCHITECTURE §2.4 and §5.1
 - Amended 2026-11-03: the dispatcher's rule, first described as one per repo with an exact immutable subject, is one rule for all the owner's repos, as set up for numu-know; the shadow reviewer's rule (ADR-0018) is added. Per-repo rules meant Console setup for every new repo. See the dispatcher row and the last consequence.
+- Amended 2026-12-02 (P25-01, ADR-0022 §4): the nightly cleanup gets its own rule, to delete private repos' finished Managed Agents sessions. See the cleanup row.
 
 ## Context
 
@@ -18,6 +19,7 @@ ADR-0004 had unattended runs authenticate with an API key from the linked Consol
    | Security audit (ADR-0012) | GitHub Actions, environment `security-audit` | immutable subject, claims, CEL (as built) |
    | Dispatcher creating Managed Agents sessions (ADR-0011) | GitHub Actions, environment `globalhost` in each product repo | one rule for all the owner's repos: subject prefix `repo:anlinguist@47403803/*`, claims `repository_owner` and `repository_owner_id`, CEL on `event_name` and `job_workflow_ref` (`.github/workflows/globalhost.yml`) |
    | Shadow reviewer (ADR-0018) | GitHub Actions, environment `globalhost-review` in each product repo | one rule for all the owner's repos: subject prefix `repo:anlinguist@47403803/*`, claims `repository_owner`, `repository_owner_id` and `environment`, CEL on `event_name` and `job_workflow_ref` (`.github/workflows/globalhost-review.yml`) |
+   | Nightly cleanup deleting private repos' sessions (ADR-0022 §4) | GitHub Actions, the factory repo's `cleanup.yml` on main (no environment) | exact immutable subject of the factory repo on `refs/heads/main`, claims `repository_owner_id` and `repository_id`, CEL on `event_name` (`schedule`, `workflow_dispatch`) and `job_workflow_ref` (`.github/workflows/cleanup.yml@refs/heads/main`). Same `globalhost-runners` workspace as the sessions it deletes |
    | Cloud Run Job runner (fallback) | Google identity token for `sa:runner` from the metadata server | `sub` = SA unique ID **and** `email`, audience `https://api.anthropic.com` |
    | Local runs (`globalhost run`, owner's machine) | Google identity token for `sa:globalhost-local` (no GCP roles), minted by the owner through `generateIdToken` | same as the runner row |
    | P1-00 spike (local, throwaway) | Google identity token for `sa:globalhost-spike`, minted by the owner through SA impersonation | same as the runner row |

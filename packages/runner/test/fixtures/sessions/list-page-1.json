@@ -1,0 +1,49 @@
+{
+  "data": [
+    {
+      "id": "sesn_011CZkZAtmR3yMPDzynEDxu7",
+      "type": "session",
+      "agent": { "type": "agent", "id": "agent_011CZexampleReviewer", "version": 3 },
+      "archived_at": null,
+      "budget": { "type": "limit", "max_list_cost": { "amount": "500", "currency": "USD" } },
+      "created_at": "2026-11-18T10:02:11.000Z",
+      "updated_at": "2026-11-18T10:21:40.000Z",
+      "environment_id": "env_011CZexampleEnv",
+      "metadata": {
+        "globalhost_run": "20261118T100200Z-review-7",
+        "globalhost_repo": "example-owner/example-app",
+        "globalhost_issue": "6",
+        "globalhost_role": "reviewer",
+        "globalhost_pr": "7",
+        "globalhost_head": "9a8b7c6d5e4f30211234567890abcdef12345678"
+      },
+      "outcome_evaluations": [],
+      "resources": [],
+      "stats": {},
+      "status": "idle",
+      "title": "example-owner/example-app PR #7 reviewer",
+      "usage": { "list_cost": { "amount": "212", "currency": "USD" }, "active_seconds": 610 },
+      "vault_ids": []
+    },
+    {
+      "id": "sesn_011CZmalformedStatus",
+      "type": "session",
+      "agent": { "type": "agent", "id": "agent_011CZexampleBuilder", "version": 5 },
+      "archived_at": null,
+      "budget": null,
+      "created_at": "2026-11-18T11:00:00.000Z",
+      "updated_at": "2026-11-18T11:30:00.000Z",
+      "environment_id": "env_011CZexampleEnv",
+      "metadata": { "globalhost_repo": "example-owner/example-app", "globalhost_role": "builder" },
+      "outcome_evaluations": [],
+      "resources": [],
+      "stats": {},
+      "status": "some_future_status",
+      "title": null,
+      "usage": {},
+      "vault_ids": []
+    }
+  ],
+  "next_page": "page_cursor_2",
+  "prev_page": null
+}

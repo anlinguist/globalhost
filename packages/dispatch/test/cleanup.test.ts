@@ -935,6 +935,7 @@ describe("cleanupStep", () => {
         reservations: [{ pr: 9, usd: 2 }],
         dispatchHolds: [{ usd: 4 }],
         kept: [{ what: "preview tag", pr: 3, why: "closed under an hour ago" }],
+        sessions: { configured: true, deleted: 2, kept: { recent: 4, running: 1, "unreadable time": 1 } },
         failures: ["removing preview tags failed (HTTP 403)"],
       };
       expect(renderCleanupReport(report)).toBe(
@@ -947,10 +948,12 @@ describe("cleanupStep", () => {
           "- Released review reservations: #9",
           "- Released dead session holds: 1",
           "- Held amount: $6.00. Not in the ledger, and those sessions may have spent up to it.",
+          "- Deleted private repos' Managed Agents sessions: 2",
           "",
           "### Kept",
           "",
           "- preview tag of #3: closed under an hour ago",
+          "- 1 private repo session(s): unreadable time",
           "",
           "### Failures",
           "",

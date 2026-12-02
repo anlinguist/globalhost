@@ -1,7 +1,8 @@
 name: cleanup
 
 # Sweeps what closed PRs left behind (PLAN P1-13 slice 2, ADR-0020): preview tags and authorized domains the product
-# workflow's teardown missed, claims and empty ledgers of PRs closed for a week, and stale reservations. Kept keyed on GitHub:
+# workflow's teardown missed, claims and empty ledgers of PRs closed for a week, and stale reservations. It also deletes
+# private repos' finished Managed Agents sessions (ADR-0022 §4). Kept keyed on GitHub:
 # anything but a clean "closed" answer stays and is reported.
 # A separate workflow from nightly.yml on purpose. GitHub's job_workflow_ref claim names the workflow file, not the
 # job, so jobs sharing a file couldn't have separate identities. Only this file on main can get
@@ -28,7 +29,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read # checkout, and reading public product repos' PRs through GITHUB_TOKEN
-      id-token: write # WIF -> sa:globalhost-gh-cleanup
+      id-token: write # WIF -> sa:globalhost-gh-cleanup, and Anthropic federation for the session sweep
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,8 +49,14 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_CLEANUP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_CLEANUP_SA }}
 
+      # The private-session sweep (ADR-0022 §4) signs in to Anthropic with this job's GitHub OIDC token through the
+      # cleanup's own federation rule (ADR-0014). Without these variables it reports "not swept" and does nothing else.
       - name: Sweep (dry run unless CLEANUP_APPLY is true and the factory isn't paused)
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLEANUP_APPLY: ${{ vars.CLEANUP_APPLY }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_CLEANUP_FEDERATION_RULE_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_CLEANUP_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_RUNNERS_WORKSPACE_ID }}
         run: node packages/cli/dist/bin.js cleanup

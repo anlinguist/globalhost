@@ -163,6 +163,8 @@ Adapters that call cloud APIs take their credentials as an injected provider (`c
 | `npm` | packages/CLIs | provenance, `next` dist-tag then promote |
 | `manual` | anything else | posts a release checklist issue |
 
+**Owner-merge check for any adapter (ADR-0022 §1).** An adapter whose release job signs or deploys runs `packages/action` with `step: verify-owner-merge` and `owner-ids` (the owners' GitHub user IDs, written in the workflow file) first, with a `GITHUB_TOKEN` that has `contents: read` and `pull-requests: read`. It fails the job unless the pushed commit is the merge commit of a PR an owner merged into the default branch (ARCHITECTURE §2.7). It's the only thing between a direct push to a free private repo's default branch and prod. `gce-vm-pull` runs it before signing; that wiring lands in P25-06. `cloud-build-trigger` only observes a deploy it doesn't control, so numu-know's release path doesn't change.
+
 A part may list several release targets (e.g. an extension shipping to Chrome, Edge, Firefox). The owner changes targets by telling the factory ("also ship to Firefox"), which results in a PR to `factory.yaml` — never a silent change.
 
 ## 4. Initial profiles

@@ -1,6 +1,6 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
-import { dispatchStep, gateStep, observeStep, reviewGateStep, reviewStep, writeOutputs, writeReviewGateOutputs } from "@globalhost/dispatch";
+import { OwnerMergeError, dispatchStep, gateStep, observeStep, reviewGateStep, reviewStep, verifyOwnerMergeStep, writeOutputs, writeReviewGateOutputs } from "@globalhost/dispatch";
 import { PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.js";
 
 export async function dispatchCommand(argv: readonly string[], env: NodeJS.ProcessEnv, err: (t: string) => void): Promise<number> {
@@ -40,10 +40,17 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       // A review that escalated or whose run failed is reported on the PR; the job only fails on harness errors.
       return 0;
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review>");
+    if (argv[1] === "verify-owner-merge" && argv.length === 2) {
+      // ADR-0022 §1: any refusal (or error) exits non-zero, so the release job stops before signing or deploying.
+      await verifyOwnerMergeStep({ env, log });
+      return 0;
+    }
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge>");
     return 2;
   } catch (e) {
-    log(`error: ${(e as Error).message}`);
+    // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.
+    if (argv[1] === "verify-owner-merge") log(e instanceof OwnerMergeError ? e.message : `verify-owner-merge: refused on an unexpected ${(e as Error).name}`);
+    else log(`error: ${(e as Error).message}`);
     return 1;
   }
 }
