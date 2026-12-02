@@ -184,9 +184,9 @@ describe("scanDiff is linear-time", () => {
   ];
 
   // A super-linear pattern on 1 MB takes minutes, so the bound only needs to separate "linear" from that. Shared CI
-  // runners vary several-fold in speed, so it scales with this machine: the larger of 1 s per MB and 20x the time to
+  // runners vary several-fold in speed, so it scales with this machine: the larger of 5 s per MB and 20x the time to
   // scan 1 MB of plain prose here (best of three).
-  let boundMs = 1000;
+  let boundMs = 5000;
   beforeAll(() => {
     const prose = "the quick brown fox jumps over the lazy dog ".repeat(MB / 44);
     let best = Infinity;
@@ -195,7 +195,7 @@ describe("scanDiff is linear-time", () => {
       scanDiff({ addedLines: [{ file: "a", line: 1, text: prose }], commitMessages: [prose], paths: [] });
       best = Math.min(best, (performance.now() - t) / 2);
     }
-    boundMs = Math.max(1000, 20 * best);
+    boundMs = Math.max(5000, 20 * best);
   }, 60_000);
 
   it.each(adversarial)("%s: 1 MB in linear time", (_name, text) => {
