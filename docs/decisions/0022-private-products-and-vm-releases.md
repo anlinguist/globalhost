@@ -23,9 +23,19 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
 2. **A token broker replaces direct key access.**
    - A Cloud Run service, `globalhost-token-broker` (scale to zero), is the only identity that can read `github-app-key`.
    - A workflow calls it with its GitHub OIDC token (audience `globalhost-token-broker`).
-   - The broker checks the `repository`, `repository_owner_id`, `job_workflow_ref` and `ref` claims against what that step is allowed. It then mints an installation token for that one repository, with only that step's permissions.
+   - The broker verifies the JWT itself: RS256 only, issuer `https://token.actions.githubusercontent.com`, `aud`, `exp`/`nbf`/`iat`, and the key from GitHub's JWKS. It then matches every one of these claims against a per-job allowlist, keyed by `repository_id`:
+     - `repository_owner_id`;
+     - `workflow_ref` and `job_workflow_ref`;
+     - `ref` (the default branch);
+     - `event_name`;
+     - `environment`;
+     - `runner_environment` (`github-hosted`).
+
+     Anything else is refused. A PR's own token carries `refs/pull/N/merge` and fails the `ref` check. Jobs on `pull_request_target` or `workflow_run`, which run the default branch's file over PR data, are listed explicitly or refused.
+   - It mints an installation token for that one repository, with the permissions mapped to that job. Any step in a job can use the job's token, so jobs are the unit.
+   - The JWT and claim checks get adversarial tests: alg confusion, a wrong audience or issuer, expired tokens, another repo's ID, a PR ref, a reusable-workflow caller.
    - The dispatcher and reviewer lose `secretAccessor` on the key. A workflow in one repo can't get a token for another.
-3. **Bucket reads are per repository.** Run, claim, ledger and review objects are keyed by repo. The dispatcher's and reviewer's bucket grants become one WIF principal set per repository (`attribute.repository`), each conditioned on that repo's object prefix. They replace the single shared service account.
+3. **Bucket reads are per repository.** Run, claim, ledger and review objects are keyed by repo. The dispatcher's and reviewer's bucket grants become one WIF principal set per repository, mapped from the immutable `repository_id` claim (`attribute.repository_id`), each conditioned on that repo's object prefix. They replace the single shared service account.
    - The nightly metrics job and cleanup still read everything. They run only factory code, on the factory repo's default branch.
 4. **Managed Agents sessions for private repos are deleted when the run's records are archived.** That removes source text from the shared workspace.
 
@@ -52,7 +62,8 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
      - uploads the tarball and signature to `releases/<sha>/`, create-only;
      - rewrites `current.json`, using `objectAdmin` conditioned on that one object name, with a generation precondition.
 9. **On the VM,** a systemd timer reads `current.json` every minute. When the SHA is new and isn't on the local `bad-releases` list, it:
-   - verifies the signature against the public key installed on the VM, then the tarball's hash;
+   - verifies the signature against the public key installed on the VM;
+   - checks that the signed repo and SHA equal `current.json`'s and the tarball's hash equals the signed one;
    - unpacks it into `releases/<sha>`;
    - points `current` at it and restarts the service.
 

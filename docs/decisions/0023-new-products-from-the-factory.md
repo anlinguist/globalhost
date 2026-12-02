@@ -15,6 +15,7 @@ Starting one creates a GitHub repo, which CLAUDE.md lists as outward-facing and 
 1. **Shaping happens in the owner's own chat.** The owner talks it through with Claude, or any MCP client. That conversation picks the name, visibility, profile, hosting and a first-build spec. No idea text lands in the public `globalhost` repo.
 2. **The owner creates the repo with GitHub's own button, so the factory never holds an administration credential.**
    - The factory keeps one template repo per profile: `anlinguist/globalhost-template-<profile>`. Each is public, holds no secrets, and is built from `templates/` in this repo, so it's reviewed like factory code.
+   - Templates are a supply-chain root for every new product. They aren't in the `globalhost-ai` installation and carry the same ruleset as the factory repo: PRs only, owner bypass, no force-push.
    - A template holds a minimal app, `CLAUDE.md`, `factory.yaml` and CI, plus the installed factory workflows at the current pin.
    - The MCP tool `new_product` returns two links: GitHub's "Use this template" page with name and visibility filled in (private by default), and the one-tap pages that add the new repo to the `globalhost-ai` and `globalhost-owner` installations.
    - The owner taps Create on GitHub and approves both installations. Because the owner creates the repo, its workflow files come from the template under their own authority.

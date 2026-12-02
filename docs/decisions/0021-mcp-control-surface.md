@@ -25,10 +25,18 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
    - The server implements MCP's OAuth 2.1 with PKCE. Clients are pre-registered or come from an allowlist of redirect URIs: Claude's connector callbacks, and any other client the owner adds by config.
    - A client with an unknown redirect URI is refused before any sign-in.
    - Every authorization shows the server's own consent page naming the client and its redirect host. It needs the owner's passkey (WebAuthn), so a silent GitHub re-authorization can't complete a grant alone.
+   - **Shared callbacks can't prove whose account a grant lands in.** Claude's callback is the same for every Claude user, so an attacker can start the flow in their own account and send the owner the link. Three things limit that:
+     - the consent page warns "continue only if you just pressed Connect";
+     - each client has at most one live grant, and a new one revokes the old;
+     - `status` lists live grants, and each new grant comments on a pinned issue in the private `globalhost-ops` repo, so GitHub notifies the owner.
    - Access tokens last 1 hour and refresh tokens 7 days. Revoking all grants is one admin call.
+   - **Passkeys** (SimpleWebAuthn):
+     - The relying party ID is pinned to `mcp.globalhost.ai`, with user verification required.
+     - The first registration needs the owner's GitHub sign-in plus a one-time setup secret. Registration then closes.
+     - Challenges are single-use and stored in the Durable Object. For `ship` they're bound to the PR and SHA.
 
 3. **Server to GitHub:** a new GitHub App, `globalhost-owner` (the owner creates it), with user-to-server tokens.
-   - **Permissions:** issues and pull requests write; contents write, used only for merging; checks, actions and metadata read. No workflows, administration or secrets permissions.
+   - **Permissions:** issues and pull requests write; checks, actions and metadata read. **No contents write**: a stolen token can't push to any branch or merge, even where the owner can bypass rulesets. No workflows, administration or secrets permissions either.
    - **Installation:** selected repos only.
    - **Who can sign in:** the callback refuses every GitHub user except id 47403803.
    - **Token storage:** only the user token is kept, encrypted with AES-GCM under a key in a Worker secret. It expires after 8 hours. The refresh token is discarded, so anything stolen from the Worker lasts at most 8 hours.
@@ -52,8 +60,8 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
 
 5. **Untrusted text stays data, and what this server writes is tainted.**
    - Read results fence non-owner text (issue and PR bodies, comments, reviews, CI output) through `packages/sanitize` and mark it untrusted.
-   - GitHub records `performed_via_github_app` on every comment, issue and label event this server causes. The trust gate still counts them as the owner, so phone use works at L1.
-   - The ADR-0015 merge policy treats them as tainted: an issue or redirect written through this server never makes a PR L3-eligible. The owner always ships those, through `ship` or GitHub.
+   - GitHub records `performed_via_github_app` on comments and issues this server writes. For label events, the dispatcher reads the issue's timeline or events through the API, because the webhook may not carry it. The trust gate still counts these as the owner, so phone use works at L1.
+   - The ADR-0015 merge policy treats them as tainted: an issue, a redirect, or a `plan`/`build` label (a plan approval under ADR-0015 §7) made through this server never makes a PR L3-eligible. The owner always ships those, through `ship` or GitHub.
    - The builder reads such text as the owner's instructions. That's acceptable because the builder holds no write credentials (CLAUDE.md #3) and nothing it produces merges without the owner.
 
 ### Ship
@@ -67,19 +75,19 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
      - the review verdict;
      - the preview link.
    - The owner taps Confirm, which needs their passkey. Nothing merges until they do.
-   - At confirmation time the server re-checks everything and merges with GitHub's `sha` precondition. It merges only when:
+   - At confirmation time the server re-checks everything. If they pass, it adds `approved:ship` with a comment naming the SHA. The P2-04 ship action (the `globalhost-merge` App, ADR-0015) does the merge with GitHub's `sha` precondition, so this server never merges. It approves only when:
      - the PR's head branch is `factory/issue-<n>`, opened by `globalhost-ai[bot]`, for an issue the owner opened or labelled;
      - the head still equals the SHA shown on the confirmation page;
      - every required check passed on that SHA, including the factory's own CI;
      - a review verdict exists for that head with no escalations (ADR-0015);
      - once P2-03 posts `globalhost/guardrails`, it passed or every trigger has an owner `approved:*` label bound to the head;
      - the PR isn't a draft, has no conflict, and the factory isn't paused (§7).
-   - Anything else returns the reason and does nothing. When P2-04 lands, confirmed ships go through its action.
+   - Anything else returns the reason and does nothing. The ship action re-checks the head and the label binding before merging.
 
 ### Pause, rate limits and audit
 
 7. **Pause state the Worker can read without credentials.**
-   - Whatever sets `paused` in `gs://globalhost-control/state.json` (the budget-pause function, `globalhost pause`) also writes `{ "paused": <bool> }` to a world-readable object in a separate bucket, `globalhost-public`, that holds nothing else.
+   - Whatever sets `paused` in `gs://globalhost-control/state.json` (the budget-pause function, `globalhost pause`) first writes `{ "paused": <bool> }` to a world-readable object in a separate bucket, `globalhost-public`, that holds nothing else. It uses `Cache-Control: no-store` and retries until that succeeds, then updates `state.json`. A failed mirror write can only fail toward paused.
    - Every write tool reads it and fails closed if it can't.
    - The dispatcher keeps checking the real flag, so a run can't start while paused either way.
 8. **Rate limits:** write tools share a Workers rate limit of 30 per hour. `ship` is limited to 5 per hour.
@@ -87,7 +95,8 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
 
 ## Consequences
 
-- Taking over the Worker, or the Cloudflare account, gets at most an 8-hour owner token for the selected repos, within the App's permissions. It can't merge without the owner's passkey and can't edit workflows, so it doesn't reach prod. It can comment, label, open and close issues and PRs, and push to unprotected branches. That last one is why private repos need enforced rulesets (ADR-0022 §1).
+- Taking over the Worker, or the Cloudflare account, gets at most an 8-hour owner token for the selected repos, within the App's permissions. It can comment, label, and open and close issues and PRs. It can't push, merge or approve a ship without the owner's passkey, so it doesn't reach prod. A forged `approved:ship` label doesn't work either, because the ship action accepts only labels bound to a confirmed passkey challenge.
+- `ship` needs P2-04's merge action, so P25-04 builds a minimal version of it.
 - The MCP Worker is deployed by the owner with Wrangler. The Pulumi Cloudflare token, which edits the preview router, gets no permission over this script, using a separate script-scoped token where Cloudflare supports one. If it can't be scoped, the Cloudflare account's admin access is noted as able to reach this credential.
 - ADR-0015 §7 gains the taint rule in §5, and ARCHITECTURE §5.1 gains the `globalhost-owner` row, in the PR that builds this.
 - The PWA (ADR-0003) is still wanted for push notifications and a visual inbox. It reuses this server's App, passkeys and grants.
