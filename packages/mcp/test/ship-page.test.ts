@@ -208,7 +208,7 @@ describe("ship page: registering the ship passkey", () => {
 
 describe("ship page: the files GitHub Pages serves", () => {
   const html = { confirm: readShipPage("index.html"), register: readShipPage("register/index.html") };
-  const js = readShipPage("ship.js") + readShipPage("ship-core.js");
+  const js = readShipPage("ship.js") + readShipPage("ship-ui.js") + readShipPage("ship-core.js");
 
   it.each(Object.entries(html))("%s: a strict CSP, only its own scripts and styles, no inline code", (route, page) => {
     const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)?.[1] ?? "";
@@ -234,8 +234,11 @@ describe("ship page: the files GitHub Pages serves", () => {
     expect(js).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|setTimeout\(\s*["'`]|import\(/);
     const urls = [...js.matchAll(/https?:\/\/[^\s"'`)]+/g)].map((m) => m[0]);
     for (const u of urls) expect(u, u).toMatch(/^https:\/\/(ship\.globalhost\.ai|mcp\.globalhost\.ai\/ship\/confirm|api\.github\.com\/repos\/\$\{|github\.com\/\$\{)/);
-    expect(readShipPage("ship.js")).toMatch(/window\.top !== window\.self/);
-    expect(readShipPage("ship.js")).toMatch(/location\.origin !== SHIP_ORIGIN/);
+    expect(readShipPage("ship-ui.js")).toMatch(/window\.top !== env\.window\.self/);
+    expect(readShipPage("ship-ui.js")).toMatch(/location\.origin !== SHIP_ORIGIN/);
+    // The confirm button starts disabled; the page enables it once the GitHub check settles.
+    expect(html.confirm).toContain('<button id="confirm" type="button" disabled>');
+    expect(html.confirm).toContain("PR title (editable by anyone with write access, including the MCP server");
     expect(readShipPage("ship-core.js")).toContain('Object.freeze(["https://mcp.globalhost.ai/ship/confirm"])');
   });
 

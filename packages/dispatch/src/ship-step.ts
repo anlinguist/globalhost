@@ -46,14 +46,13 @@ import { parseOwnerIds } from "./verify-owner-merge.js";
 export const MERGE_PERMISSIONS = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" } as const;
 
 export const DEFAULT_PAUSE_URL = "https://storage.googleapis.com/globalhost-public/pause.json";
-/** The ship page's relying party ID (ADR-0025 §4): a static page on GitHub Pages, never the MCP Worker. */
-export const DEFAULT_RP_ID = "ship.globalhost.ai";
 /**
- * RP IDs a ship passkey must never use: the MCP Worker's own (it serves pages and chooses challenges there), and the
- * registrable domain, which the Worker and every preview host (`*.globalhost.ai`) may claim. Attestations made on the
- * Worker's page before the ship page existed stay refused.
+ * The ship page's relying party ID (ADR-0025 §4): a static page on GitHub Pages, never the MCP Worker. The only RP ID an
+ * attestation can count for. A workflow naming any other `passkey-rp-id` (the Worker's `mcp.globalhost.ai`, or
+ * `globalhost.ai`, which the Worker and every preview host can claim) gets no attestation counted; direct-label ships
+ * with `require-attestation: "false"` still work.
  */
-export const REFUSED_RP_IDS: readonly string[] = ["mcp.globalhost.ai", "globalhost.ai"];
+export const DEFAULT_RP_ID = "ship.globalhost.ai";
 export const DEFAULT_MERGE_APP_SLUG = "globalhost-merge";
 /** Polling while checks run: every 20 s, up to GLOBALHOST_SHIP_WAIT_MINUTES (default 20, at most 60). */
 export const POLL_INTERVAL_MS = 20_000;
@@ -110,8 +109,6 @@ function readConfig(env: Env): ShipConfig {
   const mergeAppSlug = (env.GLOBALHOST_MERGE_APP_SLUG ?? "").trim() || DEFAULT_MERGE_APP_SLUG;
   if (!SLUG.test(mergeAppSlug) || mergeAppSlug === factorySlug) throw new Error("ship: merge-app-slug must be the merge App's slug, not the factory App's");
   const rpId = (env.GLOBALHOST_PASSKEY_RP_ID ?? "").trim() || DEFAULT_RP_ID;
-  if (!/^[a-z0-9.-]{1,253}$/.test(rpId)) throw new Error("ship: passkey-rp-id is not a host name");
-  if (REFUSED_RP_IDS.includes(rpId)) throw new Error(`ship: passkey-rp-id must be the ship page's (${DEFAULT_RP_ID}), not one the MCP Worker or a preview host can claim`);
   const pauseUrl = (env.GLOBALHOST_PAUSE_URL ?? "").trim() || DEFAULT_PAUSE_URL;
   if (!pauseUrl.startsWith("https://")) throw new Error("ship: pause-url must be https");
   const method = (env.GLOBALHOST_MERGE_METHOD ?? "").trim() || "merge";
@@ -321,7 +318,8 @@ async function gather(
   const { events, complete } = await shipEvents(gh, cfg.repo, n);
   const needsAttestation = cfg.alwaysRequireAttestation || events.some((e) => e.action === "labeled" && e.viaApp !== false);
   let attestation: AttestationStatus = { status: "none" };
-  if (needsAttestation && cfg.passkeys.length > 0) {
+  // Allowlist: only the ship page's RP ID (ADR-0025 §4). Any other configured value counts no attestation.
+  if (needsAttestation && cfg.passkeys.length > 0 && cfg.rpId === DEFAULT_RP_ID) {
     attestation = await attestationStatus(await ownerAttestations(gh, cfg, n), { repo: cfg.repo, pr: n, sha, rpId: cfg.rpId, passkeys: cfg.passkeys });
   }
   const input: MergePolicyInput = {
@@ -418,6 +416,7 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
   const cfg = readConfig(env);
+  if (cfg.rpId !== DEFAULT_RP_ID) log(`ship: passkey-rp-id isn't ${DEFAULT_RP_ID}; no passkey attestation will count (ADR-0025 §4)`);
   const broker = brokerUrl(env);
   if (!broker && !deps.mintToken) {
     // Gated: without the broker there is no merge token, and there is deliberately no other way to get one.

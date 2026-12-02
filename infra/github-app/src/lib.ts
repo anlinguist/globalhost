@@ -28,6 +28,8 @@ export const FORBIDDEN_PERMISSIONS = [
   "actions_variables",
   "organization_administration",
   "organization_secrets",
+  // The ship page (ship.globalhost.ai) is a Pages site that decides what the owner's ship passkey signs (ADR-0025 §4).
+  "pages",
 ] as const;
 
 export type Access = "read" | "write";

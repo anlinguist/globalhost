@@ -195,7 +195,16 @@ describe("ship: refusals (adversarial)", () => {
 
   it("an attestation signed by another key, with a wrong origin, RP or challenge, or without user verification", async () => {
     const other = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
-    for (const tamper of [{ signWith: other }, { origin: "https://evil.example" }, { rpId: "evil.example" }, { challenge: "x".repeat(43) }, { flags: 0x01 }, { type: "webauthn.create" }]) {
+    for (const tamper of [
+      { signWith: other },
+      { origin: "https://evil.example" },
+      { rpId: "evil.example" },
+      { challenge: "x".repeat(43) },
+      { flags: 0x01 },
+      { type: "webauthn.create" },
+      { crossOrigin: true },
+      { topOrigin: "https://evil.example" },
+    ]) {
       await refused(viaMcp({}, await passkey.attest({}, tamper)), "label-via-app-unverified", true);
     }
   });
@@ -359,10 +368,17 @@ describe("ship: configuration", () => {
     await expect(run(scenario(), { GLOBALHOST_OWNER_PASSKEYS: "[{}]" })).rejects.toThrow(/owner-passkeys/);
   });
 
-  it("verifies for the ship page's RP ID by default, and refuses the MCP Worker's RP ID or the registrable domain", async () => {
+  it("counts attestations only for the ship page's RP ID; another configured RP ID counts none but leaves direct ships working", async () => {
     expect(DEFAULT_RP_ID).toBe("ship.globalhost.ai");
-    for (const rpId of ["mcp.globalhost.ai", "globalhost.ai"]) {
-      await expect(run(scenario(), { GLOBALHOST_PASSKEY_RP_ID: rpId })).rejects.toThrow(/passkey-rp-id must be the ship page's/);
+    for (const rpId of ["mcp.globalhost.ai", "globalhost.ai", "evil.example"]) {
+      // A genuine attestation for that RP ID, with its matching origin: still refused.
+      const a = await passkey.attest({}, { rpId, origin: `https://${rpId}` });
+      const r = await run(await viaMcp({}, a), { GLOBALHOST_REQUIRE_ATTESTATION: "true", GLOBALHOST_PASSKEY_RP_ID: rpId });
+      expect(r.merges).toEqual([]);
+      expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+      expect(r.lines.join("\n")).toContain("no passkey attestation will count");
+      // An owner's direct label still ships with require-attestation off.
+      expect((await run(scenario(), { GLOBALHOST_PASSKEY_RP_ID: rpId })).merges).toHaveLength(1);
     }
     // Set explicitly to the ship page's, as the template does, it verifies the same.
     const r = await run(await viaMcp(), { GLOBALHOST_REQUIRE_ATTESTATION: "true", GLOBALHOST_PASSKEY_RP_ID: "ship.globalhost.ai" });

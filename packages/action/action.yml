@@ -43,7 +43,7 @@ inputs:
     required: false
     default: ""
   passkey-rp-id:
-    description: "ship: the ship passkeys' relying party ID (the static ship page's host; the expected origin is https:// plus it). mcp.globalhost.ai and globalhost.ai are refused"
+    description: "ship: the ship passkeys' relying party ID (the static ship page's host; the expected origin is https:// plus it). Attestations count only for ship.globalhost.ai; any other value counts none"
     required: false
     default: "ship.globalhost.ai"
   pause-url:

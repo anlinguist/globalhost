@@ -22,6 +22,7 @@ describe("broker config", () => {
     ["workflows permission", withJob({ permissions: { workflows: "write" } })],
     ["administration permission", withJob({ permissions: { contents: "write", administration: "read" } })],
     ["secrets permission", withJob({ permissions: { secrets: "read" } })],
+    ["pages permission (the ship page, ADR-0025 §4)", withJob({ permissions: { contents: "read", pages: "write" } })],
     ["no permissions", withJob({ permissions: {} })],
     ["an admin level", withJob({ permissions: { contents: "admin" } })],
     ["a pull_request event (a PR's own run)", withJob({ events: ["pull_request"] })],

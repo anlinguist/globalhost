@@ -14,6 +14,9 @@
 // A prompt-injected model can at most produce a URL. A stolen owner token can label, but can't sign. A compromised
 // Worker can't choose what the passkey signs either: it doesn't serve the page, and its own RP ID
 // (mcp.globalhost.ai) can't claim ship.globalhost.ai. It can only send the owner a link for a head the page displays.
+// That's still an attack: with the owner token it can `steer` the factory into pushing a new reviewed head on the same
+// PR and send a link for that. The owner can't really read a SHA; the page's new-commit warning (public repos) and
+// GitHub's notifications are what's left (ADR-0025 §4, residual risks).
 // This server's own /setup passkey approves OAuth consent only and is never accepted here.
 import {
   issueOrigin,

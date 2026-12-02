@@ -17,13 +17,15 @@ const branchRef = z.string().regex(/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/, "exp
 
 /**
  * Permissions this broker never grants, whatever the config says: they would let a job change workflows (and so
- * what runs with these tokens), repo settings, secrets or environments.
+ * what runs with these tokens), repo settings, secrets or environments. `pages` would let a job republish or repoint a
+ * Pages site, and the ship page (ship.globalhost.ai, ADR-0025 §4) decides what the owner's ship passkey signs.
  */
 export const FORBIDDEN_PERMISSIONS = [
   "administration",
   "environments",
   "organization_administration",
   "organization_secrets",
+  "pages",
   "secrets",
   "workflows",
 ] as const;

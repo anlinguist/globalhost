@@ -85,7 +85,7 @@ GitHub records `performed_via_github_app` on everything these tools write. The d
 
 `ship` is limited to 5 an hour, and refuses while `SHIP_PASSKEYS` is empty. The tool makes no GitHub write. It records the pending link in the Durable Object, keyed by its nonce: repo, PR, head SHA and issue time.
 
-The ship page shows the repo, the PR number and the full head SHA. For a public repo it also shows the PR's title and GitHub's current head for it, as text. It computes the WebAuthn challenge from exactly those values (core `shipChallengeMessage`) and asks for the **ship passkey** (RP ID `ship.globalhost.ai`, user verification required). It refuses a link older than 10 minutes or from the future, and posts only to `https://mcp.globalhost.ai/ship/confirm`, which is written into the page.
+The ship page shows the repo, the PR number and the full head SHA. For a public repo it also checks GitHub's public API, showing everything as text: the PR's current head (a mismatch disables the button for good), the PR title (labelled as editable by anyone with write access, including this server), and the head commit's time and first message line, with a warning when the commit is under 15 minutes old. **A private repo gets no cross-check:** the page shows "Couldn't check this against GitHub. Compare the PR number with the one you asked to ship." The button stays disabled until the check settles or 4 seconds pass. It computes the WebAuthn challenge from exactly those values (core `shipChallengeMessage`) and asks for the **ship passkey** (RP ID `ship.globalhost.ai`, user verification required). It refuses a link older than 10 minutes or from the future, and posts only to `https://mcp.globalhost.ai/ship/confirm`, which is written into the page.
 
 `POST /ship/confirm` (20 requests per 10 minutes per IP) then:
 1. refuses any `Origin` but `SHIP_ORIGIN` (`https://ship.globalhost.ai`). CORS headers, and the `OPTIONS` preflight, are for that origin alone, never with credentials;
@@ -98,7 +98,9 @@ The ship page shows the repo, the PR number and the full head SHA. For a public 
 
 The ship action (`globalhost-ship.yml`, P2-04) verifies that assertion against the same public key, written in its workflow file (`owner-passkeys`), for `passkey-rp-id: ship.globalhost.ai`, and merges through the `globalhost-merge` App once checks pass. A prompt-injected model can at most produce a link. A stolen owner token can label, but it can't sign.
 
-**A compromised Worker can't choose what the passkey signs.** It doesn't serve the ship page, and a page can use only its own host or a registrable-domain suffix of it as the RP ID: `mcp.globalhost.ai` and the preview hosts can claim `globalhost.ai`, never `ship.globalhost.ai`. The page publishes no related-origins file. What a compromised Worker can do is send the owner a link for another open, green, reviewed factory head. The page shows that head, so read the repo, PR number and SHA before confirming. Residual risks are in ADR-0025 §4: whoever can publish the page (GitHub Pages, this repo's `main`, the owner's GitHub account) and DNS for `globalhost.ai`.
+**A compromised Worker can't choose what the passkey signs.** It doesn't serve the ship page, and a page can use only its own host or a registrable-domain suffix of it as the RP ID: `mcp.globalhost.ai` and the preview hosts can claim `globalhost.ai`, never `ship.globalhost.ai`. The page publishes no related-origins file. What a compromised Worker can do is send the owner a link for another open, green, reviewed factory head, so check the repo and PR number before confirming. Worse, holding the owner token it can `steer` the factory into pushing a new head on the same PR and, once that's reviewed and green, send a link for it: the repo and PR are then right, and nobody really reads a 40-character SHA. Heed the page's "This commit is new" warning and GitHub's notifications of steering comments. The passkey also signs a random nonce, which the page doesn't show. Residual risks are in ADR-0025 §4: whoever can publish the page (GitHub Pages, this repo's `main`, the owner's GitHub account) and DNS for `globalhost.ai`.
+
+With more than one ship passkey in `SHIP_PASSKEYS`, links name no credential (`cred` is omitted), so only a discoverable passkey works. A non-discoverable security key needs to be the only one configured.
 
 If `factory:ship` is already on the PR, confirming removes and re-adds it, so the ship action sees a fresh label event after the attestation. `ship` also requires the repo's factory CI checks (`SHIP_CI_CHECKS` in `wrangler.jsonc`, `{ "owner/repo": ["<check-run name>", …] }`; a repo not listed can't be shipped from here) and the ruleset's required contexts, from the App a rule names. Only an issue the owner or the factory bot opened counts as owner-originated here: no start label counts as proof the owner started a stranger's issue until `performed_via_github_app` is verified on label events. `MERGE_APP_SLUG` (default `globalhost-merge`) names the merge App, whose own check is ignored.
 
@@ -167,9 +169,15 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
 3. **Pages source:** the factory repo → Settings → Pages → Build and deployment → Source: **GitHub Actions**.
 4. **Run the workflow:** Actions → `ship-page` → Run workflow (on `main`). Check that the `github-pages` environment's deployment branches allow only `main` (Settings → Environments → `github-pages`).
 5. **Custom domain:** Settings → Pages → Custom domain: `ship.globalhost.ai` → Save. Wait for the DNS check, then tick **Enforce HTTPS** once it's offered.
-6. **Check it:** `https://ship.globalhost.ai/register` loads with no console errors, and `https://ship.globalhost.ai/` without a link says the link is malformed. Then follow step 6 of the setup above.
+6. **Check it:** `https://ship.globalhost.ai/register` loads with no console errors, and `https://ship.globalhost.ai/` without a link says "The link is for another version of this page. Ask for ship again." Then follow step 6 of the setup above.
 
-The page publishes no `/.well-known/webauthn` (related origins) file, and must never publish one: that file would let other origins use the ship passkey. A change to `ship-page/` decides what the owner's passkey signs, so review it like a change to the ship action.
+The page publishes no `/.well-known/webauthn` (related origins) file, and must never publish one: that file would let other origins use the ship passkey. A change to `ship-page/` decides what the owner's passkey signs, so review it like a change to the ship action. `ship-page/CNAME` is documentation only: with an Actions deployment, the domain comes from the Pages settings (step 5).
+
+**Keep the name from being taken over:**
+- never remove the Pages custom domain while the `ship` CNAME exists. When retiring the page, delete the DNS record first, then the custom domain; otherwise another GitHub user's Pages site could claim `ship.globalhost.ai`;
+- keep `globalhost.ai` verified for Pages (step 1), and never create other records under `ship.`;
+- no factory App may hold the `pages` permission: the token broker refuses to grant it and the App manifest never requests it;
+- if globalhost is ever onboarded to itself, add `ship-page/**` to its immutable paths.
 
 ## Revoke everything
 

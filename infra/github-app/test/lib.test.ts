@@ -30,6 +30,11 @@ describe("manifest", () => {
     for (const p of FORBIDDEN_PERMISSIONS) expect(manifest.default_permissions).not.toHaveProperty(p);
   });
 
+  it("never requests pages: the ship page decides what the owner's passkey signs (ADR-0025 §4)", () => {
+    expect(FORBIDDEN_PERMISSIONS).toContain("pages");
+    expect(manifest.default_permissions).not.toHaveProperty("pages");
+  });
+
   it("is private, named globalhost-ai, with an inactive webhook and no events", () => {
     expect(manifest).toMatchObject({ name: "globalhost-ai", public: false, default_events: [] });
     expect(manifest.hook_attributes.active).toBe(false);

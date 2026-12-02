@@ -120,10 +120,12 @@ export function fromB64url(s) {
   return a;
 }
 
-/** Strips control and bidi characters from text shown on the page (it's set as textContent, never as HTML). */
+/**
+ * Replaces control and format characters (Cc, Cf: bidi overrides, zero-width characters, BOM) and line or paragraph
+ * separators with spaces, in text shown on the page. It is set as textContent, never as HTML.
+ */
 export function plainText(s, max = 300) {
-  // eslint-disable-next-line no-control-regex
-  return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, max);
+  return String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").slice(0, max);
 }
 
 /**

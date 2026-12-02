@@ -51,7 +51,7 @@ export async function verifyAttestationSignature(a: ShipAttestation, opts: Omit<
   if (!passkey) return no("unknown-credential");
 
   const clientDataRaw = decode(a.clientDataJSON);
-  let clientData: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown };
+  let clientData: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown; topOrigin?: unknown };
   try {
     clientData = JSON.parse(clientDataRaw.toString("utf8")) as typeof clientData;
   } catch {
@@ -60,7 +60,8 @@ export async function verifyAttestationSignature(a: ShipAttestation, opts: Omit<
   if (typeof clientData !== "object" || clientData === null) return no("bad-client-data");
   if (clientData.type !== "webauthn.get") return no("wrong-type");
   if (clientData.challenge !== (await shipChallenge(a))) return no("wrong-challenge");
-  if (clientData.origin !== `https://${opts.rpId}` || clientData.crossOrigin === true) return no("wrong-origin");
+  // Made on the ship page itself, never inside another site's frame.
+  if (clientData.origin !== `https://${opts.rpId}` || clientData.crossOrigin === true || clientData.topOrigin !== undefined) return no("wrong-origin");
 
   const authData = decode(a.authenticatorData);
   if (authData.length < 37) return no("bad-authenticator-data");

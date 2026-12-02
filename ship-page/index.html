@@ -21,15 +21,19 @@
 <dt>Repository</dt><dd class="big" id="repo"></dd>
 <dt>Pull request</dt><dd class="big" id="pr"></dd>
 <dt>Head commit (what you're approving)</dt><dd><code class="sha" id="sha"></code></dd>
-<dt>PR title on GitHub (written by the factory, shown as text)</dt><dd><blockquote class="untrusted" id="title">(loading…)</blockquote></dd>
+<dt>PR title (editable by anyone with write access, including the MCP server; shown as text)</dt><dd><blockquote class="untrusted" id="title">(loading…)</blockquote></dd>
+<dt>Head commit on GitHub: committed at</dt><dd id="commit-time">(loading…)</dd>
+<dt>Head commit message, first line (written by the factory; shown as text)</dt><dd><blockquote class="untrusted" id="commit-msg">(loading…)</blockquote></dd>
 <dt>Check it on GitHub</dt><dd><a id="pr-link" rel="noreferrer noopener" target="_blank"></a> <span class="muted" id="head-check"></span></dd>
 <dt>Link issued</dt><dd id="issued"></dd>
 <dt>Result sent to</dt><dd><code id="endpoint"></code></dd>
 </dl>
 <p class="bad" id="head-warning" hidden></p>
-<p class="muted">The challenge your passkey signs is computed on this page from the repository, PR number and head commit above. The MCP server checks everything again, then labels the PR <code>factory:ship</code>; the ship action merges it once its checks pass.</p>
+<p class="warn" id="new-commit" hidden></p>
+<p class="warn" id="gh-warning" hidden></p>
+<p class="muted">What identifies the approval is the repository, the PR number and the head commit above: your passkey signs those (and a random nonce), computed on this page. The MCP server checks everything again, then labels the PR <code>factory:ship</code>; the ship action merges it once its checks pass.</p>
 </div>
-<p><button id="confirm" type="button">Confirm with passkey</button></p>
+<p><button id="confirm" type="button" disabled>Confirm with passkey</button></p>
 <p id="msg" role="status"></p>
 </main>
 </body>
