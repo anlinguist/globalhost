@@ -233,7 +233,16 @@ async function gcsGet(cfg, token, name) {
 async function getSmall(cfg, token, name) {
   const r = await gcsGet(cfg, token, name);
   if (!r) return null;
-  const buf = Buffer.from(await r.arrayBuffer());
+  if (Number(r.headers.get("content-length") ?? 0) > SMALL_MAX) {
+    await r.body?.cancel();
+    throw new Refusal("oversized-object");
+  }
+  let buf;
+  try {
+    buf = Buffer.from(await r.arrayBuffer());
+  } catch (e) {
+    throw new Transient(`get ${name}: ${e.name}`);
+  }
   if (buf.length > SMALL_MAX) throw new Refusal("oversized-object");
   return buf;
 }

@@ -64,6 +64,8 @@ The build runs `npm ci --omit=dev --ignore-scripts` for runtime dependencies, so
 - App: `<product>.service`, run as the `<product>` user. Data lives in `/var/lib/<product>` and is never part of a release. Secrets live in `/etc/<product>/app.env` (root, `0600`).
 - Signing key: the public key is at `/etc/<product>/release-signing.pem`.
 
+If the bucket's history is ever reset, `seq` starts again at 1 and the VM refuses everything as not newer. The owner then clears `state/high-water` on the VM, deliberately.
+
 A health check that doesn't report the new commit within 60 s points `current` back at the previous release, restarts the app and adds the SHA to `bad-releases`. That happens once and isn't retried. A release that fails verification goes to `bad-releases` too. Network errors exit 75 and are retried on the next tick.
 
 The owner's way back to the previous release on disk is `rollback`, run with the unit's environment: `sudo env $(systemctl show -p Environment --value <product>-pull.service) node /usr/local/lib/globalhost/globalhost-pull.mjs rollback`. It marks the running release bad.
