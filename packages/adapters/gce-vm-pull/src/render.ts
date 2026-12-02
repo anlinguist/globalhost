@@ -205,12 +205,18 @@ Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:${config.port}${HEALTH_PATH}
 Environment=GLOBALHOST_PUBLIC_KEY=/etc/${product}/release-signing.pem
 Environment=GLOBALHOST_RELEASE_ROOT=${root}
 ExecStart=${config.nodePath} ${PULLER_INSTALL_PATH} check
+# 75: a network error, retried on the next tick; not a failed unit.
+SuccessExitStatus=75
 TimeoutStartSec=15min
 # It writes only the release root (which the owner creates), and can't see the app's data or secrets.
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true
+# Even a hostile archive can't make a device node or a setuid file (the puller refuses both anyway).
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=~CAP_MKNOD CAP_SYS_ADMIN CAP_SYS_MODULE CAP_SYS_RAWIO
 ReadWritePaths=${root}
 InaccessiblePaths=-/var/lib/${product}
 InaccessiblePaths=-/etc/${product}/app.env
@@ -251,6 +257,8 @@ ExecStart=${config.nodePath} ${root}/current/${config.entrypoint}
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
+PrivateDevices=yes
+RestrictSUIDSGID=yes
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true

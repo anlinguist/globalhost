@@ -10,10 +10,15 @@
 //   2. checks the signed repo and SHA equal `current.json`'s and the configured repo, and the signed sequence number is
 //      higher than any this VM has installed (a replayed older release is refused);
 //   3. downloads `release.tgz` and checks its SHA-256 equals the signed one;
-//   4. unpacks it to `releases/<sha>`, points the `current` symlink at it and restarts `<product>.service`;
+//   4. unpacks it to `releases/<sha>` with its own tar reader: regular files, directories and symlinks that stay
+//      inside the release only, no setuid/setgid bits, bounded size and entry count. Anything else (devices, hardlinks,
+//      FIFOs, `..`, absolute paths, escaping symlinks, the puller's own file names) refuses the release;
+//      then points the `current` symlink at it and restarts `<product>.service`;
 //   5. waits up to 60 s for the app's health endpoint to report the new commit. If it doesn't, it points `current` back
 //      at the previous release, restarts again and appends the SHA to `bad-releases`, so it's never retried.
 // A refused release is appended to `bad-releases` too. Network errors exit 75 and are retried on the next tick.
+// A `state/pending` marker spans steps 4-5: a run killed part-way is finished (health-checked or rolled back) by the
+// next one, so a release is never left running unchecked.
 //
 // `node globalhost-pull.mjs rollback` (owner, over SSH) is the one path back to an older release: it marks the running
 // release bad and points `current` at the newest earlier release still on disk.
@@ -28,6 +33,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -41,6 +47,10 @@ const BUCKET = /^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$/;
 const SMALL_MAX = 64 * 1024;
 const TARBALL_MAX = 512 * 1024 * 1024;
 const LOCK_STALE_MS = 15 * 60_000;
+/** Names the puller writes into every release; an archive may not carry them at its top level. */
+const RESERVED = new Set([".release.env", ".globalhost-release.json"]);
+/** Pax / GNU long-name records are a few hundred bytes; anything much larger isn't one. */
+const META_MAX = 1024 * 1024;
 const HISTORY_MAX = 50;
 /** Exit code for a failure worth retrying on the next tick (EX_TEMPFAIL). */
 const TEMPFAIL = 75;
@@ -92,6 +102,9 @@ export function loadConfig(env) {
     healthUrl: httpUrl(env, "GLOBALHOST_HEALTH_URL"),
     healthTimeoutMs: intEnv(env, "GLOBALHOST_HEALTH_TIMEOUT_SECONDS", 60, 1, 600) * 1000,
     keep: intEnv(env, "GLOBALHOST_KEEP_RELEASES", 5, 2, 50),
+    // Unpacked size (MiB) and entry count; above either the archive is refused, not retried (a gzip bomb stays one).
+    maxUnpackedBytes: intEnv(env, "GLOBALHOST_MAX_UNPACKED_MB", 2048, 1, 16384) * 1024 * 1024,
+    maxEntries: intEnv(env, "GLOBALHOST_MAX_ENTRIES", 200_000, 1, 2_000_000),
     // Transport only: whatever these endpoints serve still has to pass the signature check.
     gcsApi: httpUrl(env, "GLOBALHOST_GCS_API", "https://storage.googleapis.com"),
     metadataUrl: httpUrl(env, "GLOBALHOST_METADATA_URL", "http://metadata.google.internal"),
@@ -303,30 +316,237 @@ async function fetchAndVerify(cfg, key, token, ptr) {
   return { manifest: m, manifestBytes, tarball };
 }
 
+/** Pulls exact byte counts out of the decompressed stream, refusing past the unpacked-size cap. */
+class ByteReader {
+  constructor(stream, max) {
+    this.it = stream[Symbol.asyncIterator]();
+    this.buf = Buffer.alloc(0);
+    this.total = 0;
+    this.max = max;
+  }
+  async fill(n) {
+    while (this.buf.length < n) {
+      const { value, done } = await this.it.next();
+      if (done) return false;
+      this.total += value.length;
+      if (this.total > this.max) throw new Refusal("bad-archive");
+      this.buf = this.buf.length ? Buffer.concat([this.buf, value]) : value;
+    }
+    return true;
+  }
+  async take(n) {
+    if (!(await this.fill(n))) throw new Refusal("bad-archive");
+    const out = this.buf.subarray(0, n);
+    this.buf = this.buf.subarray(n);
+    return out;
+  }
+  /** Up to `max` bytes (at least one), for streaming a file's content. */
+  async takeSome(max) {
+    if (!(await this.fill(1))) throw new Refusal("bad-archive");
+    return this.take(Math.min(max, this.buf.length));
+  }
+}
+
+const field = (h, off, len) => {
+  const raw = h.subarray(off, off + len);
+  const nul = raw.indexOf(0);
+  return (nul === -1 ? raw : raw.subarray(0, nul)).toString("utf8");
+};
+
+function octal(h, off, len) {
+  // Base-256 (high bit set) is only for sizes over 8 GiB: never a release.
+  if (h[off] & 0x80) throw new Refusal("bad-archive");
+  const t = field(h, off, len).trim();
+  if (!/^[0-7]{1,12}$/.test(t)) throw new Refusal("bad-archive");
+  return parseInt(t, 8);
+}
+
+function checksumOk(h) {
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+  return octal(h, 148, 8) === sum;
+}
+
+/** `len key=value\n` records; only path and linkpath matter. */
+function parsePax(buf) {
+  const out = {};
+  let i = 0;
+  while (i < buf.length) {
+    const sp = buf.indexOf(0x20, i);
+    if (sp === -1) throw new Refusal("bad-archive");
+    const len = Number(buf.subarray(i, sp).toString("ascii"));
+    if (!Number.isSafeInteger(len) || len <= sp - i || i + len > buf.length) throw new Refusal("bad-archive");
+    const rec = buf.subarray(sp + 1, i + len - 1).toString("utf8");
+    const eq = rec.indexOf("=");
+    if (eq === -1) throw new Refusal("bad-archive");
+    const k = rec.slice(0, eq);
+    if (k === "path" || k === "linkpath") out[k] = rec.slice(eq + 1);
+    i += len;
+  }
+  return out;
+}
+
+/** A member name as release-relative segments; refuses absolute paths and `..`. Empty for the archive root. */
+function segments(name) {
+  if (name.startsWith("/") || name.includes("\0")) throw new Refusal("bad-archive");
+  const parts = name.split("/").filter((x) => x !== "" && x !== ".");
+  if (parts.includes("..")) throw new Refusal("bad-archive");
+  return parts;
+}
+
+/**
+ * Where `rel` lands once every symlink in the release is followed, as a release-relative path, or null if it leaves
+ * the release (or loops). `links` maps symlink paths to their targets.
+ */
+function resolveInside(rel, links, depth = 0) {
+  if (depth > 40) return null;
+  const stack = [];
+  for (const part of rel.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+    const target = links.get(stack.join("/"));
+    if (target === undefined) continue;
+    if (target.startsWith("/")) return null;
+    stack.pop();
+    const r = resolveInside(stack.length ? `${stack.join("/")}/${target}` : target, links, depth + 1);
+    if (r === null) return null;
+    stack.length = 0;
+    if (r !== "") stack.push(...r.split("/"));
+  }
+  return stack.join("/");
+}
+
+/**
+ * Extracts the (signed) tarball into `dest` with nothing but regular files, directories and symlinks. Never writes
+ * through a symlink: an entry under one, or a second entry at the same path, refuses the archive, and symlink targets
+ * are checked against the finished tree before anything can follow them. Modes are 0755/0644 only.
+ */
+async function extract(cfg, tarball, dest) {
+  const gunzip = createGunzip();
+  const source = fs.createReadStream(tarball);
+  source.on("error", (e) => gunzip.destroy(e));
+  source.pipe(gunzip);
+  const r = new ByteReader(gunzip, cfg.maxUnpackedBytes);
+  const links = new Map();
+  const seen = new Map(); // path -> "dir" | "file" | "link"
+  let entries = 0;
+  let longName;
+  let longLink;
+  let pax = {};
+  const skip = async (size) => {
+    const total = size + ((512 - (size % 512)) % 512);
+    for (let left = total; left > 0; ) left -= (await r.takeSome(Math.min(left, 65536))).length;
+  };
+  // An entry may only sit under directories: never under a symlink (how a write would escape) or a file.
+  const underLink = (parts) =>
+    parts.some((_, i) => {
+      const kind = i > 0 ? seen.get(parts.slice(0, i).join("/")) : "dir";
+      return kind === "link" || kind === "file";
+    });
+  const makeParents = (parts) => {
+    for (let i = 1; i < parts.length; i++) {
+      const rel = parts.slice(0, i).join("/");
+      if (seen.get(rel) === "dir") continue;
+      fs.mkdirSync(path.join(dest, rel), { mode: 0o755 });
+      seen.set(rel, "dir");
+    }
+  };
+  for (;;) {
+    const h = await r.take(512);
+    if (h.every((b) => b === 0)) break;
+    if (!checksumOk(h)) throw new Refusal("bad-archive");
+    if (++entries > cfg.maxEntries) throw new Refusal("bad-archive");
+    const type = h[156] === 0 ? "0" : String.fromCharCode(h[156]);
+    const size = octal(h, 124, 12);
+    if (type === "L" || type === "K" || type === "x" || type === "g") {
+      if (size > META_MAX) throw new Refusal("bad-archive");
+      const data = (await r.take(size + ((512 - (size % 512)) % 512))).subarray(0, size);
+      if (type === "L") longName = field(data, 0, data.length);
+      else if (type === "K") longLink = field(data, 0, data.length);
+      else if (type === "x") pax = parsePax(data);
+      continue;
+    }
+    const prefix = field(h, 345, 155);
+    const name = pax.path ?? longName ?? (prefix ? `${prefix}/${field(h, 0, 100)}` : field(h, 0, 100));
+    const linkname = pax.linkpath ?? longLink ?? field(h, 157, 100);
+    longName = longLink = undefined;
+    pax = {};
+    const parts = segments(name);
+    const rel = parts.join("/");
+    if (parts.length === 0) {
+      if (type !== "5") throw new Refusal("bad-archive");
+      await skip(size);
+      continue;
+    }
+    if (parts.length === 1 && RESERVED.has(parts[0])) throw new Refusal("bad-archive");
+    if (underLink(parts)) throw new Refusal("bad-archive");
+    const existing = seen.get(rel);
+    const target = path.join(dest, rel);
+    if (type === "5") {
+      if (existing !== undefined && existing !== "dir") throw new Refusal("bad-archive");
+      makeParents(parts);
+      if (existing === undefined) fs.mkdirSync(target, { mode: 0o755 });
+      seen.set(rel, "dir");
+      await skip(size);
+    } else if (type === "0" || type === "7") {
+      if (existing !== undefined) throw new Refusal("bad-archive");
+      makeParents(parts);
+      // O_EXCL: never through a link, never over something already there. Executable bit kept; setuid/setgid never.
+      const fd = fs.openSync(target, "wx", (octal(h, 100, 8) & 0o111) !== 0 ? 0o755 : 0o644);
+      try {
+        for (let left = size; left > 0; ) {
+          const chunk = await r.takeSome(Math.min(left, 65536));
+          fs.writeSync(fd, chunk);
+          left -= chunk.length;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      seen.set(rel, "file");
+      const pad = (512 - (size % 512)) % 512;
+      if (pad) await r.take(pad);
+    } else if (type === "2") {
+      if (existing !== undefined || linkname === "" || linkname.includes("\0")) throw new Refusal("bad-archive");
+      makeParents(parts);
+      fs.symlinkSync(linkname, target);
+      links.set(rel, linkname);
+      seen.set(rel, "link");
+      await skip(size);
+    } else {
+      // Hardlinks, character and block devices, FIFOs, and anything unknown.
+      throw new Refusal("bad-archive");
+    }
+  }
+  // Every symlink must land inside the release, judged with all of them known.
+  for (const [rel, target] of links) {
+    const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    if (target.startsWith("/") || resolveInside(dir ? `${dir}/${target}` : target, links) === null) throw new Refusal("bad-archive");
+  }
+}
+
 async function unpack(cfg, sha, tarball, manifestBytes) {
-  // The archive is already authenticated; refusing absolute or `..` member names is defence in depth.
-  let listing;
-  try {
-    listing = (await exec("tar", ["-tzf", tarball], { maxBuffer: 256 * 1024 * 1024 })).stdout;
-  } catch {
-    throw new Refusal("bad-archive");
-  }
-  for (const entry of listing.split("\n").filter(Boolean)) {
-    if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Refusal("bad-archive");
-  }
   const dest = releaseDir(cfg, sha);
   const tmp = p(cfg, "releases", `.${sha}.tmp`);
   fs.rmSync(tmp, { recursive: true, force: true });
-  fs.mkdirSync(tmp, { recursive: true, mode: 0o755 });
+  fs.mkdirSync(tmp, { mode: 0o755 });
   try {
-    await exec("tar", ["-xzf", tarball, "-C", tmp, "--no-same-owner"], { maxBuffer: 16 * 1024 * 1024 });
-  } catch {
+    await extract(cfg, tarball, tmp);
+    // Written by the puller, not the build: the unit loads it, so the app reports the commit it was started from.
+    // O_EXCL, and the archive can't carry these names, so neither write can follow something the archive planted.
+    fs.writeFileSync(path.join(tmp, ".release.env"), `GLOBALHOST_RELEASE_COMMIT=${sha}\n`, { mode: 0o644, flag: "wx" });
+    fs.writeFileSync(path.join(tmp, ".globalhost-release.json"), manifestBytes, { mode: 0o644, flag: "wx" });
+  } catch (e) {
     fs.rmSync(tmp, { recursive: true, force: true });
+    if (e instanceof Refusal || e instanceof Transient) throw e;
+    // A full disk is the VM's problem, not the release's; anything else about this archive won't change by retrying.
+    if (e?.code === "ENOSPC") throw new Transient("unpack: ENOSPC");
     throw new Refusal("bad-archive");
   }
-  // Written by the puller, not the build: the unit loads it, so the app reports the commit it was started from.
-  fs.writeFileSync(path.join(tmp, ".release.env"), `GLOBALHOST_RELEASE_COMMIT=${sha}\n`, { mode: 0o644 });
-  fs.writeFileSync(path.join(tmp, ".globalhost-release.json"), manifestBytes, { mode: 0o644 });
   fs.rmSync(dest, { recursive: true, force: true });
   fs.renameSync(tmp, dest);
 }
@@ -382,33 +602,71 @@ function prune(cfg) {
   fs.rmSync(p(cfg, "state", "incoming"), { recursive: true, force: true });
 }
 
-async function install(cfg, release, previous) {
-  const { manifest: m } = release;
-  await unpack(cfg, m.sha, release.tarball, release.manifestBytes);
-  // Raised before the switch, so a crash part-way can't let an older signed release in afterwards.
-  writeAtomic(p(cfg, "state", "high-water"), `${m.seq}\n`);
-  switchTo(cfg, m.sha);
-  log("switched", { sha: m.sha, seq: m.seq, previous });
-  if ((await restart(cfg)) && (await healthy(cfg, m.sha))) {
-    appendHistory(cfg, m.sha);
+const pendingFile = (cfg) => p(cfg, "state", "pending");
+
+/** Switches to `sha`, restarts and health-checks it; keeps it, or goes back to `previous` and never retries it. */
+async function finishInstall(cfg, sha, seq, previous) {
+  if (runningSha(cfg) !== sha) switchTo(cfg, sha);
+  log("switched", { sha, seq, previous });
+  if ((await restart(cfg)) && (await healthy(cfg, sha))) {
+    appendHistory(cfg, sha);
+    fs.rmSync(pendingFile(cfg), { force: true });
     prune(cfg);
-    log("released", { sha: m.sha, seq: m.seq });
+    log("released", { sha, seq });
     return 0;
   }
   // Broken: back to the previous release once, and never try this one again.
-  markBad(cfg, m.sha, "unhealthy");
+  markBad(cfg, sha, "unhealthy");
   if (previous && fs.existsSync(releaseDir(cfg, previous))) {
     switchTo(cfg, previous);
     await restart(cfg);
-    log("rolled_back", { sha: m.sha, to: previous });
+    log("rolled_back", { sha, to: previous });
   } else {
     fs.rmSync(p(cfg, "current"), { force: true });
-    log("unhealthy_no_previous", { sha: m.sha });
+    log("unhealthy_no_previous", { sha });
   }
+  fs.rmSync(pendingFile(cfg), { force: true });
   return 1;
 }
 
+async function install(cfg, release, previous) {
+  const { manifest: m } = release;
+  await unpack(cfg, m.sha, release.tarball, release.manifestBytes);
+  // From here until it's kept or rolled back, a killed run is finished by the next one.
+  writeAtomic(pendingFile(cfg), `${JSON.stringify({ sha: m.sha, seq: m.seq, previous })}\n`);
+  // Raised before the switch, so a crash part-way can't let an older signed release in afterwards.
+  writeAtomic(p(cfg, "state", "high-water"), `${m.seq}\n`);
+  return finishInstall(cfg, m.sha, m.seq, previous);
+}
+
+/** A run that died between unpacking and its health check left `state/pending`: finish it before anything else. */
+async function resumePending(cfg) {
+  let pending;
+  try {
+    pending = JSON.parse(fs.readFileSync(pendingFile(cfg), "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    pending = null;
+  }
+  const ok =
+    strictKeys(pending, ["sha", "seq", "previous"]) &&
+    SHA.test(pending.sha) &&
+    isSeq(pending.seq) &&
+    (pending.previous === null || SHA.test(pending.previous)) &&
+    fs.existsSync(releaseDir(cfg, pending.sha));
+  if (!ok) {
+    // Nothing usable to finish; whatever `current` points at stays, and the next tick starts over.
+    fs.rmSync(pendingFile(cfg), { force: true });
+    log("pending_discarded");
+    return null;
+  }
+  log("resume_pending", { sha: pending.sha });
+  return finishInstall(cfg, pending.sha, pending.seq, pending.previous);
+}
+
 async function check(cfg) {
+  const resumed = await resumePending(cfg);
+  if (resumed !== null) return resumed;
   const key = loadPublicKey(cfg);
   const token = await metadataToken(cfg);
   const raw = await getSmall(cfg, token, "current.json");

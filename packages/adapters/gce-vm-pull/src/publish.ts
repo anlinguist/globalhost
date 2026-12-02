@@ -3,6 +3,8 @@
 // job's tarball (bytes it hashes and uploads, never executes), GitHub's API and the bucket.
 //
 //   1. Read `current.json` and its generation. If it already names this commit, there's nothing to do (a re-run).
+//      With no `current.json`, this must be the very first release: create `genesis.json` create-only, and refuse if
+//      it already exists (current.json was deleted, which would otherwise restart the history at seq 1).
 //   2. Monotonic releases: GitHub's compare API must say this commit is ahead of the last released one. A force-push
 //      back to an older owner-merged commit passes the owner-merge check, so this is what refuses it.
 //   3. Sign the canonical manifest `{ v, repo, sha, sha256, seq, previous }` with the KMS key version (asymmetricSign
@@ -15,6 +17,7 @@ import { createHash, createPublicKey, verify as verifySignature } from "node:cry
 import { readFile, stat } from "node:fs/promises";
 import { z } from "@globalhost/core";
 import {
+  GENESIS_OBJECT,
   MANIFEST_VERSION,
   POINTER_OBJECT,
   PointerSchema,
@@ -50,6 +53,7 @@ export const PUBLISH_REFUSALS = [
   "pointer-unreadable",
   "signature-invalid",
   "wrong-key",
+  "history-missing",
 ] as const;
 export type PublishRefusalCode = (typeof PUBLISH_REFUSALS)[number];
 
@@ -62,6 +66,8 @@ const MESSAGES: Record<PublishRefusalCode, string> = {
   "pointer-unreadable": "current.json exists but isn't a valid release pointer for this repo; nothing was signed",
   "signature-invalid": "the signature returned by Cloud KMS doesn't verify against the key's public half; nothing was uploaded",
   "wrong-key": "the configured key version isn't an EC P-256 SHA-256 signing key; nothing was signed",
+  "history-missing":
+    "current.json is missing but this bucket has released before (genesis.json exists); starting over at seq 1 needs the owner to delete genesis.json deliberately",
 };
 
 export class PublishRefusal extends Error {
@@ -234,6 +240,20 @@ export async function publishRelease(input: PublishInput, deps: PublishDeps): Pr
     valid = false;
   }
   if (!valid) throw new PublishRefusal("signature-invalid");
+
+  // The first release claims the bucket's history. Create-only, so a deleted current.json can't reset it.
+  if (!last) {
+    const res = await gcp(
+      `${gcs}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?uploadType=media&name=${GENESIS_OBJECT}&ifGenerationMatch=0`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: `${JSON.stringify({ repo, sha })}\n` },
+    );
+    if (res.status === 412) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new PublishRefusal("history-missing");
+    }
+    if (!res.ok) await fail("storage", "create genesis.json", res);
+    await res.body?.cancel().catch(() => undefined);
+  }
 
   // 4. Create-only uploads. Tarball first and pointer last, so whenever current.json names a commit, its objects exist.
   const upload = async (name: string, body: Buffer, contentType: string, ifGeneration: string): Promise<Response> =>

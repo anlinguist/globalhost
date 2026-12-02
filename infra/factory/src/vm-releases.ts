@@ -18,11 +18,12 @@ import { RELEASE_WORKFLOW } from "./releases.js";
 export const VM_RELEASE_ENVIRONMENT = "release";
 export const SIGNING_ALGORITHM = "EC_SIGN_P256_SHA256";
 /**
- * Release objects are deleted after this many days. GCS lifecycle rules can't count "the last N releases", so this is
- * the age that keeps roughly ten at a release or two a week; the VM keeps its own last five, and the disk snapshots
- * hold whatever is running.
+ * Release objects are deleted after this many days. GCS lifecycle rules can't count "the last N releases" or exclude
+ * the one `current.json` names, so this is long: the running release only disappears from the bucket if nothing has
+ * shipped for a year. Even then the VM keeps running it (its last five releases are on disk, and the snapshots hold
+ * them); only a VM rebuilt from nothing would need a fresh merge to get a release.
  */
-export const RELEASE_RETENTION_DAYS = 90;
+export const RELEASE_RETENTION_DAYS = 365;
 export const SNAPSHOT_RETENTION_DAYS = 7;
 
 export const vmReleaseProviderId = (v: VmRelease) => `${v.product}-vm-release`;
@@ -140,15 +141,16 @@ export function createVmReleases({ config, pool, afterApis }: VmReleaseInputs) {
       },
       afterApis,
     );
-    // Create-only under releases/: objectCreator has no get, overwrite or delete, so a published release is immutable.
+    // Create-only under releases/ and genesis.json: objectCreator has no get, overwrite or delete, so a published
+    // release is immutable and the first release's marker can't be removed by the signer.
     new gcp.storage.BucketIAMMember(n("releases-create"), {
       bucket: bucket.name,
       role: "roles/storage.objectCreator",
       member: signer,
       condition: {
-        title: "releases-prefix-only",
-        description: "Create release objects; nothing outside releases/",
-        expression: `resource.name.startsWith("${objectName(bucketName, "releases/")}")`,
+        title: "releases-and-genesis-only",
+        description: "Create release objects and genesis.json; nothing else",
+        expression: `resource.name.startsWith("${objectName(bucketName, "releases/")}") || resource.name == "${objectName(bucketName, "genesis.json")}"`,
       },
     });
     // Read and replace the pointer, and nothing else. List is a bucket-level check, which this condition never matches.

@@ -15,12 +15,18 @@ Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:3000/api/health
 Environment=GLOBALHOST_PUBLIC_KEY=/etc/example/release-signing.pem
 Environment=GLOBALHOST_RELEASE_ROOT=/opt/example
 ExecStart=/usr/bin/node /usr/local/lib/globalhost/globalhost-pull.mjs check
+# 75: a network error, retried on the next tick; not a failed unit.
+SuccessExitStatus=75
 TimeoutStartSec=15min
 # It writes only the release root (which the owner creates), and can't see the app's data or secrets.
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true
+# Even a hostile archive can't make a device node or a setuid file (the puller refuses both anyway).
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=~CAP_MKNOD CAP_SYS_ADMIN CAP_SYS_MODULE CAP_SYS_RAWIO
 ReadWritePaths=/opt/example
 InaccessiblePaths=-/var/lib/example
 InaccessiblePaths=-/etc/example/app.env

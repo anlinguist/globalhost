@@ -78,6 +78,7 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
      - The signed manifest is `{v, repo, sha, sha256, seq, previous}`. `seq` is one more than the last release's. The signer refuses a commit that GitHub's compare API doesn't report as ahead of the last released one. The VM refuses a `seq` that isn't above any it has installed, since it can't check ancestry without git. `previous` records what the signer checked against.
      - The publish job runs the factory's pinned action, `globalhost dispatch vm-release-publish`, with no checkout or `run:` steps. A test on the rendered workflow checks this.
      - The `<product>-release` identity has its own provider, `<product>-vm-release`, which also requires `environment == 'release'`. Its binding is through an attribute only that provider maps, keyed on `repository_id`.
+     - The first release creates `genesis.json` create-only, which the signer can't delete. The signer refuses to publish while `current.json` is missing but `genesis.json` exists. Deleting `current.json` therefore can't restart the history at `seq` 1, which a VM rebuilt from nothing would accept. Starting over is the owner deleting `genesis.json`.
      - A publish that stopped after uploading some objects refuses to overwrite them (`release-exists`). The owner deletes `releases/<sha>/` and re-runs it. That keeps the signer to create-only rights under `releases/`.
 9. **On the VM,** a systemd timer reads `current.json` every minute. When the SHA is new and isn't on the local `bad-releases` list, it:
    - verifies the signature against the public key installed on the VM;
@@ -90,6 +91,7 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
      - The puller is one dependency-free Node file (`deploy/globalhost-pull.mjs`). Node is already on the VM, and it gives strict JSON, streaming SHA-256 and signature checks in-process without jq or openssl. The owner installs it outside the release root, so releases never update it.
      - It also refuses a release whose `seq` isn't above the highest installed (the monotonic rule above). Any refused release goes to `bad-releases` too, so nothing is retried every minute. Network errors are retried on the next tick.
      - The owner's way back is `rollback`, which goes to the newest earlier release on disk and marks the running one bad. It keeps the last five releases on disk.
+     - It unpacks with its own tar reader. Only regular files, directories and symlinks that resolve inside the release are accepted, written 0755/0644, under a size and entry cap. Devices, hardlinks, FIFOs, escaping paths or symlinks, and the puller's own file names refuse the release. Its unit adds `PrivateDevices` and `RestrictSUIDSGID`. A `state/pending` marker makes the next run finish an install that was killed between unpacking and the health check.
      - The app gets its commit from `GLOBALHOST_RELEASE_COMMIT`, which the puller writes into each release and the unit loads at start. Health then reports the process that actually started.
 10. **The observer checks the running commit, not the build** (ADR-0019).
     - The app serves `GET /api/health` with `{ "commit": "<sha>" }` and nothing else. A commit ID of a private repo reveals no content.
@@ -104,7 +106,7 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
 - **New components:** the token broker, the `gce-vm-pull` adapter (bucket layout, signing, health contract, VM script) and a KMS key. The VM script lives in the product repo under `deploy/` and belongs to the adapter's release execution set (ADR-0015 §10), with the release workflow.
 - **The broker becomes a high-value service.** It runs only factory code, from the factory repo's default branch, under its own identity, and logs every mint. Public products move to it too, so there's one path.
 - **New cost:** a few cents a month for the KMS key, the release bucket (lifecycle: keep 10 releases), snapshots and a scale-to-zero preview service. The broker scales to zero.
-  - As built (P25-06): GCS lifecycle rules can't count releases, so objects under `releases/` are deleted 90 days after upload. That's about ten releases at a release or two a week. The VM keeps its own last five, and the snapshots cover what's running. The estimate is in the adapter README: well under $0.50 a month.
+  - As built (P25-06): GCS lifecycle rules can't count releases or spare the one `current.json` names, so objects under `releases/` are deleted 365 days after upload. The running release leaves the bucket only after a year with no release, and the VM keeps running it from disk and snapshots. The estimate is in the adapter README: well under $0.50 a month, plus about 5–10 Actions minutes per merge on a private repo (about 25 for a failed release).
 - **New owner actions:**
   - create `related-dev`;
   - apply the Pulumi changes;

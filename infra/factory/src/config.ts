@@ -92,8 +92,13 @@ export const VmReleaseSchema = z
       .string()
       .regex(/^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$/)
       .optional(),
-    /** The VM's service account: it gets read-only access to the bucket. */
-    vmServiceAccount: z.email(),
+    /**
+     * The VM's service account: it gets read-only access to the bucket. Its own account, not the default compute one,
+     * which usually holds Editor on the project.
+     */
+    vmServiceAccount: z
+      .email()
+      .refine((e) => !e.endsWith("-compute@developer.gserviceaccount.com"), "vmServiceAccount must not be the default compute service account"),
     /** The VM's boot disk. When set, the snapshot schedule is attached to it; otherwise the owner attaches it. */
     disk: z
       .object({

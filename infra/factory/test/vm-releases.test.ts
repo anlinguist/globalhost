@@ -9,7 +9,7 @@ const VM = {
   prodProject: "related-prod",
   repo: RELATED,
   region: "us-west1",
-  vmServiceAccount: "123456789-compute@developer.gserviceaccount.com",
+  vmServiceAccount: "related-vm@related-prod.iam.gserviceaccount.com",
   disk: { name: "related-vm", zone: "us-west1-b" },
 };
 const BUCKET = "related-prod-related-releases";
@@ -69,7 +69,11 @@ describe("VM release signer (ADR-0022 §8)", () => {
     grants.sort((a, b) => String(a.role).localeCompare(String(b.role)));
     expect(grants).toEqual([
       { role: "roles/storage.objectAdmin", member: SIGNER, expr: `resource.name == "projects/_/buckets/${BUCKET}/objects/current.json"` },
-      { role: "roles/storage.objectCreator", member: SIGNER, expr: `resource.name.startsWith("projects/_/buckets/${BUCKET}/objects/releases/")` },
+      {
+        role: "roles/storage.objectCreator",
+        member: SIGNER,
+        expr: `resource.name.startsWith("projects/_/buckets/${BUCKET}/objects/releases/") || resource.name == "projects/_/buckets/${BUCKET}/objects/genesis.json"`,
+      },
       { role: "roles/storage.objectViewer", member: `serviceAccount:${VM.vmServiceAccount}`, expr: undefined },
     ]);
   });
@@ -128,6 +132,10 @@ describe("vmReleases config", () => {
     expect(() => parseFactoryConfig({ ...BASE, vmReleases: [VM, { ...VM, repo: { ...RELATED, id: "900000002" } }] })).toThrow(/duplicate product/);
     expect(() => parseFactoryConfig({ ...BASE, vmReleases: [{ ...VM, prodProject: "related-dev" }] })).toThrow();
     expect(() => parseFactoryConfig({ ...BASE, vmReleases: [{ ...VM, disk: { name: "d", zone: "us-east1-b" } }] })).toThrow();
+    // The default compute account usually holds Editor on the project: the VM should run as its own account.
+    expect(() => parseFactoryConfig({ ...BASE, vmReleases: [{ ...VM, vmServiceAccount: "123456789-compute@developer.gserviceaccount.com" }] })).toThrow(
+      /default compute/,
+    );
   });
 
   it("puts the environment in the provider condition, so a release job outside it gets nothing", () => {

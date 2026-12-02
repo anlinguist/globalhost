@@ -17,6 +17,11 @@ export const REPO_PATTERN = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 export const MANIFEST_VERSION = 1;
 export const POINTER_OBJECT = "current.json";
+/**
+ * Created (create-only) by the first release and never by another: if `current.json` is ever missing while this
+ * exists, the bucket's history was cut and the signer refuses rather than start over at `seq` 1.
+ */
+export const GENESIS_OBJECT = "genesis.json";
 export const releasePrefix = (sha: string) => `releases/${sha}/`;
 export const tarballObject = (sha: string) => `${releasePrefix(sha)}release.tgz`;
 export const manifestObject = (sha: string) => `${releasePrefix(sha)}manifest.json`;

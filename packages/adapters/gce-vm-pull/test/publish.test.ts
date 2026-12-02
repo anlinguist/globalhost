@@ -60,7 +60,13 @@ describe("publishRelease", () => {
     cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null }));
     expect(await publish()).toEqual({ outcome: "published", sha: SHA_B, seq: 1, previous: null, sha256: SHA256 });
 
-    expect([...cloud.objects.keys()].sort()).toEqual(["current.json", `releases/${SHA_B}/manifest.json`, `releases/${SHA_B}/manifest.sig`, `releases/${SHA_B}/release.tgz`]);
+    expect([...cloud.objects.keys()].sort()).toEqual([
+      "current.json",
+      "genesis.json",
+      `releases/${SHA_B}/manifest.json`,
+      `releases/${SHA_B}/manifest.sig`,
+      `releases/${SHA_B}/release.tgz`,
+    ]);
     expect(cloud.objects.get(`releases/${SHA_B}/release.tgz`)!.body.equals(TARBALL)).toBe(true);
     const manifest = cloud.objects.get(`releases/${SHA_B}/manifest.json`)!.body;
     expect(ManifestSchema.parse(JSON.parse(manifest.toString()))).toEqual({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null });
@@ -68,7 +74,7 @@ describe("publishRelease", () => {
     expect(PointerSchema.parse(JSON.parse(cloud.objects.get("current.json")!.body.toString()))).toEqual({ repo: REPO, sha: SHA_B, seq: 1 });
     // No ancestry check without a previous release; the pointer is written last.
     expect(cloud.calls.some((c) => c.includes("api.github.com"))).toBe(false);
-    expect(uploads()).toHaveLength(4);
+    expect(uploads()).toHaveLength(5);
     expect(logs.join("\n")).not.toMatch(/ghs_|ya29/);
   });
 
@@ -107,6 +113,13 @@ describe("publishRelease", () => {
     expect(e).toBeInstanceOf(PublishApiError);
     expect((e as Error).message).toBe("vm-release-publish: github compare failed (HTTP 500)");
     expect(signs()).toEqual([]);
+  });
+
+  it("refuses to restart the history when current.json was deleted after a release", async () => {
+    cloud.put("genesis.json", '{"repo":"example-owner/example","sha":"' + SHA_A + '"}');
+    cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null }));
+    await refused(publish(), "history-missing");
+    expect([...cloud.objects.keys()]).toEqual(["genesis.json"]);
   });
 
   it("refuses when current.json isn't a pointer for this repo", async () => {

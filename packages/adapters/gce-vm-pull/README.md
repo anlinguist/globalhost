@@ -58,6 +58,19 @@ The build runs `npm ci --omit=dev --ignore-scripts` for runtime dependencies, so
 
 ## On the VM
 
+The puller unpacks with its own tar reader, not the system `tar`. It accepts only regular files, directories, and symlinks that resolve inside the release. Every file is written 0755 or 0644, so setuid and setgid bits are dropped. Unpacked size is capped at 2 GiB and the entry count at 200,000. Anything else refuses the release as `bad-archive` and isn't retried:
+
+- device nodes, FIFOs and hardlinks;
+- absolute paths and `..`;
+- a symlink that leaves the release, even through other symlinks;
+- an entry written under a symlink;
+- the same path twice;
+- the puller's own `.release.env` or `.globalhost-release.json` at the top level.
+
+The puller's unit also sets `PrivateDevices`, `RestrictSUIDSGID` and drops `CAP_MKNOD`.
+
+A `state/pending` marker covers the time from unpacking to the health check. If a run is killed in between, the next run health-checks that release (or rolls it back) before doing anything else.
+
 - Puller: installed at `/usr/local/lib/globalhost/globalhost-pull.mjs` (root-owned) and run as root by `<product>-pull.timer`. It writes only under `/opt/<product>`, and its unit makes `/var/lib/<product>` and the app's secrets file inaccessible to it.
 - Releases: `/opt/<product>/releases/<sha>`, with `/opt/<product>/current` pointing at the running one. It keeps the last 5.
 - State: `/opt/<product>/state/`. That's `bad-releases` (never retried), `history`, `high-water` (the highest `seq` installed) and a lock.
@@ -72,20 +85,24 @@ The owner's way back to the previous release on disk is `rollback`, run with the
 
 ## Owner steps (once per product)
 
-1. **Pulumi** (`infra/factory`): add the product to `vmReleases` (`product`, `prodProject`, `repo` with its numeric `id`, `region`, `vmServiceAccount`, and `disk` to attach the snapshot schedule), then run `pulumi up`. Outputs (`vmReleases`): the WIF provider, service account, bucket, key version and public key.
+1. **Pulumi** (`infra/factory`): add the product to `vmReleases` (`product`, `prodProject`, `repo` with its numeric `id`, `region`, `vmServiceAccount`, and `disk` to attach the snapshot schedule), then run `pulumi up`. `vmServiceAccount` must be the VM's own service account. The default compute account is refused, because it usually holds Editor on the project; give the VM a dedicated account first if it still runs as the default. Outputs (`vmReleases`): the WIF provider, service account, bucket, key version and public key.
 2. **Product repo**: set the repo variables `GLOBALHOST_VM_RELEASE_WIF_PROVIDER` and `GLOBALHOST_VM_RELEASE_SA` from the outputs, and `GLOBALHOST_APP_SLUG`. Create the `release` environment, limited to the default branch. Merge the rendered workflow and `deploy/` files through a reviewed PR.
 3. **VM, once, over IAP SSH**: create the `<product>` user, `/var/lib/<product>` (owned by it), `/opt/<product>` (root) and `/etc/<product>/app.env` (root, `0600`). Write the `publicKeyPem` output to `/etc/<product>/release-signing.pem`. Copy `deploy/globalhost-pull.mjs` to `/usr/local/lib/globalhost/`, and the three units to `/etc/systemd/system/`. Then run `systemctl daemon-reload && systemctl enable --now <product>-pull.timer && systemctl enable <product>.service`. The VM needs the `devstorage.read_only` scope (or wider) and network access to the bucket.
 4. **Snapshots**: if `disk` wasn't set in step 1, attach the `<product>-daily-snapshots` policy to the VM's disk. Restoring from a snapshot is an owner runbook in `globalhost-ops`.
 
 If the publish job ever fails with `release-exists`, an earlier publish of that commit stopped partway. Delete `releases/<sha>/` in the bucket and re-run the job.
 
+The first release creates `genesis.json` in the bucket, create-only. From then on the signer refuses to publish while `current.json` is missing (`history-missing`). Without that check, deleting `current.json` would restart the history at `seq` 1, which a VM rebuilt from nothing would accept. Starting the history over is a deliberate owner action: delete `genesis.json`, and on an existing VM clear `state/high-water`.
+
 ## Cost (CLAUDE.md #7)
 
 All figures are monthly, at list price:
 
 - **KMS:** one software asymmetric key version, about $0.06, plus signing operations at fractions of a cent.
-- **Bucket:** under 1 GB of releases, about $0.02. Each object under `releases/` is deleted 90 days after upload (GCS can't count "the last N releases").
+- **Bucket:** a few GB at most, about $0.02–0.10. Each object under `releases/` is deleted 365 days after upload. GCS lifecycle rules can't count "the last N releases" or spare the one `current.json` names, so the age is long enough that the running release only leaves the bucket after a year without a release. The VM keeps running it either way; only a VM rebuilt from nothing would need a fresh merge.
 - **VM polling:** one `current.json` read a minute is about 43k Class B operations, about $0.02. Pulls in the same region cost nothing.
 - **Snapshots:** incremental, kept 7 days, roughly $0.05–0.15 depending on how much of the disk is used.
 
-The total is well under $0.50 a month, in line with ADR-0022's "a few cents a month". On a private repo, the release workflow uses Actions minutes: about 5 for the build, plus the observer's polling (normally 1–2, at most 15).
+The total is well under $0.50 a month, in line with ADR-0022's "a few cents a month".
+
+On a private repo the release workflow also spends Actions minutes, which count against the free quota. A merge that deploys cleanly takes about 5–10 minutes: setup and the build, the publish, and 1–2 minutes of the observer polling. A failed release takes about 25, because the observer keeps polling for its full 15 minutes.

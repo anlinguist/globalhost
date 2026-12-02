@@ -66,7 +66,7 @@ describe("vm-release-publish step", () => {
     const w = world();
     const out = await vmReleasePublishStep({ env: env(), log: () => undefined, fetchImpl: w.fetchImpl, gcpToken: async () => "ya29.t" });
     expect(out).toMatchObject({ outcome: "published", sha: SHA, seq: 1 });
-    expect([...w.objects.keys()].sort()).toEqual(["current.json", `releases/${SHA}/manifest.json`, `releases/${SHA}/manifest.sig`, `releases/${SHA}/release.tgz`]);
+    expect([...w.objects.keys()].sort()).toEqual(["current.json", "genesis.json", `releases/${SHA}/manifest.json`, `releases/${SHA}/manifest.sig`, `releases/${SHA}/release.tgz`]);
     expect(verify("sha256", w.objects.get(`releases/${SHA}/manifest.json`)!, w.publicKey, w.objects.get(`releases/${SHA}/manifest.sig`)!)).toBe(true);
   });
 

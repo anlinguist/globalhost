@@ -129,6 +129,10 @@ describe("VM units", () => {
     expect(svc).toContain("ExecStart=/usr/bin/node /usr/local/lib/globalhost/globalhost-pull.mjs check");
     expect(svc).toContain("ReadWritePaths=/opt/example");
     expect(svc).toContain("ProtectSystem=strict");
+    expect(svc).toContain("PrivateDevices=yes");
+    expect(svc).toContain("RestrictSUIDSGID=yes");
+    expect(svc).toMatch(/^CapabilityBoundingSet=~CAP_MKNOD /m);
+    expect(svc).toContain("SuccessExitStatus=75");
     expect(svc).toContain("InaccessiblePaths=-/var/lib/example");
     expect(svc).toContain("InaccessiblePaths=-/etc/example/app.env");
     expect(svc).toContain("Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:3000/api/health");
@@ -142,5 +146,7 @@ describe("VM units", () => {
     expect(app).toContain("EnvironmentFile=/etc/example/app.env");
     expect(app).toContain("ExecStart=/usr/bin/node /opt/example/current/dist/server/index.js");
     expect(app).toContain("ReadWritePaths=/var/lib/example");
+    expect(app).toContain("PrivateDevices=yes");
+    expect(app).toContain("RestrictSUIDSGID=yes");
   });
 });
