@@ -23,6 +23,8 @@ export interface BrokerDeps {
   config: BrokerConfig;
   keys: KeySource;
   appPrivateKey: string;
+  /** The merge App's key; jobs with `app: merge` are refused (mint_failed) without it. */
+  mergeAppPrivateKey?: string;
   log?: Logger;
   /** Seconds since epoch, for JWT checks. */
   now?: () => number;
@@ -171,11 +173,19 @@ export function createBroker(deps: BrokerDeps): Broker {
       return send(res, 403, { error: "not_allowed" });
     }
 
+    // Each job mints with its own App: the merge App's key is used only for jobs listed with `app: merge`.
+    const merge = decision.job.app === "merge";
+    const appId = merge ? deps.config.mergeAppId : deps.config.appId;
+    const privateKey = merge ? deps.mergeAppPrivateKey : deps.appPrivateKey;
+    if (appId === undefined || privateKey === undefined) {
+      log("ERROR", "mint failed", { reason: "app_not_configured", job, status: 502, ...who });
+      return send(res, 502, { error: "mint_failed" });
+    }
     let minted: MintedToken;
     try {
       minted = await mint({
-        appId: deps.config.appId,
-        privateKey: deps.appPrivateKey,
+        appId,
+        privateKey,
         repository: decision.repository,
         permissions: decision.job.permissions,
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
@@ -188,6 +198,7 @@ export function createBroker(deps: BrokerDeps): Broker {
 
     log("INFO", "minted", {
       job,
+      app: decision.job.app,
       ...who,
       permissions: Object.entries(minted.permissions)
         .map(([k, v]) => `${k}:${v}`)

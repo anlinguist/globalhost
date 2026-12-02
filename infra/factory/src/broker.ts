@@ -11,7 +11,7 @@
 // Cloud Run's per-request charge is not bounded (README "Token broker", cost; ADR-0022 §2 as built).
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
-import { parseBrokerConfig, type BrokerConfig, type BrokerConfigInput, type Permissions } from "@globalhost/token-broker";
+import { parseBrokerConfig, usesMergeApp, type BrokerConfig, type BrokerConfigInput, type Permissions } from "@globalhost/token-broker";
 import type { FactoryConfig } from "./config.js";
 import { REVIEW_WORKFLOW } from "./reviews.js";
 
@@ -20,6 +20,9 @@ export const BROKER_ACCOUNT_ID = "globalhost-token-broker";
 export const BROKER_MAX_INSTANCES = 2;
 export const APP_KEY_MOUNT = "/secrets";
 export const APP_KEY_FILE = "github-app-key.pem";
+/** The merge App's key: its own secret, volume and mount (Cloud Run allows one volume per mount path). */
+export const MERGE_APP_KEY_MOUNT = "/merge-secrets";
+export const MERGE_APP_KEY_FILE = "github-merge-app-key.pem";
 
 /** Cloud Logging filter for what the broker's exclusion drops (see createTokenBrokerService). */
 export function brokerLogExclusionFilter(): string {
@@ -40,11 +43,20 @@ export const REVIEW_EVENTS = ["workflow_run", "pull_request_target"] as const;
 export const DISPATCH_PERMISSIONS: Permissions = { contents: "write", issues: "write", pull_requests: "write", metadata: "read" };
 /** packages/dispatch REVIEW_PERMISSIONS: post its review and labels; no contents, so it can't push. */
 export const REVIEW_PERMISSIONS: Permissions = { issues: "write", pull_requests: "write", metadata: "read" };
+/** The installed ship workflow's `merge` job (P2-04, ADR-0025), minted with the merge App. */
+export const SHIP_WORKFLOW = ".github/workflows/globalhost-ship.yml";
+export const SHIP_EVENTS = ["pull_request_target", "workflow_run", "workflow_dispatch"] as const;
+/**
+ * packages/dispatch MERGE_PERMISSIONS: post the merge-policy check, update and merge the PR, remove a stale ship label
+ * and say why; read the PR's history, the factory issue, checks and statuses. No workflows, administration or secrets.
+ */
+export const MERGE_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" };
 
 /**
  * The broker's allowlist, derived from the jobs that hold `id-token: write` and need an App token today: each
- * `dispatchRepos` entry's `dispatch` job and each `reviewRepos` entry's `review` job, on the repo's default branch, in
- * their own environments. The gate jobs, `unlabel` and the release observer use the run's GITHUB_TOKEN and aren't
+ * `dispatchRepos` entry's `dispatch` job, each `reviewRepos` entry's `review` job and, once `tokenBroker.mergeAppId`
+ * is set, each `mergeRepos` entry's `merge` job (minted with the merge App), on the repo's default branch, in their own
+ * environments. The gate jobs, `unlabel` and the release observer use the run's GITHUB_TOKEN and aren't
  * listed.
  */
 export function brokerAllowlist(config: FactoryConfig, appId: string): BrokerConfig {
@@ -62,6 +74,18 @@ export function brokerAllowlist(config: FactoryConfig, appId: string): BrokerCon
         permissions: { ...DISPATCH_PERMISSIONS },
       },
     ];
+    if (config.tokenBroker?.mergeAppId && config.mergeRepos.some((r) => r.id === repo.id)) {
+      jobs.push({
+        name: "merge",
+        app: "merge",
+        workflowRef: at(SHIP_WORKFLOW),
+        jobWorkflowRef: at(SHIP_WORKFLOW),
+        ref,
+        events: [...SHIP_EVENTS],
+        environment: config.mergeEnvironment,
+        permissions: { ...MERGE_PERMISSIONS },
+      });
+    }
     if (config.reviewRepos.some((r) => r.id === repo.id)) {
       jobs.push({
         name: "review",
@@ -76,7 +100,8 @@ export function brokerAllowlist(config: FactoryConfig, appId: string): BrokerCon
     return { id: repo.id, name: repo.name, ownerId: config.githubOwnerId, jobs };
   });
   // The broker's own schema, so a config it would refuse to start with fails at `pulumi preview` instead.
-  return parseBrokerConfig({ appId, repositories });
+  const mergeAppId = config.tokenBroker?.mergeAppId;
+  return parseBrokerConfig({ appId, ...(mergeAppId ? { mergeAppId } : {}), repositories });
 }
 
 export interface BrokerIdentity {
@@ -104,14 +129,23 @@ export interface BrokerServiceInputs {
   config: FactoryConfig;
   identity: BrokerIdentity;
   appKeySecretId: pulumi.Input<string>;
+  /** The merge App's key secret; mounted only when a job uses the merge App (`mergeRepos`). */
+  mergeAppKeySecretId?: pulumi.Input<string>;
   /** The secret's IAM policy: Cloud Run checks the runtime identity can read the secret when it deploys. */
   dependsOn: pulumi.Resource[];
 }
 
-export function createTokenBrokerService({ config, identity, appKeySecretId, dependsOn }: BrokerServiceInputs) {
+export function createTokenBrokerService({ config, identity, appKeySecretId, mergeAppKeySecretId, dependsOn }: BrokerServiceInputs) {
   const broker = config.tokenBroker!;
   const { project, region } = config;
   const allowlist = brokerAllowlist(config, broker.appId);
+  const mountMerge = usesMergeApp(allowlist);
+  if (mountMerge && mergeAppKeySecretId === undefined) throw new Error("merge jobs need the github-merge-app-key secret");
+  const mergeVolume = mountMerge
+    ? [{ name: "merge-app-key", secret: { secret: mergeAppKeySecretId!, items: [{ version: "latest", path: MERGE_APP_KEY_FILE }] } }]
+    : [];
+  const mergeEnv = mountMerge ? [{ name: "GITHUB_MERGE_APP_PRIVATE_KEY_FILE", value: `${MERGE_APP_KEY_MOUNT}/${MERGE_APP_KEY_FILE}` }] : [];
+  const mergeMount = mountMerge ? [{ name: "merge-app-key", mountPath: MERGE_APP_KEY_MOUNT }] : [];
   const service = new gcp.cloudrunv2.Service(
     "token-broker",
     {
@@ -128,7 +162,7 @@ export function createTokenBrokerService({ config, identity, appKeySecretId, dep
         maxInstanceRequestConcurrency: 16,
         timeout: "30s",
         // The App key as a file, read once at startup (never an env var, so never in /proc/self/environ).
-        volumes: [{ name: "app-key", secret: { secret: appKeySecretId, items: [{ version: "latest", path: APP_KEY_FILE }] } }],
+        volumes: [{ name: "app-key", secret: { secret: appKeySecretId, items: [{ version: "latest", path: APP_KEY_FILE }] } }, ...mergeVolume],
         containers: [
           {
             image: broker.image,
@@ -136,8 +170,9 @@ export function createTokenBrokerService({ config, identity, appKeySecretId, dep
             envs: [
               { name: "TOKEN_BROKER_CONFIG", value: JSON.stringify(allowlist) },
               { name: "GITHUB_APP_PRIVATE_KEY_FILE", value: `${APP_KEY_MOUNT}/${APP_KEY_FILE}` },
+              ...mergeEnv,
             ],
-            volumeMounts: [{ name: "app-key", mountPath: APP_KEY_MOUNT }],
+            volumeMounts: [{ name: "app-key", mountPath: APP_KEY_MOUNT }, ...mergeMount],
             resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
           },
         ],

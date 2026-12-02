@@ -97,8 +97,14 @@ export const TokenBrokerConfigSchema = z
       .regex(/^[a-z0-9-]+-docker\.pkg\.dev\/[a-z0-9-]+\/[a-z0-9-]+\/token-broker@sha256:[a-f0-9]{64}$/, "expected a token-broker image pinned by digest"),
     /** The factory GitHub App's ID (not a secret: product repos hold it as the variable GLOBALHOST_APP_ID). */
     appId: numericId,
+    /**
+     * The `globalhost-merge` App's ID (ADR-0015 §10, ADR-0025), once the owner has created it. Setting it creates the
+     * `github-merge-app-key` secret (the owner adds its value); `mergeRepos` then lists the ship jobs.
+     */
+    mergeAppId: numericId.optional(),
   })
-  .strict();
+  .strict()
+  .refine((t) => t.mergeAppId === undefined || t.mergeAppId !== t.appId, "the merge App must be a separate App");
 export type TokenBrokerConfig = z.infer<typeof TokenBrokerConfigSchema>;
 
 export const FactoryConfigSchema = z
@@ -126,6 +132,15 @@ export const FactoryConfigSchema = z
     reviewRepos: z.array(DispatchRepoSchema).default([]),
     /** GitHub environment the review job must run in to get the review identity. Never the dispatch environment. */
     reviewEnvironment: z.string().regex(/^[A-Za-z0-9_-]+$/).default("globalhost-review"),
+    /**
+     * Product repos whose `globalhost-ship.yml` may get a merge App token from the broker (P2-04, ADR-0025). Each must
+     * be in `dispatchRepos` (same name and default branch), and should be one whose ruleset requires
+     * `globalhost/merge-policy` from the merge App: on a repo without enforced rulesets (a free private repo) the check
+     * isn't enforced, and its releases require an owner's merge (ADR-0022 §1), which the merge App isn't.
+     */
+    mergeRepos: z.array(DispatchRepoSchema).default([]),
+    /** GitHub environment the ship job must run in to get a merge token. Never the dispatch or review environment. */
+    mergeEnvironment: z.string().regex(/^[A-Za-z0-9_-]+$/).default("globalhost-merge"),
     /**
      * GitHub user IDs whose PR events may deploy previews: the owner and the factory App's bot user.
      * Enforced in the WIF provider condition, so a PR from anyone else gets no GCP credentials at all.
@@ -185,6 +200,20 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
     if (!d || d.name !== r.name || d.defaultBranch !== r.defaultBranch) {
       throw new Error(`reviewRepos: ${r.name} must match a dispatchRepos entry (name, id and default branch)`);
     }
+  }
+  const mergeIds = config.mergeRepos.map((r) => r.id);
+  if (new Set(mergeIds).size !== mergeIds.length) throw new Error("mergeRepos: duplicate repo id");
+  for (const r of config.mergeRepos) {
+    const d = config.dispatchRepos.find((x) => x.id === r.id);
+    if (!d || d.name !== r.name || d.defaultBranch !== r.defaultBranch) {
+      throw new Error(`mergeRepos: ${r.name} must match a dispatchRepos entry (name, id and default branch)`);
+    }
+  }
+  if (config.mergeRepos.length > 0 && !config.tokenBroker?.mergeAppId) {
+    throw new Error("mergeRepos needs tokenBroker.mergeAppId: merge tokens come only from the broker");
+  }
+  if (config.mergeEnvironment === config.dispatchEnvironment || config.mergeEnvironment === config.reviewEnvironment) {
+    throw new Error("mergeEnvironment must differ from dispatchEnvironment and reviewEnvironment");
   }
   if (config.removeDirectAppKeyAccess && !config.tokenBroker) {
     throw new Error("removeDirectAppKeyAccess needs tokenBroker: without it nothing could mint App tokens");

@@ -1,6 +1,6 @@
 # ADR-0021: The owner's phone surface is a remote MCP server, acting as the owner
 
-- Status: proposed
+- Status: proposed; amended by ADR-0025 (§6: the ship label is `factory:ship`, and a ship made here is bound to the passkey by an attestation the ship action verifies)
 - Date: 2026-12-01
 - Amends: ADR-0003 (the PWA moves behind this and reuses its auth), ADR-0015 §7 (text written through this server is tainted)
 - Relates to: ADR-0006 (ship), ADR-0014 (no API keys), ADR-0016 (preview identities)

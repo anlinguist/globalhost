@@ -1,6 +1,6 @@
 # ADR-0015: Agents review and merge; the owner handles exceptions
 
-- Status: accepted
+- Status: accepted; amended by ADR-0025 (§10: the merge App's key sits behind the token broker instead of a merge service account)
 - Date: 2026-10-30
 - Amends: ADR-0006 (who merges), ADR-0009 (what reviewers read), ADR-0010 (the kernel's owner merge gate), ADR-0013 (`autoMerge`)
 

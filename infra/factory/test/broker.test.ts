@@ -113,6 +113,7 @@ describe("brokerAllowlist", () => {
             events: ["issues", "issue_comment"],
             environment: "globalhost",
             permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read" },
+            app: "factory",
           },
           {
             name: "review",
@@ -122,6 +123,7 @@ describe("brokerAllowlist", () => {
             events: ["workflow_run", "pull_request_target"],
             environment: "globalhost-review",
             permissions: { issues: "write", pull_requests: "write", metadata: "read" },
+            app: "factory",
           },
         ],
       },
