@@ -37,6 +37,8 @@ When Cloud Run has no such tag (the preview isn't deployed yet, or was torn down
 
 The Worker route `*.globalhost.ai/*` catches every host, and the Worker 404s anything that isn't a preview. When a non-preview host lands (e.g. the PWA at `app.globalhost.ai`), carve it out of the route, either with a more specific route that has no Worker or a separate Worker. Otherwise this router will shadow it.
 
+The previews' Access application covers `*.globalhost.ai`, so a non-preview host also needs its own, more specific Access application. `mcp.globalhost.ai` has one with a bypass policy, because the MCP server authenticates callers itself (`infra/factory/src/previews.ts`). `ship.globalhost.ai` is a DNS-only CNAME to GitHub Pages, so neither Access nor this Worker sees it.
+
 `app.globalhost.ai` must also get its own Cloudflare Access application, with a separate AUD. A preview-application JWT travels to Cloud Run next to untrusted code, so it must never be accepted by anything else: a separate AUD means a replayed preview JWT fails there.
 
 ## The service map

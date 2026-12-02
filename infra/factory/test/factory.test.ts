@@ -495,6 +495,18 @@ describe("previews (P1-11)", () => {
     expect(one("cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy", "preview-ci").inputs.decision).toBe("non_identity");
   });
 
+  it("bypasses Access for the MCP server's host only, which authenticates callers itself", () => {
+    const mcp = one("cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication", "mcp");
+    expect(mcp.inputs.domain).toBe("mcp.globalhost.ai");
+    const bypass = one("cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy", "mcp-bypass");
+    expect(bypass.inputs).toMatchObject({ decision: "bypass", includes: [{ everyone: {} }] });
+    // The previews' wildcard keeps exactly its two identity policies.
+    const previews = one("cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication", "previews");
+    expect(previews.inputs.policies as unknown[]).toHaveLength(2);
+    expect(previews.inputs.domain).toBe("*.globalhost.ai");
+    expect(mcp.inputs.policies as unknown[]).toHaveLength(1);
+  });
+
   it("keeps screenshots public but short-lived", () => {
     const bucket = one("gcp:storage/bucket:Bucket", "numu-know-preview-screenshots");
     expect(bucket.inputs).toMatchObject({ name: "numu-know-dev-previews", project: DEV_PROJECT });

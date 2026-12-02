@@ -255,6 +255,24 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
         { id: tokenPolicy.id, precedence: 2 },
       ],
     });
+    // The MCP server (ADR-0021, packages/mcp) is a Worker custom domain on this zone, so the wildcard application above
+    // would put an Access login in front of it, which Claude's servers can't pass. It authenticates every caller itself
+    // (allowlisted OAuth clients, the owner's GitHub account and passkey), so a more specific application bypasses Access
+    // for that one host. Bypass skips identity only; requests still reach the Worker's own checks.
+    const mcpBypass = new cloudflare.ZeroTrustAccessPolicy("mcp-bypass", {
+      accountId: c.accountId,
+      name: "globalhost MCP server: bypass (authenticates callers itself)",
+      decision: "bypass",
+      includes: [{ everyone: {} }],
+    });
+    new cloudflare.ZeroTrustAccessApplication("mcp", {
+      accountId: c.accountId,
+      name: "globalhost MCP server (own auth)",
+      type: "self_hosted",
+      domain: pulumi.interpolate`mcp.${c.zone}`,
+      appLauncherVisible: false,
+      policies: [{ id: mcpBypass.id, precedence: 1 }],
+    });
     return { aud: app.aud, teamDomain: c.teamDomain, tokenClientId: token.clientId, tokenClientSecret: token.clientSecret };
   }
 

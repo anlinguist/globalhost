@@ -184,7 +184,7 @@ Async gates (Chrome Web Store review, App Store review) are tracked by a schedul
 
 ### 2.8 MCP server (phone surface)
 
-A Cloudflare Worker at `mcp.globalhost.ai` (`packages/mcp`, ADR-0021) serves streamable-HTTP MCP to Claude's apps and other allowlisted clients. It replaces Cloudflare Access with its own auth, because MCP clients can't pass Access:
+A Cloudflare Worker at `mcp.globalhost.ai` (`packages/mcp`, ADR-0021) serves streamable-HTTP MCP to Claude's apps and other allowlisted clients. It replaces Cloudflare Access with its own auth, because MCP clients can't pass Access. A Pulumi-managed Access application for `mcp.globalhost.ai` with a bypass policy (`infra/factory/src/previews.ts`) takes precedence over the previews' `*.globalhost.ai` application for that host only:
 - OAuth 2.1 with PKCE for **pre-registered clients only** (no dynamic registration). A client or redirect URI not on the allowlist is refused before any sign-in.
 - Each authorization needs the owner's GitHub sign-in through the `globalhost-owner` App (user id 47403803 only), then the server's own consent page with the owner's passkey (WebAuthn, RP ID `mcp.globalhost.ai`).
 - One live grant per client. Access tokens last 1 hour, refresh tokens 7 days (rotated, with replay of any earlier one revoking the grant). An admin call revokes everything, including the GitHub token at GitHub.
