@@ -1,0 +1,401 @@
+// The read-only tools (ADR-0021 §4): products, inbox, item, status. Each maps to GitHub reads with the owner's
+// user token (status reads only server state and the public pause mirror). Text not written by the owner is
+// sanitized and fenced as untrusted (§5); owner text is sanitized and can't open or close a fence.
+import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
+import { z } from "zod";
+import { FACTORY_BRANCH, INBOX_KINDS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
+import {
+  CheckRunsSchema,
+  CommentSchema,
+  GitHubError,
+  GitHubReader,
+  IssueSchema,
+  PullSchema,
+  RepoSchema,
+  ReviewSchema,
+  TokenExpiredError,
+  type Comment,
+  type Issue,
+} from "./github.js";
+import { ownerToken, type Ctx } from "./oauth.js";
+
+const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const repoArg = z
+  .string()
+  .regex(REPO)
+  .refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes(".."), "not a repository name");
+
+/** Labels the factory and owner use; other label names are fenced. */
+const FACTORY_LABEL = /^(?:factory|needs|approved):[a-z0-9-]{1,40}$/;
+/** Profiles in this repo (packages/profiles); any other value from factory.yaml is fenced. */
+const KNOWN_PROFILES: ReadonlySet<string> = new Set(["web-app", "chrome-extension", "service", "custom"]);
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const SHA = /^[0-9a-f]{40}$/;
+const time = (t: string) => (ISO_TIME.test(t) ? t : "unknown time");
+
+export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
+
+export const TOOLS = [
+  {
+    name: "products",
+    title: "Products",
+    description: "List the owner's products: repositories the globalhost-owner App can see that have a factory.yaml, with their parts.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "inbox",
+    title: "Inbox",
+    description:
+      "What needs the owner across products (or one repo): factory PRs to review, needs:owner-approval, plans awaiting approval, blocked questions and failed runs.",
+    inputSchema: {
+      type: "object",
+      properties: { repo: { type: "string", description: "owner/name; omit for every product", pattern: REPO.source } },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "item",
+    title: "Issue or PR",
+    description: "One issue or PR: title, state, labels, body and recent comments; for a PR also its preview links, CI on the head, the factory's review verdict and run cost.",
+    inputSchema: {
+      type: "object",
+      properties: { repo: { type: "string", pattern: REPO.source }, number: { type: "integer", minimum: 1 } },
+      required: ["repo", "number"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "status",
+    title: "Factory status",
+    description: "Pause and spend state, the server's GitHub sign-in, and the live client grants.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { ...READ_ONLY, openWorldHint: false },
+  },
+] as const;
+
+export type ToolName = (typeof TOOLS)[number]["name"];
+
+const ARGS = {
+  products: z.strictObject({}),
+  inbox: z.strictObject({ repo: repoArg.optional() }),
+  item: z.strictObject({ repo: repoArg, number: z.number().int().min(1).max(9_999_999_999) }),
+  status: z.strictObject({}),
+} as const;
+
+export interface ToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  isError?: boolean;
+}
+
+/** Builds a tool's text and remembers whether any untrusted block went in, to add the standing instruction once. */
+class Out {
+  private lines: string[] = [];
+  fenced = false;
+  constructor(
+    private readonly ownerId: number,
+    private readonly botLogin: string,
+  ) {}
+
+  line(s = ""): void {
+    this.lines.push(s);
+  }
+
+  isOwner(user: { id: number; type: string } | null | undefined): boolean {
+    return !!user && user.type === "User" && user.id === this.ownerId;
+  }
+
+  /** Text by `user`: plain if the owner wrote it, otherwise sanitized and fenced as untrusted. */
+  text(source: string, user: { id: number; login: string; type: string } | null | undefined, text: string | null | undefined, maxLength = 4000): string {
+    if (this.isOwner(user)) return neutralizeFenceTags(sanitizeUntrusted(text ?? "", { maxLength }));
+    this.fenced = true;
+    return fenceUntrusted({ source, author: user?.login ?? "unknown", text: text ?? "" }, { maxLength });
+  }
+
+  /** Text with no single author (check names, labels): always fenced. */
+  untrusted(source: string, text: string, maxLength = 2000): string {
+    this.fenced = true;
+    return fenceUntrusted({ source, text }, { maxLength });
+  }
+
+  /** Who wrote something, without echoing a non-owner's chosen login outside a fence. */
+  who(user: { id: number; login: string; type: string } | null | undefined): string {
+    if (this.isOwner(user)) return "the owner";
+    if (user?.type === "Bot" && user.login === this.botLogin) return "the factory bot";
+    return "not the owner";
+  }
+
+  result(isError = false): ToolResult {
+    const body = this.lines.join("\n");
+    const text = this.fenced ? `${UNTRUSTED_PREAMBLE}\n\n${body}` : body;
+    return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
+  }
+
+  get bot(): string {
+    return this.botLogin;
+  }
+}
+
+const textResult = (text: string, isError = false): ToolResult => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
+
+function resignIn(ctx: Ctx, why: "missing" | "expired"): ToolResult {
+  const link = `${ctx.cfg.origin}/signin`;
+  const lead = why === "expired" ? "The server's GitHub sign-in has expired (it lasts 8 hours)." : "The server isn't signed in to GitHub.";
+  return textResult(`${lead} Ask the owner to open ${link} and sign in with their GitHub account, then try again.`, true);
+}
+
+export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
+  if (!Object.hasOwn(ARGS, name)) throw new UnknownToolError();
+  const tool = name as ToolName;
+  const args = ARGS[tool].safeParse(rawArgs ?? {});
+  if (!args.success) {
+    ctx.deps.log({ event: "tool", tool, outcome: "refused", reason: "bad_args" });
+    return textResult(`Invalid arguments for ${tool}.`, true);
+  }
+  const a = args.data as { repo?: string; number?: number };
+  const log = (outcome: "ok" | "refused" | "error" | "expired", reason?: string, status?: number) =>
+    ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number, outcome, reason, status });
+
+  if (tool === "status") {
+    const r = await status(ctx);
+    log("ok");
+    return r;
+  }
+
+  const tok = await ownerToken(ctx);
+  if (!tok.ok) {
+    log("expired", tok.reason);
+    return resignIn(ctx, tok.reason);
+  }
+  const gh = new GitHubReader(tok.token, ctx.deps.fetch);
+  const out = new Out(ctx.cfg.ownerId, ctx.cfg.botLogin);
+  try {
+    if (tool === "products") await products(gh, out);
+    else if (tool === "inbox") await inbox(gh, out, a.repo);
+    else await item(gh, out, a.repo!, a.number!);
+    log("ok");
+    return out.result();
+  } catch (err) {
+    if (err instanceof TokenExpiredError) {
+      await ctx.state.deleteGitHubToken();
+      log("expired", "github_401");
+      return resignIn(ctx, "expired");
+    }
+    if (err instanceof GitHubError) {
+      log("error", "github", err.status);
+      if (err.status === 404) return textResult("Not found, or not visible to the globalhost-owner App.", true);
+      return textResult(`GitHub returned HTTP ${err.status}.`, true);
+    }
+    if (err instanceof z.ZodError) {
+      log("error", "github_shape");
+      return textResult("GitHub returned an unexpected response.", true);
+    }
+    log("error", "internal");
+    return textResult("The tool failed.", true);
+  }
+}
+
+export class UnknownToolError extends Error {}
+
+// ---- products ----------------------------------------------------------------------------------------------
+
+const MAX_REPOS = 20;
+
+interface Product {
+  repo: string;
+  private: boolean;
+  info: ProductInfo | undefined;
+}
+
+async function listProducts(gh: GitHubReader): Promise<Product[]> {
+  const inst = await gh.get("/user/installations?per_page=100", z.object({ installations: z.array(z.object({ id: z.number().int() })) }));
+  const repos = new Map<string, z.infer<typeof RepoSchema>>();
+  for (const i of inst.installations.slice(0, 5)) {
+    const page = await gh.get(`/user/installations/${i.id}/repositories?per_page=100`, z.object({ repositories: z.array(RepoSchema) }));
+    for (const r of page.repositories) if (!r.archived && REPO.test(r.full_name)) repos.set(r.full_name, r);
+  }
+  const out: Product[] = [];
+  for (const r of [...repos.values()].sort((x, y) => x.full_name.localeCompare(y.full_name)).slice(0, MAX_REPOS)) {
+    const text = await gh.getText(`/repos/${r.full_name}/contents/factory.yaml`, 64 * 1024);
+    if (text === undefined) continue;
+    out.push({ repo: r.full_name, private: r.private, info: readFactoryYaml(text) });
+  }
+  return out;
+}
+
+async function products(gh: GitHubReader, out: Out): Promise<void> {
+  const list = await listProducts(gh);
+  if (list.length === 0) {
+    out.line("No products: the globalhost-owner App can't see any repository with a factory.yaml.");
+    return;
+  }
+  out.line(`Products (${list.length}):`);
+  for (const p of list) {
+    const vis = p.private ? "private" : "public";
+    if (!p.info) {
+      out.line(`- ${p.repo} (${vis}): factory.yaml present but not readable as a product`);
+      continue;
+    }
+    // Product and part names already passed strict patterns (readFactoryYaml); profiles must be known ids.
+    const parts = p.info.parts.map((x) => `${x.name} (${KNOWN_PROFILES.has(x.profile) ? x.profile : "unrecognized profile, below"})`).join(", ");
+    out.line(`- ${p.repo} (${vis}): product ${p.info.product}; parts: ${parts}`);
+    for (const x of p.info.parts.filter((x) => !KNOWN_PROFILES.has(x.profile))) out.line(out.untrusted("factory-yaml-profile", x.profile, 100));
+  }
+}
+
+// ---- inbox -------------------------------------------------------------------------------------------------
+
+const labelNames = (i: Issue): string[] => i.labels.map((l) => (typeof l === "string" ? l : l.name));
+
+async function inbox(gh: GitHubReader, out: Out, repo: string | undefined): Promise<void> {
+  const repos = repo ? [repo] : (await listProducts(gh)).map((p) => p.repo);
+  let total = 0;
+  for (const r of repos) {
+    const [issues, pulls] = [
+      await gh.get(`/repos/${r}/issues?state=open&per_page=100&sort=updated`, z.array(IssueSchema)),
+      await gh.get(`/repos/${r}/pulls?state=open&per_page=50&sort=updated`, z.array(PullSchema)),
+    ];
+    const entries: string[] = [];
+    const factoryPrs = pulls.filter(
+      (p) => FACTORY_BRANCH.test(p.head.ref) && p.head.repo?.full_name === r && p.user?.type === "Bot" && p.user.login === out.bot,
+    );
+    for (const p of factoryPrs) {
+      const branch = FACTORY_BRANCH.exec(p.head.ref)!;
+      entries.push(`- factory PR ${p.draft ? "(draft) " : ""}for issue #${branch[1]}: ${r}#${p.number}\n${out.text("pull-request-title", p.user, p.title, 300)}`);
+    }
+    for (const { label, kind } of INBOX_KINDS) {
+      for (const i of issues.filter((x) => labelNames(x).includes(label))) {
+        const what = i.pull_request ? "PR" : "issue";
+        entries.push(`- ${kind}: ${what} ${r}#${i.number}\n${out.text(`${what === "PR" ? "pull-request" : "issue"}-title`, i.user, i.title, 300)}`);
+      }
+    }
+    if (entries.length === 0) continue;
+    total += entries.length;
+    out.line(`## ${r}`);
+    for (const e of entries) out.line(e);
+    out.line();
+  }
+  if (total === 0) out.line(repo ? `Nothing in ${repo} needs the owner.` : "Nothing needs the owner.");
+}
+
+// ---- item --------------------------------------------------------------------------------------------------
+
+const RECENT_COMMENTS = 10;
+
+async function item(gh: GitHubReader, out: Out, repo: string, number: number): Promise<void> {
+  const issue = await gh.get(`/repos/${repo}/issues/${number}`, IssueSchema);
+  const isPr = !!issue.pull_request;
+  const comments = await gh.get(`/repos/${repo}/issues/${number}/comments?per_page=100`, z.array(CommentSchema));
+
+  const state = issue.state === "open" || issue.state === "closed" ? issue.state : "unknown state";
+  out.line(`${repo}#${number}: ${isPr ? "pull request" : "issue"}, ${state}`);
+  out.line(`Author: ${out.who(issue.user)}`);
+  out.line(`URL: https://github.com/${repo}/${isPr ? "pull" : "issues"}/${number}`);
+  const labels = labelNames(issue);
+  const known = labels.filter((l) => FACTORY_LABEL.test(l));
+  const other = labels.filter((l) => !FACTORY_LABEL.test(l));
+  out.line(`Labels: ${known.length ? known.map((l) => `\`${l}\``).join(", ") : "none"}${other.length ? `; ${other.length} other label(s) below` : ""}`);
+  if (other.length) out.line(out.untrusted("labels", other.join("\n"), 1000));
+  out.line("Title:");
+  out.line(out.text(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300));
+
+  let runComments: Comment[] = comments;
+  if (isPr) {
+    const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);
+    const sha = pr.head.sha;
+    if (!SHA.test(sha)) throw new z.ZodError([]);
+    // A branch name is chosen by whoever pushed it (a fork, for instance): plain only when it's a factory branch.
+    const factoryIssue = pr.head.repo?.full_name === repo ? FACTORY_BRANCH.exec(pr.head.ref) : null;
+    out.line(`Head: ${factoryIssue ? `\`${pr.head.ref}\`` : "a non-factory branch (name below)"} at \`${sha.slice(0, 12)}\`${pr.draft ? ", draft" : ""}${pr.merged ? ", merged" : ""}`);
+    if (!factoryIssue) out.line(out.untrusted("head-branch", `${pr.head.repo?.full_name ?? "unknown repo"}:${pr.head.ref}`, 300));
+    if (pr.mergeable === false) out.line("Mergeable: no (conflict)");
+
+    const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
+    const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
+    const links = info ? previewLinks(info, number) : [];
+    out.line(links.length ? `Preview: ${links.join(", ")} (live once the preview workflow has deployed this PR)` : "Preview: none for this product");
+
+    const checks = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
+    const runs = checks.check_runs;
+    const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
+    const pending = runs.filter((c) => c.status !== "completed").length;
+    const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
+    out.line(`CI on head: ${runs.length} check run(s): ${passed} passed, ${failing.length} not passing, ${pending} pending`);
+    if (failing.length > 0) {
+      out.line("Not passing (check names come from workflow files):");
+      out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
+    }
+
+    const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
+    const review = latestReview(reviews, out.bot);
+    if (review) {
+      const onHead = review.sha === sha ? "on the current head" : `on an older head \`${review.sha.slice(0, 12)}\``;
+      out.line(`Factory review: ${review.verdict} ${onHead}${review.escalations ? "; needs the owner (escalations)" : ""}`);
+    } else {
+      out.line("Factory review: none");
+    }
+    if (factoryIssue) {
+      const issueComments = await gh.get(`/repos/${repo}/issues/${factoryIssue[1]}/comments?per_page=100`, z.array(CommentSchema));
+      runComments = [...issueComments, ...comments].sort((x, y) => x.created_at.localeCompare(y.created_at));
+    }
+  }
+
+  const run = latestRunMarker(runComments, out.bot);
+  if (run) out.line(`Latest run: ${run.role}, run \`${run.run}\`, $${run.costUsd.toFixed(2)} session total (${time(run.at)})`);
+
+  out.line();
+  out.line("Body:");
+  out.line(out.text(isPr ? "pull-request-body" : "issue-body", issue.user, issue.body ?? "", 6000));
+  const recent = comments.slice(-RECENT_COMMENTS);
+  if (recent.length > 0) {
+    out.line();
+    out.line(`Recent comments (${recent.length} of ${comments.length}${comments.length === 100 ? "+" : ""}):`);
+    for (const c of recent) {
+      out.line(`- comment by ${out.who(c.user)} at ${time(c.created_at)}:`);
+      out.line(out.text("comment", c.user, c.body ?? "", 2000));
+    }
+  }
+}
+
+// ---- status ------------------------------------------------------------------------------------------------
+
+const PauseMirror = z.object({ paused: z.boolean() }).loose();
+
+async function pauseState(ctx: Ctx): Promise<string> {
+  const url = ctx.cfg.pauseMirrorUrl;
+  if (!url) return "unknown: the public pause mirror isn't configured yet (it's built in P25-03)";
+  try {
+    const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "error", cache: "no-store", headers: { accept: "application/json" } });
+    if (!resp.ok) return `unknown: the pause mirror returned HTTP ${resp.status}`;
+    const text = await resp.text();
+    if (text.length > 1024) return "unknown: the pause mirror's response is too large";
+    const parsed = PauseMirror.safeParse(JSON.parse(text));
+    if (!parsed.success) return "unknown: the pause mirror's response isn't { paused: boolean }";
+    return parsed.data.paused ? "PAUSED" : "running (not paused)";
+  } catch {
+    return "unknown: the pause mirror couldn't be read";
+  }
+}
+
+async function status(ctx: Ctx): Promise<ToolResult> {
+  const now = Math.floor(ctx.deps.now() / 1000);
+  const iso = (s: number) => new Date(s * 1000).toISOString();
+  const lines: string[] = ["Factory status"];
+  lines.push(`Pause: ${await pauseState(ctx)}`);
+  lines.push("Spend: unknown here; this server holds no GCP credentials. The nightly \"Factory metrics\" issue has spend.");
+  const sealed = await ctx.state.getGitHubToken();
+  if (!sealed) lines.push(`GitHub sign-in: none. Sign in at ${ctx.cfg.origin}/signin`);
+  else if (sealed.exp <= now) lines.push(`GitHub sign-in: expired at ${iso(sealed.exp)}. Sign in again at ${ctx.cfg.origin}/signin`);
+  else lines.push(`GitHub sign-in: valid until ${iso(sealed.exp)}`);
+  const grants = await ctx.state.listGrants();
+  lines.push(`Live grants (${grants.length}):`);
+  for (const g of grants) {
+    const name = ctx.cfg.clients.get(g.clientId)?.name ?? "unregistered client";
+    const refreshState = g.refreshExp <= now ? "refresh expired" : `refresh until ${iso(g.refreshExp)}`;
+    lines.push(`- ${name} (${g.clientId}): issued ${iso(g.createdAt)}, ${refreshState}`);
+  }
+  lines.push(`Passkeys registered: ${(await ctx.state.listPasskeys()).length}`);
+  return textResult(lines.join("\n"));
+}

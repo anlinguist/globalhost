@@ -214,6 +214,8 @@ The owner wants to use the factory from a phone, through agents they already pay
   AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 - P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).
 
+  **Status:** code in, not deployed (owner setup pending: create the `globalhost-owner` App, set the Worker secrets, deploy, register the passkey; checklist in `packages/mcp/README.md`). The fencing, second-account and redirect-URI ACs are covered by tests; the phone AC needs the deploy.
+
   AC:
   - from the Claude phone app, the owner sees numu-know's inbox;
   - non-owner text is fenced;

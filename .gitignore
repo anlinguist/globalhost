@@ -13,3 +13,7 @@ gha-creds-*.json
 # globalhost run outputs (local)
 .globalhost/
 .claude/worktrees/
+
+# Wrangler local state and local secrets (packages/mcp)
+.wrangler/
+.dev.vars*

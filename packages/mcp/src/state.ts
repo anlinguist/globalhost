@@ -1,0 +1,509 @@
+// The one Durable Object (ADR-0021 §1): OAuth grants, pending authorizations, single-use challenges and codes,
+// passkey credentials, the encrypted GitHub user token, and rate-limit counters.
+//
+// A Durable Object runs one request at a time per object for storage purposes (input gates), and these methods
+// never make an outside call, so each method is atomic: a challenge or code read-and-deleted here can't be
+// used twice. Tokens are stored only as SHA-256 hashes; the GitHub token only as AES-GCM ciphertext.
+import { z } from "zod";
+import { randomToken, sha256b64url } from "./util.js";
+
+/** The subset of DurableObjectStorage this uses; an in-memory Map implements it in tests. */
+export interface StorageLike {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  list<T = unknown>(options: { prefix: string; limit?: number }): Promise<Map<string, T>>;
+}
+
+export const ACCESS_TTL_S = 3600;
+export const REFRESH_TTL_S = 7 * 24 * 3600;
+export const CODE_TTL_S = 60;
+export const FLOW_TTL_S = 600;
+export const CHALLENGE_TTL_S = 300;
+export const USED_CODE_TTL_S = 3600;
+const MAX_RETIRED = 400;
+
+export type ChallengeKind = "consent" | "register";
+
+export interface PendingAuth {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  state: string | null;
+  resource: string | null;
+  scope: string | null;
+  /** Ties the flow to the browser that started it (an HttpOnly cookie). */
+  browser: string;
+  /** Set once the owner's GitHub sign-in completed for this flow. */
+  githubVerified: boolean;
+}
+
+export interface OAuthState {
+  purpose: "authorize" | "setup" | "signin";
+  /** The pending authorization or setup flow this sign-in belongs to. */
+  flowId: string | null;
+  browser: string;
+  /** PKCE verifier for the GitHub leg. */
+  verifier: string;
+}
+
+export interface SetupFlow {
+  browser: string;
+  githubVerified: boolean;
+  /** SHA-256 of the SETUP_SECRET this flow started with; recorded as used when the passkey is stored. */
+  secretHash: string;
+}
+
+export interface Passkey {
+  id: string;
+  publicKey: string;
+  counter: number;
+  transports: string[];
+  createdAt: number;
+}
+
+export interface Grant {
+  grantId: string;
+  clientId: string;
+  createdAt: number;
+  accessHash: string;
+  accessExp: number;
+  refreshHash: string;
+  refreshExp: number;
+  /** Every refresh token this grant has rotated out: presenting one again means theft, so the grant is revoked. */
+  retired: string[];
+}
+
+export interface EncryptedToken {
+  iv: string;
+  ct: string;
+  exp: number;
+  login: string;
+}
+
+export interface CodeRecord {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  /** The canonical resource indicator from /authorize, or null if none was sent. */
+  resource: string | null;
+  scope: string | null;
+}
+
+export interface IssuedTokens {
+  grantId: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+  /** True when this replaced (and revoked) a live grant for the same client. */
+  replaced: boolean;
+}
+
+interface Expiring<T> {
+  v: T;
+  exp: number;
+}
+
+type TokenIndex = { clientId: string; grantId: string };
+
+const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:"];
+
+export class StateLogic {
+  constructor(
+    private readonly storage: StorageLike,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private sec(): number {
+    return Math.floor(this.now() / 1000);
+  }
+
+  private async putTemp<T>(key: string, v: T, ttl: number): Promise<void> {
+    await this.storage.put(key, { v, exp: this.sec() + ttl } satisfies Expiring<T>);
+  }
+
+  private async getTemp<T>(key: string): Promise<T | undefined> {
+    const rec = await this.storage.get<Expiring<T>>(key);
+    if (!rec) return undefined;
+    if (rec.exp <= this.sec()) {
+      await this.storage.delete(key);
+      return undefined;
+    }
+    return rec.v;
+  }
+
+  private async takeTemp<T>(key: string): Promise<T | undefined> {
+    const v = await this.getTemp<T>(key);
+    if (v !== undefined) await this.storage.delete(key);
+    return v;
+  }
+
+  /** Deletes expired temporary records, a bounded batch per prefix, so storage stays tiny. */
+  async sweep(): Promise<void> {
+    const now = this.sec();
+    for (const prefix of TEMP_PREFIXES) {
+      const batch = await this.storage.list<Expiring<unknown>>({ prefix, limit: 50 });
+      for (const [k, rec] of batch) if (rec.exp <= now) await this.storage.delete(k);
+    }
+  }
+
+  // ---- rate limits ---------------------------------------------------------------------------------------
+
+  /** Fixed-window counter: true while `bucket` has had fewer than `limit` hits in this window. */
+  async rateLimit(bucket: string, limit: number, windowS: number): Promise<boolean> {
+    const window = Math.floor(this.sec() / windowS);
+    const key = `rl:${bucket}:${window}`;
+    const count = (await this.getTemp<number>(key)) ?? 0;
+    if (count >= limit) return false;
+    await this.putTemp(key, count + 1, windowS);
+    return true;
+  }
+
+  /** True while `bucket` is under `limit` in this window, without counting a hit. */
+  async underLimit(bucket: string, limit: number, windowS: number): Promise<boolean> {
+    const window = Math.floor(this.sec() / windowS);
+    return ((await this.getTemp<number>(`rl:${bucket}:${window}`)) ?? 0) < limit;
+  }
+
+  // ---- authorization flows -------------------------------------------------------------------------------
+
+  async createPending(p: Omit<PendingAuth, "githubVerified">): Promise<string> {
+    await this.sweep();
+    const id = randomToken(18);
+    await this.putTemp<PendingAuth>(`pending:${id}`, { ...p, githubVerified: false }, FLOW_TTL_S);
+    return id;
+  }
+
+  getPending(id: string): Promise<PendingAuth | undefined> {
+    return this.getTemp<PendingAuth>(`pending:${id}`);
+  }
+
+  async markPendingVerified(id: string): Promise<boolean> {
+    const p = await this.getPending(id);
+    if (!p) return false;
+    await this.putTemp<PendingAuth>(`pending:${id}`, { ...p, githubVerified: true }, FLOW_TTL_S);
+    return true;
+  }
+
+  takePending(id: string): Promise<PendingAuth | undefined> {
+    return this.takeTemp<PendingAuth>(`pending:${id}`);
+  }
+
+  async createSetup(browser: string, secretHash: string): Promise<string> {
+    await this.sweep();
+    const id = randomToken(18);
+    await this.putTemp<SetupFlow>(`setup:${id}`, { browser, githubVerified: false, secretHash }, FLOW_TTL_S);
+    return id;
+  }
+
+  getSetup(id: string): Promise<SetupFlow | undefined> {
+    return this.getTemp<SetupFlow>(`setup:${id}`);
+  }
+
+  async markSetupVerified(id: string): Promise<boolean> {
+    const s = await this.getSetup(id);
+    if (!s) return false;
+    await this.putTemp<SetupFlow>(`setup:${id}`, { ...s, githubVerified: true }, FLOW_TTL_S);
+    return true;
+  }
+
+  takeSetup(id: string): Promise<SetupFlow | undefined> {
+    return this.takeTemp<SetupFlow>(`setup:${id}`);
+  }
+
+  async createOAuthState(s: OAuthState): Promise<string> {
+    const id = randomToken(24);
+    await this.putTemp<OAuthState>(`ostate:${id}`, s, FLOW_TTL_S);
+    return id;
+  }
+
+  /** Single use: a GitHub callback's `state` works once. */
+  takeOAuthState(id: string): Promise<OAuthState | undefined> {
+    return this.takeTemp<OAuthState>(`ostate:${id}`);
+  }
+
+  // ---- WebAuthn challenges -------------------------------------------------------------------------------
+
+  async putChallenge(challenge: string, kind: ChallengeKind, binding: string): Promise<void> {
+    await this.putTemp(`chal:${challenge}`, { kind, binding }, CHALLENGE_TTL_S);
+  }
+
+  /** Single use, bound to its purpose and flow: true only the first time, before expiry, for the same binding. */
+  async takeChallenge(challenge: string, kind: ChallengeKind, binding: string): Promise<boolean> {
+    const rec = await this.takeTemp<{ kind: ChallengeKind; binding: string }>(`chal:${challenge}`);
+    return rec !== undefined && rec.kind === kind && rec.binding === binding;
+  }
+
+  // ---- passkeys ------------------------------------------------------------------------------------------
+
+  async listPasskeys(): Promise<Passkey[]> {
+    return [...(await this.storage.list<Passkey>({ prefix: "passkey:" })).values()];
+  }
+
+  async registrationOpen(): Promise<boolean> {
+    return (await this.storage.list({ prefix: "passkey:", limit: 1 })).size === 0;
+  }
+
+  /**
+   * Stores the first passkey; refuses once any exists, so registration closes after one. The setup secret that
+   * started the flow is recorded as used, so that value never opens registration again.
+   */
+  async addFirstPasskey(p: Passkey, secretHash: string): Promise<boolean> {
+    if (!(await this.registrationOpen())) return false;
+    if (await this.setupSecretUsed(secretHash)) return false;
+    await this.storage.put(`passkey:${p.id}`, p);
+    await this.storage.put("setupsecret:used", secretHash);
+    return true;
+  }
+
+  /** Whether this SETUP_SECRET (by hash) already registered a passkey. A new value must be set to register again. */
+  async setupSecretUsed(secretHash: string): Promise<boolean> {
+    return (await this.storage.get<string>("setupsecret:used")) === secretHash;
+  }
+
+  async updatePasskeyCounter(id: string, counter: number): Promise<void> {
+    const p = await this.storage.get<Passkey>(`passkey:${id}`);
+    if (p) await this.storage.put(`passkey:${id}`, { ...p, counter });
+  }
+
+  async deletePasskeys(): Promise<number> {
+    const all = await this.storage.list({ prefix: "passkey:" });
+    for (const k of all.keys()) await this.storage.delete(k);
+    return all.size;
+  }
+
+  // ---- authorization codes -------------------------------------------------------------------------------
+
+  async createCode(c: CodeRecord): Promise<string> {
+    const code = randomToken(32);
+    await this.putTemp(`code:${await sha256b64url(code)}`, c, CODE_TTL_S);
+    return code;
+  }
+
+  /**
+   * Redeems a code in one step: checks client, redirect URI, PKCE and resource, then issues the grant. The code
+   * is consumed whatever the outcome. Presenting it again revokes the grant it issued (RFC 9700 §4.5.3.1).
+   */
+  async redeemCode(
+    code: string,
+    req: { clientId: string; redirectUri: string; codeVerifier: string; resource: string | null },
+  ): Promise<{ ok: true; tokens: IssuedTokens; scope: string | null } | { ok: false; reason: string }> {
+    const hash = await sha256b64url(code);
+    const stored = await this.takeTemp<CodeRecord>(`code:${hash}`);
+    if (!stored) {
+      const used = await this.getTemp<{ grantId: string | null; clientId: string }>(`usedcode:${hash}`);
+      if (!used) return { ok: false, reason: "unknown" };
+      if (used.grantId) {
+        const g = await this.storage.get<Grant>(`grant:${used.clientId}`);
+        if (g && g.grantId === used.grantId) await this.dropGrant(g);
+      }
+      return { ok: false, reason: "reused" };
+    }
+    const mark = (grantId: string | null) => this.putTemp(`usedcode:${hash}`, { grantId, clientId: stored.clientId }, USED_CODE_TTL_S);
+    const fail = async (reason: string) => {
+      await mark(null);
+      return { ok: false as const, reason };
+    };
+    if (stored.clientId !== req.clientId) return fail("client_mismatch");
+    if (stored.redirectUri !== req.redirectUri) return fail("redirect_mismatch");
+    if (!/^[A-Za-z0-9._~-]{43,128}$/.test(req.codeVerifier) || (await sha256b64url(req.codeVerifier)) !== stored.codeChallenge) return fail("pkce_failed");
+    // An omitted resource means "the one authorized"; a given one must be exactly the one bound at /authorize.
+    if (req.resource !== null && stored.resource !== req.resource) return fail("resource_mismatch");
+    const issued = await this.issueGrant(stored.clientId);
+    await mark(issued.grantId);
+    return { ok: true, tokens: issued, scope: stored.scope };
+  }
+
+  // ---- grants --------------------------------------------------------------------------------------------
+
+  private async dropGrant(g: Grant): Promise<void> {
+    await this.storage.delete(`at:${g.accessHash}`);
+    await this.storage.delete(`rt:${g.refreshHash}`);
+    for (const h of g.retired) await this.storage.delete(`rt:${h}`);
+    await this.storage.delete(`grant:${g.clientId}`);
+  }
+
+  private async mint(clientId: string, grantId: string, createdAt: number, retired: string[]): Promise<{ grant: Grant; tokens: Omit<IssuedTokens, "replaced"> }> {
+    const accessToken = `gha_mcp_${randomToken(32)}`;
+    const refreshToken = `ghr_mcp_${randomToken(32)}`;
+    const now = this.sec();
+    const grant: Grant = {
+      grantId,
+      clientId,
+      createdAt,
+      accessHash: await sha256b64url(accessToken),
+      accessExp: now + ACCESS_TTL_S,
+      refreshHash: await sha256b64url(refreshToken),
+      refreshExp: now + REFRESH_TTL_S,
+      retired,
+    };
+    const idx: TokenIndex = { clientId, grantId };
+    await this.storage.put(`grant:${clientId}`, grant);
+    await this.storage.put(`at:${grant.accessHash}`, idx);
+    await this.storage.put(`rt:${grant.refreshHash}`, idx);
+    return { grant, tokens: { accessToken, refreshToken, expiresIn: ACCESS_TTL_S, grantId } };
+  }
+
+  /** One live grant per client: a new one revokes the old (ADR-0021 §2). */
+  async issueGrant(clientId: string): Promise<IssuedTokens> {
+    const old = await this.storage.get<Grant>(`grant:${clientId}`);
+    if (old) await this.dropGrant(old);
+    const { tokens } = await this.mint(clientId, randomToken(12), this.sec(), []);
+    return { ...tokens, replaced: old !== undefined };
+  }
+
+  /**
+   * Rotates a refresh token. Every refresh token the grant has retired stays indexed until the grant ends, so
+   * presenting any earlier one (a reuse: some copy was stolen) revokes the whole grant.
+   */
+  async refresh(clientId: string, refreshToken: string): Promise<{ ok: true; tokens: IssuedTokens } | { ok: false; reason: string }> {
+    const hash = await sha256b64url(refreshToken);
+    const idx = await this.storage.get<TokenIndex>(`rt:${hash}`);
+    if (!idx) return { ok: false, reason: "unknown" };
+    const grant = await this.storage.get<Grant>(`grant:${idx.clientId}`);
+    if (!grant || grant.grantId !== idx.grantId) {
+      await this.storage.delete(`rt:${hash}`);
+      return { ok: false, reason: "revoked" };
+    }
+    if (grant.clientId !== clientId) return { ok: false, reason: "client_mismatch" };
+    if (grant.retired.includes(hash)) {
+      await this.dropGrant(grant);
+      return { ok: false, reason: "reused" };
+    }
+    if (hash !== grant.refreshHash) return { ok: false, reason: "stale" };
+    if (grant.refreshExp <= this.sec()) {
+      await this.dropGrant(grant);
+      return { ok: false, reason: "expired" };
+    }
+    await this.storage.delete(`at:${grant.accessHash}`);
+    const retired = [...grant.retired, grant.refreshHash];
+    // Bounded: at one refresh an hour a 7-day grant retires about 170; past the cap the oldest drop out.
+    while (retired.length > MAX_RETIRED) await this.storage.delete(`rt:${retired.shift()!}`);
+    const { tokens } = await this.mint(clientId, grant.grantId, grant.createdAt, retired);
+    return { ok: true, tokens: { ...tokens, replaced: false } };
+  }
+
+  /** The grant an access token belongs to, if it's current and unexpired. */
+  async checkAccess(accessToken: string): Promise<{ clientId: string; grantId: string } | undefined> {
+    const hash = await sha256b64url(accessToken);
+    const idx = await this.storage.get<TokenIndex>(`at:${hash}`);
+    if (!idx) return undefined;
+    const grant = await this.storage.get<Grant>(`grant:${idx.clientId}`);
+    if (!grant || grant.grantId !== idx.grantId || grant.accessHash !== hash || grant.accessExp <= this.sec()) return undefined;
+    return idx;
+  }
+
+  async listGrants(): Promise<Array<Pick<Grant, "clientId" | "createdAt" | "accessExp" | "refreshExp">>> {
+    const all = await this.storage.list<Grant>({ prefix: "grant:" });
+    return [...all.values()].map((g) => ({ clientId: g.clientId, createdAt: g.createdAt, accessExp: g.accessExp, refreshExp: g.refreshExp }));
+  }
+
+  /** Revokes every grant and deletes the sealed GitHub token (the Worker revokes it at GitHub first). */
+  async revokeAll(): Promise<number> {
+    const all = await this.storage.list<Grant>({ prefix: "grant:" });
+    for (const g of all.values()) await this.dropGrant(g);
+    // Orphaned index entries (none expected) go too.
+    for (const prefix of ["at:", "rt:", "code:", "usedcode:"]) {
+      for (const k of (await this.storage.list({ prefix })).keys()) await this.storage.delete(k);
+    }
+    await this.storage.delete("ghtoken");
+    return all.size;
+  }
+
+  // ---- the GitHub user token (ciphertext only) -----------------------------------------------------------
+
+  async putGitHubToken(t: EncryptedToken): Promise<void> {
+    await this.storage.put("ghtoken", t);
+  }
+
+  async getGitHubToken(): Promise<EncryptedToken | undefined> {
+    return this.storage.get<EncryptedToken>("ghtoken");
+  }
+
+  async deleteGitHubToken(): Promise<void> {
+    await this.storage.delete("ghtoken");
+  }
+}
+
+// ---- the Durable Object and its client ---------------------------------------------------------------------
+
+/** The methods callable through the Durable Object's fetch. Anything else is refused. */
+const OPS = [
+  "rateLimit",
+  "underLimit",
+  "setupSecretUsed",
+  "createPending",
+  "getPending",
+  "markPendingVerified",
+  "takePending",
+  "createSetup",
+  "getSetup",
+  "markSetupVerified",
+  "takeSetup",
+  "createOAuthState",
+  "takeOAuthState",
+  "putChallenge",
+  "takeChallenge",
+  "listPasskeys",
+  "registrationOpen",
+  "addFirstPasskey",
+  "updatePasskeyCounter",
+  "deletePasskeys",
+  "createCode",
+  "redeemCode",
+  "issueGrant",
+  "refresh",
+  "checkAccess",
+  "listGrants",
+  "revokeAll",
+  "putGitHubToken",
+  "getGitHubToken",
+  "deleteGitHubToken",
+] as const satisfies ReadonlyArray<keyof StateLogic>;
+type Op = (typeof OPS)[number];
+
+const OpRequest = z.object({ op: z.enum(OPS), args: z.array(z.unknown()).max(5) });
+
+/**
+ * The Durable Object class. It's reachable only through the Worker's `STATE` binding, never from the internet.
+ * Written against the plain fetch interface (no `cloudflare:workers` import) so it runs under vitest in Node.
+ */
+export class McpState {
+  private readonly logic: StateLogic;
+
+  constructor(ctx: { storage: StorageLike }) {
+    this.logic = new StateLogic(ctx.storage);
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.method !== "POST") return new Response(null, { status: 405 });
+    const parsed = OpRequest.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return new Response(null, { status: 400 });
+    const { op, args } = parsed.data;
+    const fn = this.logic[op] as (...a: unknown[]) => Promise<unknown>;
+    const result = await fn.apply(this.logic, args);
+    return new Response(JSON.stringify({ result: result ?? null }), { headers: { "content-type": "application/json" } });
+  }
+}
+
+type Promised<T> = T extends Promise<unknown> ? T : Promise<T>;
+export type StateApi = { [K in Op]: (...args: Parameters<StateLogic[K]>) => Promised<ReturnType<StateLogic[K]>> };
+
+/** A typed client for the Durable Object: each call is one fetch to the single, global object. */
+export function stateClient(ns: { idFromName(name: string): unknown; get(id: unknown): { fetch(req: Request): Promise<Response> } }): StateApi {
+  const stub = ns.get(ns.idFromName("global"));
+  const call = async (op: Op, args: unknown[]): Promise<unknown> => {
+    const resp = await stub.fetch(
+      new Request("https://state.internal/op", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ op, args }),
+      }),
+    );
+    if (!resp.ok) throw new Error(`state ${op}: HTTP ${resp.status}`);
+    const body = (await resp.json()) as { result: unknown };
+    // JSON turns undefined into null; callers expect undefined for "absent".
+    return body.result === null ? undefined : body.result;
+  };
+  return Object.fromEntries(OPS.map((op) => [op, (...args: unknown[]) => call(op, args)])) as unknown as StateApi;
+}
