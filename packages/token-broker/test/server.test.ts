@@ -215,7 +215,9 @@ describe("token broker under abuse", () => {
     const s = await setup();
     for (let i = 0; i < MAX_IN_FLIGHT + 4; i++) await partialRequest(s, '{"jo', { abortAfterMs: 10 });
     // The server sees each abort asynchronously; poll rather than assume a fixed delay (slow CI runners).
-    await vi.waitFor(() => expect(s.logs.filter((l) => l.fields.reason === "aborted").length).toBe(MAX_IN_FLIGHT + 4), { timeout: 3000, interval: 20 });
+    // A client that goes away mid-body surfaces as "aborted" or, when Node reports the socket reset first, "read_error".
+    const goneAway = () => s.logs.filter((l) => l.fields.reason === "aborted" || l.fields.reason === "read_error").length;
+    await vi.waitFor(() => expect(goneAway()).toBe(MAX_IN_FLIGHT + 4), { timeout: 3000, interval: 20 });
     expect((await post(s, sign(key))).status).toBe(200);
   });
 
