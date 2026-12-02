@@ -130,7 +130,8 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
           rm -rf node_modules
           npm ci --omit=dev --ignore-scripts
       - name: Pack
-        run: tar -czf "$RUNNER_TEMP/release.tgz" --owner=0 --group=0 --numeric-owner -- ${pack.join(" ")}
+        # --hard-dereference: the VM refuses hardlinks, so they're packed as plain copies.
+        run: tar -czf "$RUNNER_TEMP/release.tgz" --hard-dereference --owner=0 --group=0 --numeric-owner -- ${pack.join(" ")}
       - uses: ${PINNED_ACTIONS.uploadArtifact}
         with:
           name: release

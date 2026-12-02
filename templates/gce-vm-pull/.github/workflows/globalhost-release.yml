@@ -65,7 +65,8 @@ jobs:
           rm -rf node_modules
           npm ci --omit=dev --ignore-scripts
       - name: Pack
-        run: tar -czf "$RUNNER_TEMP/release.tgz" --owner=0 --group=0 --numeric-owner -- package.json node_modules dist
+        # --hard-dereference: the VM refuses hardlinks, so they're packed as plain copies.
+        run: tar -czf "$RUNNER_TEMP/release.tgz" --hard-dereference --owner=0 --group=0 --numeric-owner -- package.json node_modules dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release

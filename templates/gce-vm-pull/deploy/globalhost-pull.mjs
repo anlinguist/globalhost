@@ -51,6 +51,12 @@ const LOCK_STALE_MS = 15 * 60_000;
 const RESERVED = new Set([".release.env", ".globalhost-release.json"]);
 /** Pax / GNU long-name records are a few hundred bytes; anything much larger isn't one. */
 const META_MAX = 1024 * 1024;
+/**
+ * Path components walked while resolving one symlink, and across all of them. Nested links can make naive resolution
+ * exponential (`aK -> a(K-1)/../a(K-1)`); past the budget the archive is refused instead of running for days.
+ */
+const RESOLVE_STEPS_PER_LINK = 10_000;
+const RESOLVE_STEPS_TOTAL = 5_000_000;
 const HISTORY_MAX = 50;
 /** Exit code for a failure worth retrying on the next tick (EX_TEMPFAIL). */
 const TEMPFAIL = 75;
@@ -380,6 +386,8 @@ function parsePax(buf) {
     const eq = rec.indexOf("=");
     if (eq === -1) throw new Refusal("bad-archive");
     const k = rec.slice(0, eq);
+    // A pax size would change how much data follows the header; nothing legitimate here needs it.
+    if (k === "size") throw new Refusal("bad-archive");
     if (k === "path" || k === "linkpath") out[k] = rec.slice(eq + 1);
     i += len;
   }
@@ -396,12 +404,13 @@ function segments(name) {
 
 /**
  * Where `rel` lands once every symlink in the release is followed, as a release-relative path, or null if it leaves
- * the release (or loops). `links` maps symlink paths to their targets.
+ * the release, loops, or spends more than its share of `budget` (`{ link, total }` steps left).
  */
-function resolveInside(rel, links, depth = 0) {
+function resolveInside(rel, links, budget, depth = 0) {
   if (depth > 40) return null;
   const stack = [];
   for (const part of rel.split("/")) {
+    if (--budget.link < 0 || --budget.total < 0) return null;
     if (part === "" || part === ".") continue;
     if (part === "..") {
       if (stack.length === 0) return null;
@@ -413,7 +422,7 @@ function resolveInside(rel, links, depth = 0) {
     if (target === undefined) continue;
     if (target.startsWith("/")) return null;
     stack.pop();
-    const r = resolveInside(stack.length ? `${stack.join("/")}/${target}` : target, links, depth + 1);
+    const r = resolveInside(stack.length ? `${stack.join("/")}/${target}` : target, links, budget, depth + 1);
     if (r === null) return null;
     stack.length = 0;
     if (r !== "") stack.push(...r.split("/"));
@@ -431,7 +440,15 @@ async function extract(cfg, tarball, dest) {
   const source = fs.createReadStream(tarball);
   source.on("error", (e) => gunzip.destroy(e));
   source.pipe(gunzip);
-  const r = new ByteReader(gunzip, cfg.maxUnpackedBytes);
+  try {
+    await extractFrom(cfg, new ByteReader(gunzip, cfg.maxUnpackedBytes), dest);
+  } finally {
+    source.destroy();
+    gunzip.destroy();
+  }
+}
+
+async function extractFrom(cfg, r, dest) {
   const links = new Map();
   const seen = new Map(); // path -> "dir" | "file" | "link"
   let entries = 0;
@@ -471,7 +488,8 @@ async function extract(cfg, tarball, dest) {
       else if (type === "x") pax = parsePax(data);
       continue;
     }
-    const prefix = field(h, 345, 155);
+    // The prefix field means a path prefix only in POSIX ustar; GNU headers ("ustar  ") use those bytes for other things.
+    const prefix = h.subarray(257, 263).equals(Buffer.from("ustar\0", "latin1")) ? field(h, 345, 155) : "";
     const name = pax.path ?? longName ?? (prefix ? `${prefix}/${field(h, 0, 100)}` : field(h, 0, 100));
     const linkname = pax.linkpath ?? longLink ?? field(h, 157, 100);
     longName = longLink = undefined;
@@ -523,9 +541,11 @@ async function extract(cfg, tarball, dest) {
     }
   }
   // Every symlink must land inside the release, judged with all of them known.
+  const budget = { link: 0, total: RESOLVE_STEPS_TOTAL };
   for (const [rel, target] of links) {
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
-    if (target.startsWith("/") || resolveInside(dir ? `${dir}/${target}` : target, links) === null) throw new Refusal("bad-archive");
+    budget.link = RESOLVE_STEPS_PER_LINK;
+    if (target.startsWith("/") || resolveInside(dir ? `${dir}/${target}` : target, links, budget) === null) throw new Refusal("bad-archive");
   }
 }
 
@@ -606,6 +626,9 @@ const pendingFile = (cfg) => p(cfg, "state", "pending");
 
 /** Switches to `sha`, restarts and health-checks it; keeps it, or goes back to `previous` and never retries it. */
 async function finishInstall(cfg, sha, seq, previous) {
+  // Never run a release whose seq the replay guard doesn't cover.
+  const hw = highWater(cfg);
+  if (hw === null || hw < seq) writeAtomic(p(cfg, "state", "high-water"), `${seq}\n`);
   if (runningSha(cfg) !== sha) switchTo(cfg, sha);
   log("switched", { sha, seq, previous });
   if ((await restart(cfg)) && (await healthy(cfg, sha))) {
@@ -632,10 +655,10 @@ async function finishInstall(cfg, sha, seq, previous) {
 async function install(cfg, release, previous) {
   const { manifest: m } = release;
   await unpack(cfg, m.sha, release.tarball, release.manifestBytes);
+  // Raised first, before the pending marker and the switch, so no kill point leaves the replay guard behind.
+  writeAtomic(p(cfg, "state", "high-water"), `${m.seq}\n`);
   // From here until it's kept or rolled back, a killed run is finished by the next one.
   writeAtomic(pendingFile(cfg), `${JSON.stringify({ sha: m.sha, seq: m.seq, previous })}\n`);
-  // Raised before the switch, so a crash part-way can't let an older signed release in afterwards.
-  writeAtomic(p(cfg, "state", "high-water"), `${m.seq}\n`);
   return finishInstall(cfg, m.sha, m.seq, previous);
 }
 
@@ -744,6 +767,11 @@ async function main(argv, env) {
     log("busy");
     return 0;
   }
+  // A run killed mid-unpack leaves a temp tree (up to the unpack cap) and a download behind; clear them first.
+  for (const name of fs.readdirSync(p(cfg, "releases"))) {
+    if (/^\.[0-9a-f]{40}\.tmp$/.test(name)) fs.rmSync(p(cfg, "releases", name), { recursive: true, force: true });
+  }
+  fs.rmSync(p(cfg, "state", "incoming"), { recursive: true, force: true });
   try {
     return cmd === "check" ? await check(cfg) : await rollback(cfg);
   } catch (e) {

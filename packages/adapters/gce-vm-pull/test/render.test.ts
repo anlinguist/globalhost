@@ -83,6 +83,7 @@ describe("release workflow", () => {
     expect(b.steps[0]!.with).toEqual({ "persist-credentials": false });
     const runs = b.steps.flatMap((s) => (s.run ? [s.run] : [])).join("\n");
     expect(runs).toContain("npm ci --omit=dev --ignore-scripts");
+    expect(runs).toMatch(/tar -czf "\$RUNNER_TEMP\/release\.tgz" --hard-dereference /);
     expect(runs).toContain("npm run build:server");
   });
 

@@ -410,6 +410,10 @@ interface Entry {
   linkname?: string;
   /** Corrupt the header checksum. */
   badChecksum?: boolean;
+  /** The ustar prefix field (bytes 345-500). */
+  prefix?: string;
+  /** Write GNU's "ustar  \0" magic instead of POSIX ustar. */
+  gnu?: boolean;
 }
 
 function header(e: Entry, size: number): Buffer {
@@ -423,8 +427,12 @@ function header(e: Entry, size: number): Buffer {
   h.write("        ", 148);
   h.write(e.type ?? "0", 156);
   h.write(e.linkname ?? "", 157, "utf8");
-  h.write("ustar\0", 257);
-  h.write("00", 263);
+  if (e.gnu) h.write("ustar  \0", 257);
+  else {
+    h.write("ustar\0", 257);
+    h.write("00", 263);
+  }
+  if (e.prefix !== undefined) h.write(e.prefix, 345, "utf8");
   let sum = 0;
   for (const b of h) sum += b;
   h.write(`${(e.badChecksum ? sum + 1 : sum).toString(8).padStart(6, "0")}\0 `, 148);
@@ -439,6 +447,13 @@ function tgzOf(entries: Entry[]): Buffer {
   }
   blocks.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(blocks));
+}
+
+function paxRecord(k: string, v: string): string {
+  const body = ` ${k}=${v}\n`;
+  let len = body.length + 1;
+  while (`${len}${body}`.length !== len) len++;
+  return `${len}${body}`;
 }
 
 const BASE: Entry[] = [
@@ -478,6 +493,34 @@ describe("VM puller: hostile archives", () => {
     ["a planted .globalhost-release.json", [{ name: ".globalhost-release.json", data: "{}" }]],
     ["the same path twice", [{ name: "dist/server/index.js", data: "// again\n" }]],
     ["a bad header checksum", [{ name: "x.js", data: "x", badChecksum: true }]],
+    ["a .. path in a pax record", [{ name: "PaxHeader", type: "x", data: paxRecord("path", "../escape") }, { name: "ok.js", data: "x" }]],
+    ["an absolute path in a pax record", [{ name: "PaxHeader", type: "x", data: paxRecord("path", "/tmp/gh-pull-escape") }, { name: "ok.js", data: "x" }]],
+    ["a NUL in a pax path", [{ name: "PaxHeader", type: "x", data: paxRecord("path", "ok\0.js") }, { name: "ok.js", data: "x" }]],
+    ["a pax size record", [{ name: "PaxHeader", type: "x", data: paxRecord("size", "1") }, { name: "ok.js", data: "x" }]],
+    ["a .. path in a GNU long name", [{ name: "././@LongLink", type: "L", data: "../escape\0" }, { name: "ok.js", data: "x" }]],
+    ["a .. path in the ustar prefix", [{ name: "escape", prefix: "..", data: "x" }]],
+    [
+      "a symlink, then a directory at the same path",
+      [
+        { name: "same", type: "2", linkname: "dist" },
+        { name: "same/", type: "5" },
+      ],
+    ],
+    [
+      "a directory, then a symlink at the same path",
+      [
+        { name: "same/", type: "5" },
+        { name: "same", type: "2", linkname: "dist" },
+      ],
+    ],
+    [
+      "nested symlinks that blow up naive resolution",
+      [
+        { name: "d/", type: "5" },
+        { name: "a0", type: "2", linkname: "d" },
+        ...Array.from({ length: 39 }, (_, i) => ({ name: `a${i + 1}`, type: "2", linkname: `a${i}/../a${i}` })),
+      ],
+    ],
     ["more entries than allowed", Array.from({ length: 10 }, (_, i) => ({ name: `f${i}.js`, data: "x" })), { GLOBALHOST_MAX_ENTRIES: "8" }],
     ["more bytes than allowed (a gzip bomb)", [{ name: "zeros.bin", data: Buffer.alloc(3 * 1024 * 1024) }], { GLOBALHOST_MAX_UNPACKED_MB: "2" }],
   ];
@@ -486,12 +529,14 @@ describe("VM puller: hostile archives", () => {
     "refuses %s and leaves nothing behind",
     async (_name, extra, env = {}) => {
       await release(SHA_A, 1);
+      const started = Date.now();
       expect((await pull()).code).toBe(0);
 
       await release(SHA_B, 2, { tgz: tgzOf([...BASE, ...extra]) });
       const r = await pull("check", env);
       expect(r.code).toBe(1);
       expect(r.events.at(-1)).toMatchObject({ event: "pull.refused", sha: SHA_B, code: "bad-archive" });
+      expect(Date.now() - started).toBeLessThan(10_000);
       expect(running()).toBe(`releases/${SHA_A}`);
       expect(readdirSync(join(w.root, "releases"))).toEqual([SHA_A]);
       expect(bad()).toMatch(new RegExp(`^${SHA_B} bad-archive `, "m"));
@@ -508,12 +553,6 @@ describe("VM puller: hostile archives", () => {
     "accepts symlinks that stay inside, long names, and strips setuid/setgid bits",
     async () => {
       const long = `node_modules/${"x".repeat(120)}/index.js`;
-      const paxRecord = (k: string, v: string) => {
-        const body = ` ${k}=${v}\n`;
-        let len = body.length + 1;
-        while (`${len}${body}`.length !== len) len++;
-        return `${len}${body}`;
-      };
       const paxName = `node_modules/${"p".repeat(130)}.js`;
       await release(SHA_A, 1, {
         tgz: tgzOf([
@@ -527,6 +566,9 @@ describe("VM puller: hostile archives", () => {
           { name: "truncated", data: "long\n" },
           { name: "PaxHeader", type: "x", data: paxRecord("path", paxName) },
           { name: "ignored", data: "pax\n" },
+          { name: "prefixed.js", prefix: "dist/sub", data: "prefixed\n" },
+          // GNU headers reuse the prefix bytes; they must not be read as a path.
+          { name: "gnu.js", prefix: "evil/..", gnu: true, data: "gnu\n" },
         ]),
       });
       const r = await pull();
@@ -539,6 +581,8 @@ describe("VM puller: hostile archives", () => {
       expect(readFileSync(join(cur, long), "utf8")).toBe("long\n");
       expect(readFileSync(join(cur, paxName), "utf8")).toBe("pax\n");
       expect(existsSync(join(cur, "truncated"))).toBe(false);
+      expect(readFileSync(join(cur, "dist", "sub", "prefixed.js"), "utf8")).toBe("prefixed\n");
+      expect(readFileSync(join(cur, "gnu.js"), "utf8")).toBe("gnu\n");
       expect(readFileSync(join(cur, ".release.env"), "utf8")).toBe(`GLOBALHOST_RELEASE_COMMIT=${SHA_A}\n`);
     },
     HEAVY,
@@ -547,7 +591,7 @@ describe("VM puller: hostile archives", () => {
 
 describe("VM puller: interrupted installs", () => {
   /** What a run killed after unpacking B (and raising high-water) leaves behind. */
-  async function interruptedAt(opts: { broken: boolean; switched: boolean }) {
+  async function interruptedAt(opts: { broken: boolean; switched: boolean; highWater?: string }) {
     await release(SHA_A, 1);
     expect((await pull()).code).toBe(0);
     const dir = join(w.root, "releases", SHA_B);
@@ -555,7 +599,7 @@ describe("VM puller: interrupted installs", () => {
     writeFileSync(join(dir, ".release.env"), `GLOBALHOST_RELEASE_COMMIT=${SHA_B}\n`);
     if (opts.broken) writeFileSync(join(dir, "BROKEN"), "");
     writeFileSync(join(w.root, "state", "pending"), `${JSON.stringify({ sha: SHA_B, seq: 2, previous: SHA_A })}\n`);
-    writeFileSync(join(w.root, "state", "high-water"), "2\n");
+    writeFileSync(join(w.root, "state", "high-water"), opts.highWater ?? "2\n");
     if (opts.switched) {
       rmSync(join(w.root, "current"));
       symlinkSync(`releases/${SHA_B}`, join(w.root, "current"));
@@ -571,6 +615,36 @@ describe("VM puller: interrupted installs", () => {
       expect(events(r)).toEqual(["pull.resume_pending", "pull.switched", "pull.released"]);
       expect(running()).toBe(`releases/${SHA_B}`);
       expect(existsSync(join(w.root, "state", "pending"))).toBe(false);
+    },
+    HEAVY,
+  );
+
+  it(
+    "raises a stale high-water mark when finishing an interrupted install, so the older release can't be replayed",
+    async () => {
+      await interruptedAt({ broken: false, switched: false, highWater: "1\n" });
+      expect((await pull()).code).toBe(0);
+      expect(readFileSync(join(w.root, "state", "high-water"), "utf8")).toBe("2\n");
+      // A's still-valid signed release, pointed at again: refused as not newer.
+      await release(SHA_A, 1);
+      const r = await pull();
+      expect(r.events.at(-1)).toMatchObject({ event: "pull.refused", sha: SHA_A, code: "not-newer" });
+    },
+    HEAVY,
+  );
+
+  it(
+    "clears a temp tree and download left by a run killed mid-unpack",
+    async () => {
+      await release(SHA_A, 1);
+      expect((await pull()).code).toBe(0);
+      mkdirSync(join(w.root, "releases", `.${SHA_B}.tmp`, "dist"), { recursive: true });
+      writeFileSync(join(w.root, "releases", `.${SHA_B}.tmp`, "dist", "big.bin"), Buffer.alloc(1024));
+      mkdirSync(join(w.root, "state", "incoming"), { recursive: true });
+      writeFileSync(join(w.root, "state", "incoming", "release.tgz"), "partial");
+      expect(await pull()).toEqual({ code: 0, events: [] });
+      expect(readdirSync(join(w.root, "releases"))).toEqual([SHA_A]);
+      expect(existsSync(join(w.root, "state", "incoming"))).toBe(false);
     },
     HEAVY,
   );
