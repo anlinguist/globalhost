@@ -201,7 +201,17 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 - P2-10 Readefine consolidation per ONBOARDING §7 (assessment → parity → freeze → merge → verify releases → archive).
 - P2-11 Publisher moved to a Cloud Run job if Actions minutes on private repos become a constraint.
 
-## Phase 3 — Factory agent PWA (outline)
+## Phase 2.5 — Phone and the second product (owner, 2026-12-01)
+
+The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
+
+- P25-01 Scope run, spend and claim reads per repository (ADR-0022 §2). **Blocks any private-repo run.**
+- P25-02 MCP server, read and file tools: `packages/mcp` Worker, OAuth, the `globalhost-owner` App (owner creates it), `products`/`inbox`/`item`/`status`/`file_idea`/`plan`/`build`/`steer`/`discard` (ADR-0021). AC: from the Claude phone app, the owner files an idea on numu-know and labels it for build; GitHub shows the owner as sender and the trust gate passes; non-owner text in results is fenced; a second GitHub account is refused at sign-in.
+- P25-03 `ship` with the ADR-0021 §5 guard. AC: adversarial fixtures for each condition, including a stale `expected_head_sha`, a non-factory branch, an untrusted-origin issue and a pending check; one real merge on numu-know from the phone.
+- P25-04 Onboard `related` (private, ADR-0022): `factory.yaml`, CI, sample-family previews in `related-dev`, own Access app and token. Owner creates `related-dev`.
+- P25-05 `gce-vm-pull` adapter, release workflow, VM script, `/api/health`, observer support, disk snapshots (ADR-0022 §6–10). AC: a merge reaches the VM and the observer confirms the commit; a broken release rolls back by itself.
+- P25-06 `create_product` with step-up auth and `templates/products/web-app` (ADR-0023). AC: a new private repo created from the phone, installed and with a `factory:plan` issue, without stored admin credentials.
+
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
 
