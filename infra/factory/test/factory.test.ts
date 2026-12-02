@@ -507,6 +507,11 @@ describe("previews (P1-11)", () => {
     expect(mcp.inputs.policies as unknown[]).toHaveLength(1);
   });
 
+  it("points ship.<zone> at GitHub Pages, DNS only (never proxied through the preview Worker or Access)", () => {
+    const rec = one("cloudflare:index/dnsRecord:DnsRecord", "ship-page");
+    expect(rec.inputs).toMatchObject({ name: "ship.globalhost.ai", type: "CNAME", content: "anlinguist.github.io", proxied: false });
+  });
+
   it("keeps screenshots public but short-lived", () => {
     const bucket = one("gcp:storage/bucket:Bucket", "numu-know-preview-screenshots");
     expect(bucket.inputs).toMatchObject({ name: "numu-know-dev-previews", project: DEV_PROJECT });

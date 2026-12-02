@@ -12,6 +12,9 @@ import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
 
+/** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
+export const SHIP_PAGE_PAGES_HOST = "anlinguist.github.io";
+
 export const IMAGES_REPO = "globalhost-images";
 export const IMAGES_PROVIDER_ID = "globalhost-images";
 export const IMAGE_WORKFLOW = ".github/workflows/access-guard-image.yml";
@@ -220,6 +223,19 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       proxied: true,
       ttl: 1,
       comment: "globalhost previews: answered by the preview-router Worker (Pulumi infra/factory)",
+    });
+    // The static ship confirmation page (ADR-0025 §4, ship-page/) on GitHub Pages. DNS only, never proxied: the
+    // preview Worker route and the previews' Access application must not see it, and GitHub issues its certificate.
+    // Keep this record only while the factory repo's Pages custom domain is ship.<zone> (delete the record first when
+    // retiring the page), and create no records under ship.: either would let another site claim the passkey's RP ID.
+    new cloudflare.DnsRecord("ship-page", {
+      zoneId: c.zoneId,
+      name: pulumi.interpolate`ship.${c.zone}`,
+      type: "CNAME",
+      content: SHIP_PAGE_PAGES_HOST,
+      proxied: false,
+      ttl: 300,
+      comment: "globalhost ship confirmation page on GitHub Pages (Pulumi infra/factory, ADR-0025 §4)",
     });
     const ownerPolicy = new cloudflare.ZeroTrustAccessPolicy("preview-owner", {
       accountId: c.accountId,

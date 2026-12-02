@@ -69,6 +69,8 @@ config:
   globalhost-factory:tokenBroker:
     image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/token-broker@sha256:6c456050a079918c9cf333f1731a65c16326b0ad68fac9b492efc5c56b7d0eac
     appId: "5547492"
+    # The globalhost-merge App (P2-04, ADR-0025). Creates the empty github-merge-app-key secret; nothing is mounted until mergeRepos lists a repo.
+    mergeAppId: "6029369"
   # globalhost-factory:cloudflare: secret object {accountId, zoneId, zone, teamDomain, ownerEmails}; see README.
   globalhost-factory:billingAccount:
     secure: v1:Zc/Y0xN5ABtVwYJl:yat2q/uZGaOUg1i/AmGrUjUdX42iKiHt43oNCDmv0NWJh6Zq
