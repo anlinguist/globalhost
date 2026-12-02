@@ -27,6 +27,7 @@ packages/access-guard  sidecar that requires a Cloudflare Access JWT in front of
 packages/preview-router  Cloudflare Worker routing preview hosts to Cloud Run tags
 packages/token-broker  Cloud Run service: the only App-key reader; mints per-repo, per-job tokens from GitHub OIDC
 packages/mcp         Cloudflare Worker: the owner's MCP server (phone and other agents), passkey-gated
+ship-page/           static ship confirmation page (GitHub Pages, ship.globalhost.ai)
 skills/              Claude skills mounted into runs
 templates/           files rendered into product repos
 infra/               Pulumi: factory infra + reusable components
