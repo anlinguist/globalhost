@@ -25,6 +25,8 @@ packages/sanitize    untrusted-input sanitizer (vendored, MIT notice kept)
 packages/action      composite action used by installed workflows
 packages/access-guard  sidecar that requires a Cloudflare Access JWT in front of preview apps
 packages/preview-router  Cloudflare Worker routing preview hosts to Cloud Run tags
+packages/token-broker  Cloud Run service: the only App-key reader; mints per-repo, per-job tokens from GitHub OIDC
+packages/mcp         Cloudflare Worker: the owner's MCP server (phone and other agents), passkey-gated
 skills/              Claude skills mounted into runs
 templates/           files rendered into product repos
 infra/               Pulumi: factory infra + reusable components
