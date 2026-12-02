@@ -1,0 +1,93 @@
+# ADR-0022: Private products, a token broker, and releasing to a VM by pull
+
+- Status: proposed
+- Date: 2026-12-01
+- Amends: ADR-0006 (the trigger for Pro), ADR-0014 and ADR-0018 (who reads the App key)
+- Relates to: ADR-0015 §9–10, ADR-0016 (preview identities), ADR-0017 and ADR-0019 (release observer), ADR-0020 (metrics privacy)
+
+## Context
+
+The second product is a private family tree site, `anlinguist/related`: a Hono API and React site on SQLite. It already runs in prod on a small GCE VM behind Caddy, with real family data on the VM's disk. Everything so far assumed public repos on Cloud Run. Three assumptions break with a private repo:
+
+- **Cross-repo reads are no longer harmless.** One dispatcher identity serves every product repo, with bucket-wide reads. It and the reviewer can read the bot App's private key, which mints a token for any installed repo. With only public repos that leaked nothing.
+- **Nothing enforces the main branch.** Rulesets aren't enforced on free private repos, so anything holding `contents: write` can push to `main`. A push to `main` starts the release.
+- **The build artifact needs provenance.** A VM that pulls releases has to know a build came from `main`'s workflow.
+
+## Decision
+
+### Before any private repo runs
+
+1. **Only owner-merged commits deploy. GitHub Pro waits until something merges without the owner.**
+   - The first guard is the harness: agents hold no write credentials, and only the publisher pushes, only to `factory/*` (CLAUDE.md #3).
+   - The release itself is the second guard. Before signing, the publish job checks that GitHub reports the commit as a PR merge by the owner (`GET /repos/{repo}/commits/{sha}/pulls` returns a merged PR with `merged_by` = 47403803). Otherwise it fails and nothing is signed.
+   - So a push that skipped review can land on `main` but never reach prod. That push could come from a bug in factory code, a compromised factory dependency, or a leaked token, since a `contents: write` token can't be limited to `factory/*`. Neither App can edit workflows, so the check can't be removed from outside a reviewed PR.
+   - **Accepted without Pro:** GitHub doesn't stop a force-push or deletion of `main` on a free private repo. History is recoverable from the owner's clone and the signed release tarballs.
+   - **Trigger for GitHub Pro ($4/month):** before any private repo moves above L1, that is, before anything merges there without the owner. Pro enforces the same ruleset public products have. This replaces ADR-0006's "upgrade when needed".
+2. **A token broker replaces direct key access.**
+   - A Cloud Run service, `globalhost-token-broker` (scale to zero), is the only identity that can read `github-app-key`.
+   - A workflow calls it with its GitHub OIDC token (audience `globalhost-token-broker`).
+   - The broker verifies the JWT itself: RS256 only, issuer `https://token.actions.githubusercontent.com`, `aud`, `exp`/`nbf`/`iat`, and the key from GitHub's JWKS. It then matches every one of these claims against a per-job allowlist, keyed by `repository_id`:
+     - `repository_owner_id`;
+     - `workflow_ref` and `job_workflow_ref`;
+     - `ref` (the default branch);
+     - `event_name`;
+     - `environment`;
+     - `runner_environment` (`github-hosted`).
+
+     Anything else is refused. A PR's own token carries `refs/pull/N/merge` and fails the `ref` check. Jobs on `pull_request_target` or `workflow_run`, which run the default branch's file over PR data, are listed explicitly or refused.
+   - It mints an installation token for that one repository, with the permissions mapped to that job. Any step in a job can use the job's token, so jobs are the unit.
+   - The JWT and claim checks get adversarial tests: alg confusion, a wrong audience or issuer, expired tokens, another repo's ID, a PR ref, a reusable-workflow caller.
+   - The dispatcher and reviewer lose `secretAccessor` on the key. A workflow in one repo can't get a token for another.
+3. **Bucket reads are per repository.** Run, claim, ledger and review objects are keyed by repo. The dispatcher's and reviewer's bucket grants become one WIF principal set per repository, mapped from the immutable `repository_id` claim (`attribute.repository_id`), each conditioned on that repo's object prefix. They replace the single shared service account.
+   - The nightly metrics job and cleanup still read everything. They run only factory code, on the factory repo's default branch.
+4. **Managed Agents sessions for private repos are deleted when the run's records are archived.** That removes source text from the shared workspace.
+
+### Keeping private things private
+
+5. **Nothing private reaches the public factory repo.**
+   - `nightly.yml` reports private repos only as `other` (ADR-0020).
+   - Issues and PRs about a private product live in its own repo. The MCP server (ADR-0021) files ideas there.
+6. **Real data stays out of the factory.**
+   - The repo ignores `data/` and `.env`.
+   - Agents, CI and previews use the made-up sample family (`sample/family.json`).
+   - Real-looking personal data in a fixture is a review finding.
+7. **Previews** run on Cloud Run in a per-product dev project, `related-dev` (the owner creates it).
+   - They use the ADR-0016 pipeline. The app runs on the sample family with emailed sign-in off, and each preview's SQLite file lives in the container.
+   - The product gets its own Access application and CI token, as ADR-0016 requires for a second product.
+   - Screenshots go to a non-public bucket. The preview comment links to the Access-protected preview and attaches screenshots as workflow artifacts instead of embedding public URLs.
+
+### Releases: the `gce-vm-pull` adapter
+
+8. **Build without credentials, then sign.** On push to the default branch the release workflow has two jobs:
+   - **Build** (no `id-token`, no secrets): runs `npm ci` and the build, compiles the server to JavaScript, and runs `npm ci --omit=dev --ignore-scripts` for runtime dependencies. It packs a tarball and uploads it as an artifact. The VM never runs `tsx` or npm.
+   - **Publish** (`environment: release`): runs no product code. Its identity, `<product>-release`, is WIF-bound to that workflow on the default branch and does three things:
+     - signs `{repo, sha, sha256}` with an asymmetric Cloud KMS key, using `signerVerifier` on that key only;
+     - uploads the tarball and signature to `releases/<sha>/`, create-only;
+     - rewrites `current.json`, using `objectAdmin` conditioned on that one object name, with a generation precondition.
+9. **On the VM,** a systemd timer reads `current.json` every minute. When the SHA is new and isn't on the local `bad-releases` list, it:
+   - verifies the signature against the public key installed on the VM;
+   - checks that the signed repo and SHA equal `current.json`'s and the tarball's hash equals the signed one;
+   - unpacks it into `releases/<sha>`;
+   - points `current` at it and restarts the service.
+
+   If health fails within 60 seconds, it points back to the previous release and adds the SHA to `bad-releases`, so it doesn't loop. The VM's existing read-only storage scope is enough.
+10. **The observer checks the running commit, not the build** (ADR-0019).
+    - The app serves `GET /api/health` with `{ "commit": "<sha>" }` and nothing else. A commit ID of a private repo reveals no content.
+    - The release observer polls it over HTTPS until it reports the merged SHA, then closes the issue. If that doesn't happen within 15 minutes, it reports failure.
+11. **Data and secrets stay on the VM.**
+    - The database and photos live under `/var/lib/<product>` and are never packed.
+    - App secrets live in a root-owned env file set by the owner.
+12. **Backups:** a daily snapshot schedule on the VM's disk, kept for 7 days, about $0.05/month. Restoring is a documented owner action in `globalhost-ops`.
+
+## Consequences
+
+- **New components:** the token broker, the `gce-vm-pull` adapter (bucket layout, signing, health contract, VM script) and a KMS key. The VM script lives in the product repo under `deploy/` and belongs to the adapter's release execution set (ADR-0015 §10), with the release workflow.
+- **The broker becomes a high-value service.** It runs only factory code, from the factory repo's default branch, under its own identity, and logs every mint. Public products move to it too, so there's one path.
+- **New cost:** a few cents a month for the KMS key, the release bucket (lifecycle: keep 10 releases), snapshots and a scale-to-zero preview service. The broker scales to zero.
+- **New owner actions:**
+  - create `related-dev`;
+  - apply the Pulumi changes;
+  - install the VM script once over IAP SSH;
+  - set the snapshot schedule.
+- **ARCHITECTURE §5.1** changes for the dispatcher, reviewer, broker and release identities, in the PRs that build them.
+- **The VM's own setup** (Caddy, systemd) is hand-made today. Capturing it in `deploy/` is part of onboarding, so the VM can be rebuilt.

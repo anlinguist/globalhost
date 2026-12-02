@@ -1,6 +1,6 @@
 # ADR-0003: Chat surface — PWA on Cloudflare at globalhost.ai, acting as the owner via GitHub user tokens
 
-- Status: proposed
+- Status: proposed; amended by ADR-0021 (the phone surface is a remote MCP server first; the PWA reuses its auth)
 - Date: 2026-10-27
 
 ## Context

@@ -201,6 +201,40 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 - P2-10 Readefine consolidation per ONBOARDING §7 (assessment → parity → freeze → merge → verify releases → archive).
 - P2-11 Publisher moved to a Cloud Run job if Actions minutes on private repos become a constraint.
 
+## Phase 2.5 — Phone and the second product (owner, 2026-12-01)
+
+The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
+
+- P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:**
+  - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1);
+  - the token broker, with direct App-key access removed from the dispatcher and reviewer;
+  - per-repository bucket principals;
+  - deleting private-repo sessions.
+
+  AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
+- P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).
+
+  AC:
+  - from the Claude phone app, the owner sees numu-know's inbox;
+  - non-owner text is fenced;
+  - a second GitHub account is refused;
+  - an unregistered redirect URI is refused before sign-in.
+- P25-03 MCP write tools `file_idea`/`plan`/`build`/`steer`/`discard`, the public pause mirror, rate limits, and the ADR-0015 §7 taint rule for `performed_via_github_app`.
+
+  AC: an owner label set through the server passes the trust gate; a run is refused while paused; the merge policy marks server-written text as tainted (tests).
+- P25-04 `ship` with out-of-band passkey confirmation and the ADR-0021 §6 checks.
+
+  AC:
+  - adversarial fixtures for each condition: a stale head, a non-factory branch, an untrusted origin, a missing verdict, a pending check, paused;
+  - one real merge on numu-know from the phone.
+- P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`.
+- P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
+
+  AC: a merge reaches the VM and the observer confirms the commit; an unsigned or tampered tarball is refused; a broken release rolls back once and isn't retried.
+- P25-07 `new_product` and the template repos (ADR-0023).
+
+  AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.
+
 ## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
