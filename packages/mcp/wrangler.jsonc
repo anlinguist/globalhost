@@ -1,0 +1,31 @@
+// The MCP server Worker (ADR-0021). The owner deploys it: `pnpm build` at the repo root, then
+// `npx wrangler@4.162.0 deploy` from this directory. No secrets or account IDs here: secrets are set
+// with `wrangler secret put` (see README.md), and the account comes from the owner's Wrangler login.
+{
+  "$schema": "https://unpkg.com/wrangler@4.162.0/config-schema.json",
+  "name": "globalhost-mcp",
+  "main": "dist/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mcp.globalhost.ai", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "STATE", "class_name": "McpState" }]
+  },
+  // SQLite-backed Durable Objects are the kind the Workers free plan offers.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["McpState"] }],
+  "vars": {
+    "PUBLIC_ORIGIN": "https://mcp.globalhost.ai",
+    "RP_ID": "mcp.globalhost.ai",
+    "OWNER_GITHUB_ID": "47403803",
+    "BOT_LOGIN": "globalhost-ai[bot]",
+    // Pre-registered OAuth clients. No dynamic registration: a client or redirect URI not listed here is
+    // refused before any sign-in. Claude's hosted apps (web, desktop, mobile) share this one callback.
+    "MCP_CLIENTS": "{\"claude-ai\":{\"name\":\"Claude\",\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]}}",
+    // The public pause mirror (ADR-0021 §7, built in P25-03). Empty: `status` reports pause as unknown.
+    "PAUSE_MIRROR_URL": "",
+    // "<owner>/<repo>#<n>": each new grant comments there so GitHub notifies the owner. Empty: no notice.
+    "GRANT_NOTIFY_ISSUE": ""
+  },
+  "observability": { "enabled": true }
+}

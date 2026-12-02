@@ -36,7 +36,7 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
      - Challenges are single-use and stored in the Durable Object. For `ship` they're bound to the PR and SHA.
 
 3. **Server to GitHub:** a new GitHub App, `globalhost-owner` (the owner creates it), with user-to-server tokens.
-   - **Permissions:** issues and pull requests write; checks, actions and metadata read. **No contents write**: a stolen token can't push to any branch or merge, even where the owner can bypass rulesets. No workflows, administration or secrets permissions either.
+   - **Permissions:** issues and pull requests write; checks, actions, contents and metadata read (contents read finds each repo's `factory.yaml`, added when P25-02 was built). **No contents write**: a stolen token can't push to any branch or merge, even where the owner can bypass rulesets. No workflows, administration or secrets permissions either.
    - **Installation:** selected repos only.
    - **Who can sign in:** the callback refuses every GitHub user except id 47403803.
    - **Token storage:** only the user token is kept, encrypted with AES-GCM under a key in a Worker secret. It expires after 8 hours. The refresh token is discarded, so anything stolen from the Worker lasts at most 8 hours.

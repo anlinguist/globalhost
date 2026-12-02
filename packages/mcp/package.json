@@ -1,0 +1,25 @@
+{
+  "name": "@globalhost/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@globalhost/core": "workspace:*",
+    "@globalhost/sanitize": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@globalhost/dispatch": "workspace:*"
+  }
+}

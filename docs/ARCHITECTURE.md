@@ -21,7 +21,9 @@ globalhost is a personal software factory. AI agents plan, build, preview, and m
   Owner (phone/laptop)   │ GitHub (control plane)                             │
   ─ GitHub UI/mobile ───▶│  product repos: issues, labels, PRs, comments       │
   ─ Factory PWA (P3) ───▶│  .github/workflows/globalhost.yml  (installed)     │
-                         │  GitHub App "globalhost-ai" (bot identity)         │
+  ─ Claude apps ──MCP──▶ │  GitHub App "globalhost-ai" (bot identity)         │
+    (mcp.globalhost.ai,  │  GitHub App "globalhost-owner" (acts as the owner, │
+     ADR-0021) ─────────▶│   user-to-server; MCP server only)                 │
                          └──────────────┬─────────────────────────────────────┘
                                         │ issues/labeled, issue_comment, PR events
                                         ▼
@@ -67,6 +69,7 @@ pnpm + Turborepo monorepo:
 | `packages/profiles/*` | `web-app`, `chrome-extension`, `service` (see PROFILES.md); `toolchains` is shared tool-version detection for profiles, not a profile |
 | `packages/adapters/*` | Deploy adapters (`cloud-run`, `cloud-build-trigger`, `chrome-web-store`, …) |
 | `packages/sanitize` | Untrusted-input sanitizer (vendored from gp-foundry, MIT; ADR-0001) |
+| `packages/mcp` | Remote MCP server Worker at `mcp.globalhost.ai` (ADR-0021, §2.8): OAuth 2.1 for pre-registered clients, passkey consent, read tools as the owner |
 | `skills/` | Shared Claude skills mounted into runs |
 | `templates/` | Files rendered into product repos by `install` (workflows, CLAUDE.md, labels, Renovate) |
 | `infra/` | Pulumi program for the factory itself + reusable Pulumi components (`@globalhost/pulumi-*`) |
@@ -143,6 +146,16 @@ Each part's profile names a **deploy adapter** (PROFILES.md §3). Release runs i
 **Observing a release (P1-12).** `globalhost-release.yml` (a template, separate from any deploying release workflow) runs `globalhost dispatch observe` on each push to the default branch. It holds a GCP identity that can only read Cloud Build builds and triggers and get Cloud Run services and revisions in the prod project, and a `GITHUB_TOKEN` with issues and pull-requests write. It reads `factory.yaml` at the pushed commit. For each part whose `release` lists `cloud-build-trigger`, it polls the build for that commit (default 30 min, at most 60), then comments on each PR merged as that commit and, for a factory PR (opened by the App's bot from `factory/issue-<n>` in the same repo), on its issue. **A successful build is not a deploy (ADR-0019):** after it succeeds, the adapter's `verifyLive` must confirm, within 5 minutes, that the part's `cloudRun` service in `environments.prod` serves 100% of its traffic from one ready revision running an image this build pushed (by digest, or by a full or short commit-SHA tag in a pushed repository). Only then does the observer say "Deployed ✅", close the issue (`completed`) and remove `factory:in-review`. A build that pushed no images, a service still on another revision, split traffic, a revision that isn't ready, or a Cloud Run read error gets a fixed-text ❌/⚠️, leaves the issue open and fails the job. Without a deploy target the comment says the build succeeded but the deploy can't be verified; the issue stays open and the job stays green. A failed or cancelled build, no build at all, or Cloud Build refusing access (401/403/404) leaves the issue open and fails the job; a build still running at the deadline is reported but doesn't fail it. Comments carry only the build id, its state, fixed text and a `console.cloud.google.com` link (never image or revision names), since product repos may be public; one hidden-marker comment per commit is updated on re-runs. A factory-branch PR someone opened by hand gets the PR comment but never closes an issue. Only the pushed head commit is observed, so when one push lands several merges only the PR merged as the head is reported. Merging alone never closes the issue: factory PR bodies say `Refs #<n>`, and the publisher rewrites closing keywords (`fixes #n`, `closes owner/repo#n`, issue URLs) to `refs` in agent commit messages and the PR title before pushing.
 
 Async gates (Chrome Web Store review, App Store review) are tracked by a scheduled watcher that polls adapter `status()` and comments/notifies on change.
+
+### 2.8 MCP server (phone surface)
+
+A Cloudflare Worker at `mcp.globalhost.ai` (`packages/mcp`, ADR-0021) serves streamable-HTTP MCP to Claude's apps and other allowlisted clients. It replaces Cloudflare Access with its own auth, because MCP clients can't pass Access:
+- OAuth 2.1 with PKCE for **pre-registered clients only** (no dynamic registration). A client or redirect URI not on the allowlist is refused before any sign-in.
+- Each authorization needs the owner's GitHub sign-in through the `globalhost-owner` App (user id 47403803 only), then the server's own consent page with the owner's passkey (WebAuthn, RP ID `mcp.globalhost.ai`).
+- One live grant per client. Access tokens last 1 hour, refresh tokens 7 days (rotated). An admin call revokes everything.
+- State is one Durable Object: grants (token hashes), challenges, the passkey, and the owner's GitHub user token, sealed with AES-GCM. That token lasts at most 8 hours, and GitHub's refresh token is discarded.
+
+Tools act as the owner. P25-02 ships read tools only (`products`, `inbox`, `item`, `status`). Their results fence every piece of non-owner text through `packages/sanitize`. Write tools (P25-03) and `ship` with out-of-band passkey confirmation (P25-04) follow ADR-0021 §4–6. Deployed by the owner with Wrangler, not Pulumi.
 
 ## 3. Data flow: the loop
 
@@ -230,6 +243,10 @@ Rules:
 | `sa:<product>-release-observer` (in `globalhost-factory`) | WIF provider `<product>-release`: `globalhost-release.yml` on the default branch, `push` only | custom role `globalhostReleaseObserver` on the prod project: `cloudbuild.builds.get/list` (builds and triggers), and `run.services.get` + `run.revisions.get` to confirm the merged commit is live (ADR-0017, ADR-0019) | read logs; list Cloud Run services; change any Cloud Run service or traffic; start, retry or cancel builds; any other role on any project |
 | `globalhost-release.yml`'s `GITHUB_TOKEN` | product repo, push to the default branch | contents read; comment on PRs and issues, edit its own comments, close issues, remove labels | push, merge, touch workflows |
 | Owner's Pulumi credentials (gcloud ADC) | the owner's `pulumi up` in `infra/factory` | everything that program manages, including updating the prod Cloud Build triggers in `releaseObservers[].triggers` (imported, protected; ADR-0019) | reach CI or agents: no workflow or agent identity can change a trigger |
+| GitHub App `globalhost-owner` (ADR-0021; owner creates it) | installed on selected product repos (and `globalhost-ops` for the grant notice); used only through user-to-server tokens by the MCP Worker | issues RW, PRs RW, checks R, actions R, contents R (to read `factory.yaml`), metadata R, each limited by the owner's own access | contents write (push, merge), workflows, administration, secrets; act as its own installation (the server holds no App private key) |
+| Owner's GitHub user token (MCP Worker) | the MCP Worker's Durable Object, AES-GCM sealed under the Worker secret `TOKEN_ENC_KEY`; minted only by the owner's GitHub sign-in (user id 47403803) | P25-02: read issues, PRs, checks, `factory.yaml` and App installations as the owner; post the fixed-text new-grant notice on the configured `globalhost-ops` issue. At most 8 hours; GitHub's refresh token is discarded | anything outside the `globalhost-owner` permissions; outlive 8 hours; be returned in tool output or logs. Write tools arrive in P25-03 |
+| MCP OAuth grant (MCP Worker) | an allowlisted client (Claude's connector) after the owner's GitHub sign-in and passkey on the consent page | call the MCP tools: read-only in P25-02. Access token 1 h, refresh 7 d (rotated); one live grant per client | reach GitHub directly (the client never sees the GitHub token); survive a new grant for the same client or `/admin/revoke-all` |
+| MCP Worker secrets | Cloudflare Worker secrets set by the owner with Wrangler: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `TOKEN_ENC_KEY`, `ADMIN_SECRET` | the App's OAuth exchange; sealing the token; passkey setup and revoking grants (`ADMIN_SECRET`, plus the owner's GitHub sign-in for setup) | reach CI, agents or Pulumi; the Pulumi Cloudflare token has no reason to touch this script (scoping it is ADR-0021's open item) |
 | Cloudflare API token (Pulumi) | owner's Pulumi config secret (`cloudflare:apiToken`), used only by `pulumi up` | Workers scripts/routes, DNS on `globalhost.ai`, Access apps/policies/service tokens | reach CI or agents: no workflow holds a Cloudflare credential |
 | Access service token `globalhost preview CI` | dev-project secrets `preview-access-client-id/secret`, readable by `sa:preview-screenshots` | pass Access for preview hosts (`non_identity` policy) | anything outside the previews Access app |
 | `sa:globalhost-auditor` (ADR-0012) | WIF, factory repo `main`, environment `security-audit` only | list/read/create objects in the audit report bucket | read any secret; delete or overwrite reports; any GitHub write; anything else |
@@ -273,6 +290,6 @@ Every run writes `run.json`. The nightly `nightly.yml` job (ADR-0020) aggregates
 
 ## 8. What's deliberately not here (yet)
 
-- A long-running orchestrator server. Phase 1–2 are event-driven via Actions; Phase 3's PWA backend is the first server (Cloudflare Workers; ADR-0003).
+- A long-running orchestrator server. Phase 1–2 are event-driven via Actions. The first server is the MCP Worker (§2.8, ADR-0021), which the Phase 3 PWA reuses (ADR-0003).
 - A database. State = GitHub + GCS objects.
 - Merge queue (unavailable on free personal accounts; ADR-0006). The serializing "ship" action (rebase-onto-main, wait green, merge) covers solo-volume needs.
