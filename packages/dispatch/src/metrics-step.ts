@@ -120,6 +120,12 @@ export async function readSpendRecords(store: ObjectStore, now: Date): Promise<S
 
 const RepoSchema = z.object({ private: z.boolean(), visibility: z.string().optional() });
 
+/** True only on GitHub's clean "public" answer. Private, 404, 403, a redirect, a rate limit or an odd body: false. */
+export async function repoIsPublic(gh: GitHubClient, repo: string): Promise<boolean> {
+  const r = await gh.request("GET", `/repos/${repo}`, undefined, RepoSchema).catch(() => null);
+  return r !== null && !r.private && (r.visibility === undefined || r.visibility === "public");
+}
+
 const ClosedPullSchema = z.array(
   z.object({
     merged_at: z.string().nullable(),
@@ -153,8 +159,7 @@ export async function mergedFactoryPrDays(gh: GitHubClient, repo: string, since:
 export async function readRepoInfo(gh: GitHubClient, repos: readonly string[], since: string): Promise<Map<string, RepoInfo>> {
   const info = new Map<string, RepoInfo>();
   for (const repo of repos) {
-    const r = await gh.request("GET", `/repos/${repo}`, undefined, RepoSchema).catch(() => null);
-    const isPublic = r !== null && !r.private && (r.visibility === undefined || r.visibility === "public");
+    const isPublic = await repoIsPublic(gh, repo);
     const mergedDays = isPublic ? await mergedFactoryPrDays(gh, repo, since).catch(() => null) : null;
     info.set(repo, { public: isPublic, mergedDays });
   }

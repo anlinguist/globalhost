@@ -5,25 +5,31 @@
 // one is logged or thrown from here: output is PR numbers, amounts and fixed text, and failures carry an HTTP status.
 import { readFile } from "node:fs/promises";
 import { ReviewLedgerSchema, type ReviewLedger } from "@globalhost/core";
+import { anthropicClient, federationIdsFromEnv, githubActionsIdentity, sdkSessionSweepApi, type SessionSweepApi } from "@globalhost/runner";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import {
+  capSessionDeletions,
   dispatchHoldReleasable,
   isRemovableTagEntry,
+  MAX_SESSIONS_LISTED,
   overCap,
   planReviewPr,
   prFromDomain,
   prFromTag,
   previewVerdict,
   renderCleanupReport,
+  sessionRepo,
+  sessionVerdict,
   trafficWithout,
   type CleanupReport,
   type Kept,
   type PrTruth,
+  type SessionSweepReport,
 } from "./cleanup.js";
 import { CONTROL_BUCKET, ControlPlane, ObjectStore, gcloudAccessToken, isRepoSlug, type AccessToken } from "./gcp.js";
 import { GitHubClient, GitHubError } from "./github.js";
-import { failureText, READ_CONCURRENCY, mapLimited, reusedToken } from "./metrics-step.js";
+import { failureText, READ_CONCURRENCY, mapLimited, repoIsPublic, reusedToken } from "./metrics-step.js";
 import { parseSpendName, spendWindow } from "./metrics.js";
 
 /** Where the factory's own list of preview products lives, relative to the checkout. */
@@ -212,6 +218,28 @@ export interface CleanupDeps {
   now?: () => Date;
   /** The stack config's text. Default: STACK_CONFIG_PATH in the checkout. */
   readStack?: () => Promise<string>;
+  /** Managed Agents, for the private-session sweep. Default: from the env (sessionSweepFromEnv); null: not configured. */
+  sessions?: SessionSweepApi | null;
+}
+
+/**
+ * The env names of the sweep's Anthropic federation (ADR-0014). cleanup.yml maps the cleanup rule's IDs onto them. The
+ * organization ID is shared with the factory repo's other Anthropic callers, so it alone doesn't make the sweep
+ * configured: the three cleanup-specific IDs decide, and with any of them set, all four must be.
+ */
+const CLEANUP_FEDERATION_ENV = ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] as const;
+const FEDERATION_ENV = ["ANTHROPIC_ORGANIZATION_ID", ...CLEANUP_FEDERATION_ENV] as const;
+
+/** "full": every ID set. "none": none of the cleanup-specific ones. "partial": anything else, a misconfiguration. */
+export function sessionSweepConfig(env: NodeJS.ProcessEnv): "full" | "none" | "partial" {
+  if (FEDERATION_ENV.every((name) => env[name])) return "full";
+  return CLEANUP_FEDERATION_ENV.every((name) => !env[name]) ? "none" : "partial";
+}
+
+/** The sweep's Managed Agents client, from the job's GitHub OIDC token; null unless the federation is fully configured. */
+export function sessionSweepFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): SessionSweepApi | null {
+  if (sessionSweepConfig(env) !== "full") return null;
+  return sdkSessionSweepApi(anthropicClient(federationIdsFromEnv(env), githubActionsIdentity(env, fetchImpl)));
 }
 
 export interface CleanupResult {
@@ -223,7 +251,8 @@ export interface CleanupResult {
  * The whole job. It applies only with CLEANUP_APPLY exactly `true`, CLEANUP_DRY_RUN not `1`, and the factory not
  * paused (or unreadably so); otherwise it plans, prints and writes nothing. Failures to read one thing are reported and don't stop the rest; they fail the job.
  *
- * Env: GITHUB_TOKEN (reads PRs; a private repo it can't read is kept and reported), CLEANUP_APPLY, CLEANUP_DRY_RUN.
+ * Env: GITHUB_TOKEN (reads PRs; a private repo it can't read is kept and reported), CLEANUP_APPLY, CLEANUP_DRY_RUN, and
+ * for the private-session sweep the ANTHROPIC_* federation IDs of the cleanup rule (without them it isn't swept).
  */
 export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
   const { env, log } = deps;
@@ -366,18 +395,52 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     );
   });
 
+  // Private repos' Managed Agents sessions (ADR-0022 §4). A session the sweep can't read is a failure, never skipped
+  // quietly: it could be a private one. Nothing that names a repo or a session reaches the log.
+  // A partial configuration is a mistake in any mode and fails the job. An applying job with none of it set warns on the
+  // run (an annotation) rather than failing: no private repo runs yet, and a nightly that is red until then would hide
+  // real failures. Onboarding the first private repo requires the sweep to be configured first (PLAN P25-05).
+  const sweepConfig = sessionSweepConfig(env);
+  const sessionApi = sweepConfig === "partial" ? null : deps.sessions === undefined ? sessionSweepFromEnv(env, fetchImpl) : deps.sessions;
+  if (sweepConfig === "partial") failures.push("the session sweep's Anthropic variables are only partly set, so private repos' sessions weren't swept");
+  else if (sessionApi === null && wantsApply) log("::warning::the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted. Configure it before onboarding a private repo (PLAN P25-05).");
+  const sessions: SessionSweepReport = { configured: sessionApi !== null, applied: false, deleted: 0, kept: {} };
+  const keepSession = (why: keyof SessionSweepReport["kept"], n = 1) => (sessions.kept[why] = (sessions.kept[why] ?? 0) + n);
+  const dueSessions: { id: string; updatedAt: string }[] = [];
+  if (sessionApi) {
+    await attempt("listing Managed Agents sessions", async () => {
+      const listed = await sessionApi.list(MAX_SESSIONS_LISTED);
+      if (listed.truncated) failures.push(`listing Managed Agents sessions: more than ${MAX_SESSIONS_LISTED}; the rest wait for a later run`);
+      if (listed.malformed > 0) failures.push(`listing Managed Agents sessions: ${listed.malformed} couldn't be read, so they can't be judged`);
+      const visibility = new Map<string, Promise<boolean>>();
+      for (const s of listed.sessions) {
+        const repo = sessionRepo(s, isRepoSlug);
+        if (repo === null) continue; // not a factory session
+        if (!visibility.has(repo)) visibility.set(repo, repoIsPublic(gh, repo));
+        const verdict = sessionVerdict(s, await visibility.get(repo)!, nowMs);
+        if (verdict.kind === "delete") dueSessions.push({ id: s.id, updatedAt: s.updatedAt });
+        else if (verdict.kind === "keep") keepSession(verdict.why);
+      }
+    });
+  }
+  const { take: plannedSessions, over: sessionsOverCap } = capSessionDeletions(dueSessions);
+  if (sessionsOverCap > 0) keepSession("over session cap", sessionsOverCap);
+
   // What the cap judges is exactly what gets applied: nothing below looks at the arrays planning filled.
   const plan = Object.freeze({
     tags: Object.freeze([...plannedTags]),
     domains: Object.freeze([...plannedDomains]),
     reviews: Object.freeze([...plannedReviews]),
     holds: Object.freeze([...plannedHolds]),
+    sessions: Object.freeze(plannedSessions.map((s) => s.id)),
   });
   const tagPrs = plan.tags.flatMap((t) => [...t.tags.values()]);
   const domainPrs = plan.domains.flatMap(([, m]) => [...m.values()]);
   const purges = plan.reviews.filter((r) => r.purge);
   const releases = plan.reviews.flatMap((r) => r.release.map((x) => ({ pr: r.entry.pr, usd: x.usd })));
+  // Sessions aren't counted here: they have their own cap (MAX_SESSION_DELETIONS_PER_RUN), applied above.
   const planned = tagPrs.length + domainPrs.length + purges.length + releases.length + plan.holds.length;
+  sessions.deleted = plan.sessions.length;
   const capped = overCap(planned);
 
   const report: CleanupReport = {
@@ -390,6 +453,7 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     reservations: releases,
     dispatchHolds: plan.holds.map((h) => ({ usd: h.usd })),
     kept,
+    sessions,
     failures,
     ...(dryRunReason ? { dryRunReason } : {}),
   };
@@ -441,8 +505,27 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     }
   }
 
+  // Sessions apply whenever the job applies, whatever the shared cap says: their own cap has already been applied.
+  if (apply && sessionApi) {
+    sessions.applied = true;
+    sessions.deleted = 0;
+    // Re-read just before deleting: an owner may have resumed a session since it was listed. Each failure is its own
+    // attempt, so one doesn't stop the rest, and the session stays listed for the next run to try again.
+    for (const id of plan.sessions) {
+      await attempt("deleting a Managed Agents session", async () => {
+        const status = await sessionApi!.status(id);
+        if (status === "gone") return;
+        if (status === "running" || status === "rescheduling") {
+          keepSession("running");
+          return;
+        }
+        if ((await sessionApi!.remove(id)) === "deleted") sessions.deleted++;
+      });
+    }
+  }
+
   const markdown = renderCleanupReport(report);
-  log(`cleanup: ${report.mode}: ${report.tags.length} tags, ${report.domains.length} domains, ${report.reviewState.length} PRs' review state, ${report.reservations.length + report.dispatchHolds.length} holds released, ${kept.length} kept, ${failures.length} failures`);
+  log(`cleanup: ${report.mode}: ${report.tags.length} tags, ${report.domains.length} domains, ${report.reviewState.length} PRs' review state, ${report.reservations.length + report.dispatchHolds.length} holds released, ${sessions.configured ? `${sessions.deleted} private sessions deleted` : "sessions not swept"}, ${kept.length} kept, ${failures.length} failures`);
   return { report, markdown };
 }
 

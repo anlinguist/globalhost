@@ -212,12 +212,39 @@ describe("token broker under abuse", () => {
   });
 
   it("releases the slot when a client aborts mid-body, so aborted requests can't use up MAX_IN_FLIGHT", async () => {
-    const s = await setup();
+    // Asserts the property itself (every slot is free again) rather than counting abort logs: on a slow runner some
+    // aborts land before the server has the request at all, and those never take a slot or log anything.
+    let gate: Promise<void> = Promise.resolve();
+    let entered = 0;
+    const s = await setup(async (o) => {
+      entered++;
+      await gate;
+      return { token: MINTED, expiresAt: "x", permissions: { ...o.permissions } };
+    });
     for (let i = 0; i < MAX_IN_FLIGHT + 4; i++) await partialRequest(s, '{"jo', { abortAfterMs: 10 });
-    // The server sees each abort asynchronously; poll rather than assume a fixed delay (slow CI runners).
-    await vi.waitFor(() => expect(s.logs.filter((l) => l.fields.reason === "aborted").length).toBe(MAX_IN_FLIGHT + 4), { timeout: 3000, interval: 20 });
-    expect((await post(s, sign(key))).status).toBe(200);
-  });
+    // Fill every slot with a held mint. A leaked slot shows up as a 503 among them; slots free asynchronously after an
+    // abort, so retry the whole fill until it fits or the wait times out.
+    await vi.waitFor(
+      async () => {
+        let release: () => void = () => undefined;
+        gate = new Promise<void>((r) => (release = r));
+        entered = 0;
+        let busy = 0;
+        const held = Array.from({ length: MAX_IN_FLIGHT }, () =>
+          post(s, sign(key)).then((r) => {
+            if (r.status === 503) busy++;
+            return r;
+          }),
+        );
+        // Every request either reaches the (held) mint or is turned away as busy.
+        await vi.waitFor(() => expect(entered + busy).toBe(MAX_IN_FLIGHT), { timeout: 3000, interval: 10 });
+        release();
+        await Promise.all(held);
+        expect(busy).toBe(0);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+  }, 20_000);
 
   it("503s past MAX_IN_FLIGHT concurrent mints, then serves again", async () => {
     let release: () => void = () => undefined;

@@ -15,3 +15,4 @@ export * from "./review-gate.js";
 export * from "./review-inputs.js";
 export * from "./review-post.js";
 export * from "./zip.js";
+export * from "./verify-owner-merge.js";

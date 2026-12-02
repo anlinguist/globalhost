@@ -161,7 +161,8 @@ export interface ResumeSpec {
 
 export const branchFor = (issue: number) => `factory/issue-${issue}`;
 
-const META = {
+/** The metadata keys every factory session carries. The nightly session sweep reads repo and role (ADR-0022 §4). */
+export const SESSION_METADATA = {
   run: "globalhost_run",
   repo: "globalhost_repo",
   issue: "globalhost_issue",
@@ -172,6 +173,7 @@ const META = {
   pr: "globalhost_pr",
   head: "globalhost_head",
 } as const;
+const META = SESSION_METADATA;
 
 interface SessionLaunch {
   runId: string;

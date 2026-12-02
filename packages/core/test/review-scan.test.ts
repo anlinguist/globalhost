@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   MAX_SCAN_HITS,
   REVIEWER_TEXT_PATTERNS,
@@ -183,10 +183,25 @@ describe("scanDiff is linear-time", () => {
     ["at-mention", "@claude ".repeat(MB / 8)],
   ];
 
-  it.each(adversarial)("%s: 1 MB in under a second", (_name, text) => {
+  // A super-linear pattern on 1 MB takes minutes, so the bound only needs to separate "linear" from that. Shared CI
+  // runners vary several-fold in speed, so it scales with this machine: the larger of 1 s per MB and 20x the time to
+  // scan 1 MB of plain prose here (best of three).
+  let boundMs = 1000;
+  beforeAll(() => {
+    const prose = "the quick brown fox jumps over the lazy dog ".repeat(MB / 44);
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      scanDiff({ addedLines: [{ file: "a", line: 1, text: prose }], commitMessages: [prose], paths: [] });
+      best = Math.min(best, (performance.now() - t) / 2);
+    }
+    boundMs = Math.max(1000, 20 * best);
+  }, 60_000);
+
+  it.each(adversarial)("%s: 1 MB in linear time", (_name, text) => {
     const t = performance.now();
     scanDiff({ addedLines: [{ file: "a", line: 1, text }], commitMessages: [text], paths: [] });
     // Two copies are scanned (line + commit message), so the bound is per MB scanned.
-    expect((performance.now() - t) / 2).toBeLessThan(1000);
-  });
+    expect((performance.now() - t) / 2).toBeLessThan(boundMs);
+  }, 60_000);
 });
