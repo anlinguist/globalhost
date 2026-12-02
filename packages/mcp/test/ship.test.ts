@@ -486,6 +486,27 @@ describe("ship: confirming on the ship page", () => {
     ]);
   });
 
+  it("says the attestation was posted when labeling fails after it, instead of claiming nothing changed", async () => {
+    world.routes.unshift((url, init) =>
+      (init.method ?? "GET") === "POST" && url.pathname === `/repos/${REPO}/issues/12/labels` ? jsonResp({ message: "boom" }, 500) : undefined,
+    );
+    const r = await pageConfirm(linkOf((await askShip()).text));
+    expect(r.status).toBe(502);
+    expect(r.message).toContain("confirmation comment was posted");
+    expect(r.message).toContain("nothing will merge");
+    expect(r.message).not.toContain("Nothing was changed");
+    expect(writes.map((w) => w.path)).toEqual([`/repos/${REPO}/issues/12/comments`]);
+  });
+
+  it("still says nothing changed when a failure comes before any write", async () => {
+    world.routes.unshift((url, init) =>
+      (init.method ?? "GET") === "POST" && url.pathname === `/repos/${REPO}/issues/12/comments` ? jsonResp({ message: "boom" }, 500) : undefined,
+    );
+    const r = await pageConfirm(linkOf((await askShip()).text));
+    expect(r.status).toBe(502);
+    expect(r.message).toContain("Nothing was changed");
+  });
+
   it("logs fixed fields only: no title, token, nonce or assertion", async () => {
     const r = await pageConfirm(linkOf((await askShip()).text));
     const logs = world.rawLogs.join("\n");
