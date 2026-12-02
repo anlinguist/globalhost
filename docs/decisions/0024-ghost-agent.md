@@ -1,0 +1,75 @@
+# ADR-0024: G.Host is a dedicated agent with its own harness, beside the MCP server
+
+- Status: accepted (owner, 2026-12-02)
+- Date: 2026-12-02
+- Amends: ADR-0003 (the chat agent runs on WIF, not an API key), ADR-0021 §2 (a related origin for passkeys), PLAN Phase 3
+- Relates to: ADR-0004 (budget), ADR-0011 (Managed Agents), ADR-0014 (no API keys), ADR-0016 (Access), ADR-0022 (private products)
+
+## Context
+
+ADR-0021 lets any MCP client, such as Claude's apps on the owner's subscription, act on the factory. The owner also wants a dedicated agent, G.Host (owner, 2026-12-01). It would have its own harness, a connectors gateway, skills, project memory and project management, things a generic chat client can't keep between conversations. Mockups: the "G.Host agent mockups" design canvas covers Today, Chat, Ship, a live run, Projects, the gateway and new products.
+
+ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules out API keys unless an ADR makes the exception, and a Worker can't use WIF. An always-on agent with memory and connectors also combines things the factory keeps apart elsewhere: untrusted text, private data, owner powers and an outbound channel.
+
+## Decision
+
+### Shape
+
+1. **Two front doors, one set of rules.** G.Host is a client of the ADR-0021 tools, not a parallel path:
+   - every action is a GitHub operation made as the owner;
+   - `ship` needs the passkey;
+   - untrusted text is fenced;
+   - the taint rule applies.
+2. **G.Host only files, labels, steers and asks you to ship.** It never starts a build or runs code itself. The existing dispatcher builds, so there is one build path. It spends nothing on its own initiative: no scheduled sessions or digests until the owner turns one on in `factory.yaml`.
+
+### Identity and grants
+
+3. **The backend runs where WIF works.**
+   - The backend is Cloud Run, `globalhost-ghost`, scaling to zero. It authenticates to Anthropic with its Google identity token through a new federation rule in an ADR-0014 table row, so no API key exists.
+   - Its ingress requires a valid Cloudflare Access JWT for the owner, verified like `access-guard` (ADR-0016), plus an `Origin` check for `app.globalhost.ai`.
+4. **The backend holds the owner's grant only as long as the GitHub token behind it.**
+   - G.Host connects to the ADR-0021 server as a pre-registered client, and consent happens in the owner's browser with the passkey.
+   - The grant's refresh lifetime is 8 hours, matching the GitHub token. It's encrypted with a Cloud KMS key that only `sa:globalhost-ghost` can use and stored in Secret Manager.
+   - After 8 hours G.Host asks the owner to reconnect, one passkey tap.
+5. **Passkeys work from the PWA.** `mcp.globalhost.ai` serves a WebAuthn related-origins file listing `app.globalhost.ai`, so the PWA can prompt for the same passkey. Where a browser doesn't support that, the PWA opens the MCP server's confirmation page instead.
+
+### Harness, connectors and untrusted text
+
+6. **The harness:** each conversation is a Managed Agents session (ADR-0011) with the role `ghost`, whose prompt and skills are versioned in `packages/roles` and `skills/`. Sessions hold no credentials. Tools reach the ADR-0021 server and the connectors only through the backend, which applies these rules:
+   - **All connector output is untrusted.** Results from GitHub, Cloudflare, GCP, Sentry and PostHog pass through `packages/sanitize` and come back fenced.
+   - **Private reads limit writes.** A session that has read a private product's data can write only to that product's repo, and never to a public repo. The backend tracks this per session and refuses anything else.
+   - **Connector scopes are read-only and named per connector:**
+     - GitHub through ADR-0021;
+     - Cloudflare zone analytics and Access audit logs, with no tokens or settings;
+     - GCP Cloud Run and Logging viewer on dev projects only, with no Secret Manager access;
+     - Sentry and PostHog read.
+
+     Write access through a connector, even to dev, is a per-product owner switch in `factory.yaml`, off by default. Prod writes need an `ops:` request and `approved:ops` (SDLC.md).
+7. **Memory is a cache, fenced like any other untrusted text.**
+   - Plans, decisions and status stay in issues, PRs and `docs/product/*` (CLAUDE.md #2).
+   - G.Host keeps one structured summary per product: open work, recent decisions with links, and preferences the owner stated in chat.
+   - It's read back fenced as untrusted. It's regenerated from GitHub every 7 days, and an owner-stated preference is kept only if the owner confirms it.
+   - Every change to a preference is shown to the owner as a diff.
+   - Summaries live under `gs://globalhost-control/ghost/<repo-id>/`. Access to that prefix follows ADR-0022 §3's per-repository principals. A private product's prefix is readable only by `sa:globalhost-ghost` and that repo's principal set, not by the shared factory readers.
+
+### Cost
+
+8. **G.Host has its own budget, enforced in two places.**
+   - A separate Console workspace, `globalhost-ghost`, has its own monthly spend limit, so chat can't use up the builders' budget.
+   - The backend meters each session and refuses new turns past a daily cap in `limits.ghostDailyUsd` (default $2). Each session has a token and turn cap and a 15-minute idle timeout.
+   - Usage appears in the nightly metrics (ADR-0020).
+   - The MCP route on the owner's subscription stays first-class for long planning chats, which cost the factory nothing.
+
+## Consequences
+
+- **Phase 3 is reordered:** ADR-0021 first (P25-02 to P25-04), then the G.Host backend and harness, then the PWA.
+- **New identities,** recorded in ARCHITECTURE §5.1 when they're built:
+  - `sa:globalhost-ghost`;
+  - its federation rule;
+  - its OAuth client on the MCP server;
+  - the `globalhost-ghost` workspace.
+- **Owner setup:**
+  - the Console workspace and its limit;
+  - the federation rule;
+  - the `app.globalhost.ai` Access application.
+- **The cost of an always-on agent:** the reconnect every 8 hours, and the narrowed connector scopes.
