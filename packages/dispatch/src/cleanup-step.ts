@@ -397,12 +397,13 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
 
   // Private repos' Managed Agents sessions (ADR-0022 §4). A session the sweep can't read is a failure, never skipped
   // quietly: it could be a private one. Nothing that names a repo or a session reaches the log.
-  // A job that would apply must be able to sweep: without it, a private repo's source text would stay in the workspace
-  // with a green job. A partial configuration is a mistake in any mode. A dry run with none of it stays green.
+  // A partial configuration is a mistake in any mode and fails the job. An applying job with none of it set warns on the
+  // run (an annotation) rather than failing: no private repo runs yet, and a nightly that is red until then would hide
+  // real failures. Onboarding the first private repo requires the sweep to be configured first (PLAN P25-05).
   const sweepConfig = sessionSweepConfig(env);
   const sessionApi = sweepConfig === "partial" ? null : deps.sessions === undefined ? sessionSweepFromEnv(env, fetchImpl) : deps.sessions;
   if (sweepConfig === "partial") failures.push("the session sweep's Anthropic variables are only partly set, so private repos' sessions weren't swept");
-  else if (sessionApi === null && wantsApply) failures.push("the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted");
+  else if (sessionApi === null && wantsApply) log("::warning::the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted. Configure it before onboarding a private repo (PLAN P25-05).");
   const sessions: SessionSweepReport = { configured: sessionApi !== null, applied: false, deleted: 0, kept: {} };
   const keepSession = (why: keyof SessionSweepReport["kept"], n = 1) => (sessions.kept[why] = (sessions.kept[why] ?? 0) + n);
   const dueSessions: { id: string; updatedAt: string }[] = [];

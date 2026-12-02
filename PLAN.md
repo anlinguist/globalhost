@@ -209,7 +209,7 @@ The owner wants to use the factory from a phone, through agents they already pay
   - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1). Built (2026-12-02): `step: verify-owner-merge`; the `gce-vm-pull` publish job runs it before signing in P25-06;
   - the token broker, with direct App-key access removed from the dispatcher and reviewer;
   - per-repository bucket principals;
-  - deleting private-repo sessions. Built (2026-12-02) in `cleanup.yml`. Owner: create the cleanup's Anthropic federation rule (ADR-0014 cleanup row) and set `ANTHROPIC_CLEANUP_FEDERATION_RULE_ID`, `ANTHROPIC_CLEANUP_SERVICE_ACCOUNT_ID` and `ANTHROPIC_RUNNERS_WORKSPACE_ID` on the factory repo before `related` runs. Until then `cleanup.yml` fails whenever `CLEANUP_APPLY` is `true` (a dry run stays green).
+  - deleting private-repo sessions. Built (2026-12-02) in `cleanup.yml`. Owner: create the cleanup's Anthropic federation rule (ADR-0014 cleanup row) and set `ANTHROPIC_CLEANUP_FEDERATION_RULE_ID`, `ANTHROPIC_CLEANUP_SERVICE_ACCOUNT_ID` and `ANTHROPIC_RUNNERS_WORKSPACE_ID` on the factory repo before `related` runs. Until then an applying `cleanup.yml` run carries a warning annotation instead of failing, so the nightly isn't red before any private repo exists; a partial configuration fails.
 
   AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 
@@ -236,7 +236,7 @@ The owner wants to use the factory from a phone, through agents they already pay
   AC:
   - adversarial fixtures for each condition: a stale head, a non-factory branch, an untrusted origin, a missing verdict, a pending check, paused;
   - one real merge on numu-know from the phone.
-- P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`.
+- P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`. **Before `related`'s first run:** the private-session sweep is configured (P25-01) and a nightly has deleted a test private session.
 - P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
 
   AC: a merge reaches the VM and the observer confirms the commit; an unsigned or tampered tarball is refused; a broken release rolls back once and isn't retried; the publish job runs `verify-owner-merge` in its own job that the signing job `needs:`; the signer and the VM puller refuse a release whose commit isn't a descendant of the last released commit (a force-push back to an old owner-merged SHA passes the owner-merge check, so this is what stops a rollback; the VM's own `bad-releases` rollback is the one exception).

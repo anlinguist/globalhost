@@ -291,16 +291,26 @@ describe("cleanupStep: private repos' sessions", () => {
     expect(markdown).toContain("- 3 private repo session(s): over session cap");
   });
 
-  it("fails the job when it would apply but the sweep isn't configured", async () => {
-    const { report, markdown } = await cleanupStep(deps(cloud(), null));
+  it("warns on the run, without failing, when it would apply but the sweep isn't configured", async () => {
+    const lines: string[] = [];
+    const { report, markdown } = await cleanupStep(deps(cloud(), null, { log: (l) => lines.push(l) }));
     expect(report.sessions).toEqual({ configured: false, applied: false, deleted: 0, kept: {} });
-    expect(report.failures).toEqual(["the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted"]);
+    expect(report.failures).toEqual([]);
+    expect(lines.filter((l) => l.startsWith("::warning::the session sweep isn't configured"))).toHaveLength(1);
     expect(markdown).toContain("not swept (this job has no Anthropic federation for the sweep)");
   });
 
-  it("fails the job with CLEANUP_APPLY=true and no variables, building nothing from the env", async () => {
-    const { report } = await cleanupStep(deps(cloud(), undefined, { env: { GITHUB_TOKEN: "t", CLEANUP_APPLY: "true" } }));
-    expect(report.failures).toContain("the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted");
+  it("warns with CLEANUP_APPLY=true and no variables, building nothing from the env", async () => {
+    const lines: string[] = [];
+    const { report } = await cleanupStep(deps(cloud(), undefined, { env: { GITHUB_TOKEN: "t", CLEANUP_APPLY: "true" }, log: (l) => lines.push(l) }));
+    expect(report.failures).toEqual([]);
+    expect(lines.some((l) => l.startsWith("::warning::"))).toBe(true);
+  });
+
+  it("doesn't warn in a dry run with none of it set", async () => {
+    const lines: string[] = [];
+    await cleanupStep(deps(cloud(), undefined, { env: { GITHUB_TOKEN: "t" }, log: (l) => lines.push(l) }));
+    expect(lines.some((l) => l.startsWith("::warning::"))).toBe(false);
   });
 
   it("stays green in a dry run with none of it set, even with the shared organization ID", async () => {
