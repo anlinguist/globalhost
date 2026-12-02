@@ -232,7 +232,9 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   }
 }
 
-export class UnknownToolError extends Error {}
+export class UnknownToolError extends Error {
+  override name = "UnknownToolError";
+}
 
 // ---- products ----------------------------------------------------------------------------------------------
 

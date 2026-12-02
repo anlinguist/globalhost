@@ -100,6 +100,7 @@ export const WRITE_TOOLS = [
 const FACTORY_ISSUE_LABELS = new Set(["factory:plan", "factory:planned", "factory:build", "factory:building", "factory:in-review", "factory:blocked", "factory:failed"]);
 
 export class WriteRefused extends Error {
+  override name = "WriteRefused";
   constructor(
     readonly reason: string,
     readonly userText: string,

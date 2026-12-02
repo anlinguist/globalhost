@@ -14,7 +14,7 @@ export interface Deps {
 
 /** The only fields a log line may carry (ADR-0021 §9): no free text, so no token or tool text can slip in. */
 export interface LogEntry {
-  event: "tool" | "oauth" | "admin" | "mcp" | "setup" | "ship";
+  event: "tool" | "oauth" | "admin" | "mcp" | "setup" | "ship" | "unhandled";
   step?: string;
   tool?: string;
   repo?: string;
