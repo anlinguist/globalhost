@@ -44,7 +44,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm typecheck
-      - run: pnpm test
+      # Two packages at a time: each vitest run already uses every core, and running all packages at once made
+      # timing-bound tests (linear-time scans, parser stalls) 10-20x slower than locally and flaky.
+      - run: pnpm exec turbo run test --concurrency=2
       - run: pnpm lint
 
   secrets:
