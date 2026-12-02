@@ -402,7 +402,7 @@ async function pauseState(ctx: Ctx): Promise<string> {
   const url = ctx.cfg.pauseMirrorUrl;
   if (!url) return "unknown: the public pause mirror isn't configured yet (PAUSE_MIRROR_URL), so write tools are off";
   try {
-    const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "error", cache: "no-store", headers: { accept: "application/json" } });
+    const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "manual", cache: "no-store", headers: { accept: "application/json" } });
     if (!resp.ok) return `unknown: the pause mirror returned HTTP ${resp.status}`;
     const text = await resp.text();
     if (text.length > 1024) return "unknown: the pause mirror's response is too large";
