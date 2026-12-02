@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionSweepApi, SweepSession } from "@globalhost/runner";
 import {
   MAX_CHANGES_PER_RUN,
+  MAX_SESSION_DELETIONS_PER_RUN,
   MAX_SESSIONS_LISTED,
   renderCleanupReport,
   SESSION_RETENTION_HOURS_RESUMABLE,
@@ -11,7 +12,7 @@ import {
   sessionRepo,
   sessionVerdict,
 } from "../src/cleanup.js";
-import { cleanupStep, sessionSweepFromEnv, type CleanupDeps } from "../src/cleanup-step.js";
+import { cleanupStep, sessionSweepConfig, sessionSweepFromEnv, type CleanupDeps } from "../src/cleanup-step.js";
 import { isRepoSlug } from "../src/gcp.js";
 import { FakeCloud } from "./fakes.js";
 
@@ -76,7 +77,7 @@ function cloud() {
   return c;
 }
 
-function deps(c: FakeCloud, sessions: SessionSweepApi | null, over: Partial<CleanupDeps> = {}): CleanupDeps {
+function deps(c: FakeCloud, sessions: SessionSweepApi | null | undefined, over: Partial<CleanupDeps> = {}): CleanupDeps {
   return {
     env: { GITHUB_TOKEN: "t", CLEANUP_APPLY: "true" },
     log: () => undefined,
@@ -149,7 +150,7 @@ describe("cleanupStep: private repos' sessions", () => {
     ]);
     const { report, markdown } = await cleanupStep(deps(cloud(), ws));
     expect(ws.deletes().sort()).toEqual(["delete sesn_private_build", "delete sesn_private_old"]);
-    expect(report.sessions).toEqual({ configured: true, deleted: 2, kept: { recent: 1, running: 1 } });
+    expect(report.sessions).toEqual({ configured: true, applied: true, deleted: 2, kept: { recent: 1, running: 1 } });
     expect(report.failures).toEqual([]);
     expect(markdown).toContain("- Deleted private repos' Managed Agents sessions: 2");
   });
@@ -189,7 +190,7 @@ describe("cleanupStep: private repos' sessions", () => {
     };
     const { report } = await cleanupStep(deps(cloud(), ws));
     expect(ws.deletes()).toEqual(["delete sesn_due"]);
-    expect(report.sessions).toEqual({ configured: true, deleted: 1, kept: { running: 1 } });
+    expect(report.sessions).toEqual({ configured: true, applied: true, deleted: 1, kept: { running: 1 } });
     expect(report.failures).toEqual([]);
   });
 
@@ -252,18 +253,70 @@ describe("cleanupStep: private repos' sessions", () => {
     expect(ws.deletes()).toEqual([]);
   });
 
-  it("counts deletions toward the cap, and deletes nothing above it", async () => {
-    const ws = new Workspace(Array.from({ length: MAX_CHANGES_PER_RUN + 1 }, (_, i) => session(`s${i}`)));
-    const { report } = await cleanupStep(deps(cloud(), ws));
-    expect(report).toMatchObject({ overCap: true, planned: MAX_CHANGES_PER_RUN + 1 });
-    expect(ws.deletes()).toEqual([]);
+  it("doesn't count toward the shared cap: a backlog over it neither blocks the rest nor stops itself", async () => {
+    const c = cloud();
+    c.objects.set("globalhost-control/spend/2026-11-19/anlinguist__numu-know.json", {
+      body: JSON.stringify({ usd: 0, runs: [], reservations: [{ runId: "dead", usd: 3, at: ago(72), kind: "dispatch" }] }),
+      generation: 1,
+    });
+    const ws = new Workspace(Array.from({ length: MAX_CHANGES_PER_RUN + 5 }, (_, i) => session(`s${i}`)));
+    const { report } = await cleanupStep(deps(c, ws));
+    expect(report).toMatchObject({ mode: "apply", overCap: false, planned: 1 });
+    expect(report.dispatchHolds).toEqual([{ usd: 3 }]);
+    expect(ws.deletes()).toHaveLength(MAX_CHANGES_PER_RUN + 5);
   });
 
-  it("says so when the job has no federation for the sweep", async () => {
-    const { report, markdown } = await cleanupStep(deps(cloud(), null));
-    expect(report.sessions).toEqual({ configured: false, deleted: 0, kept: {} });
+  it("still deletes when the rest of the cleanup is over the shared cap", async () => {
+    const c = cloud();
+    const reservations = Array.from({ length: MAX_CHANGES_PER_RUN + 1 }, (_, i) => ({ runId: `dead-${i}`, usd: 1, at: ago(72), kind: "dispatch" }));
+    c.objects.set("globalhost-control/spend/2026-11-19/anlinguist__numu-know.json", { body: JSON.stringify({ usd: 0, runs: [], reservations }), generation: 1 });
+    const ws = new Workspace([session("s1")]);
+    const { report, markdown } = await cleanupStep(deps(c, ws));
+    expect(report).toMatchObject({ mode: "dry-run", overCap: true, planned: MAX_CHANGES_PER_RUN + 1 });
+    expect(report.sessions).toMatchObject({ applied: true, deleted: 1 });
+    expect(ws.deletes()).toEqual(["delete s1"]);
+    expect(markdown).toContain("- Deleted private repos' Managed Agents sessions: 1");
+  });
+
+  it("deletes the oldest first, at most its own cap a night, and reports the rest", async () => {
+    const n = MAX_SESSION_DELETIONS_PER_RUN + 3;
+    // Listed newest first; the three newest are the ones that wait.
+    const ws = new Workspace(Array.from({ length: n }, (_, i) => session(`s${i}`, { updatedAt: ago(48 + n - i) })));
+    const { report, markdown } = await cleanupStep(deps(cloud(), ws));
+    expect(ws.deletes()).toHaveLength(MAX_SESSION_DELETIONS_PER_RUN);
+    expect(ws.deletes()[0]).toBe("delete s0");
+    expect([...ws.sessions.keys()].sort()).toEqual([`s${n - 3}`, `s${n - 2}`, `s${n - 1}`].sort());
+    expect(report.sessions).toMatchObject({ applied: true, deleted: MAX_SESSION_DELETIONS_PER_RUN, kept: { "over session cap": 3 } });
     expect(report.failures).toEqual([]);
+    expect(markdown).toContain("- 3 private repo session(s): over session cap");
+  });
+
+  it("fails the job when it would apply but the sweep isn't configured", async () => {
+    const { report, markdown } = await cleanupStep(deps(cloud(), null));
+    expect(report.sessions).toEqual({ configured: false, applied: false, deleted: 0, kept: {} });
+    expect(report.failures).toEqual(["the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted"]);
     expect(markdown).toContain("not swept (this job has no Anthropic federation for the sweep)");
+  });
+
+  it("fails the job with CLEANUP_APPLY=true and no variables, building nothing from the env", async () => {
+    const { report } = await cleanupStep(deps(cloud(), undefined, { env: { GITHUB_TOKEN: "t", CLEANUP_APPLY: "true" } }));
+    expect(report.failures).toContain("the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted");
+  });
+
+  it("stays green in a dry run with none of it set, even with the shared organization ID", async () => {
+    const { report } = await cleanupStep(deps(cloud(), undefined, { env: { GITHUB_TOKEN: "t", ANTHROPIC_ORGANIZATION_ID: "org" } }));
+    expect(report.failures).toEqual([]);
+    expect(report.sessions.configured).toBe(false);
+  });
+
+  it.each([
+    ["a dry run", { GITHUB_TOKEN: "t" }],
+    ["an applying run", { GITHUB_TOKEN: "t", CLEANUP_APPLY: "true" }],
+  ])("fails %s with only part of the variables set, and doesn't use an injected client", async (_n, env) => {
+    const ws = new Workspace([session("s1")]);
+    const { report } = await cleanupStep(deps(cloud(), ws, { env: { ...env, ANTHROPIC_FEDERATION_RULE_ID: "r" } }));
+    expect(report.failures).toEqual(["the session sweep's Anthropic variables are only partly set, so private repos' sessions weren't swept"]);
+    expect(ws.calls).toEqual([]);
   });
 
   it("keeps repo names and session IDs out of the log and the summary", async () => {
@@ -276,11 +329,22 @@ describe("cleanupStep: private repos' sessions", () => {
   });
 });
 
-describe("sessionSweepFromEnv", () => {
+describe("sessionSweepFromEnv and sessionSweepConfig", () => {
   const full = { ANTHROPIC_ORGANIZATION_ID: "o", ANTHROPIC_FEDERATION_RULE_ID: "r", ANTHROPIC_SERVICE_ACCOUNT_ID: "s", ANTHROPIC_WORKSPACE_ID: "w" };
   it("is configured only with every federation ID", () => {
+    expect(sessionSweepConfig(full)).toBe("full");
     expect(sessionSweepFromEnv(full, fetch)).not.toBeNull();
-    for (const name of Object.keys(full)) expect(sessionSweepFromEnv({ ...full, [name]: "" }, fetch)).toBeNull();
+    for (const name of Object.keys(full)) {
+      expect(sessionSweepFromEnv({ ...full, [name]: "" }, fetch)).toBeNull();
+      expect(sessionSweepConfig({ ...full, [name]: "" })).toBe("partial");
+    }
     expect(sessionSweepFromEnv({}, fetch)).toBeNull();
+  });
+  it("calls none set, or only the shared organization ID, unconfigured", () => {
+    expect(sessionSweepConfig({})).toBe("none");
+    expect(sessionSweepConfig({ ANTHROPIC_ORGANIZATION_ID: "o" })).toBe("none");
+  });
+  it.each(["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"])("calls %s alone partial", (name) => {
+    expect(sessionSweepConfig({ [name]: "x" })).toBe("partial");
   });
 });

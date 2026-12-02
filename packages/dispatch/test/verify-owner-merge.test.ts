@@ -2,7 +2,7 @@
 // must throw (the CLI exits non-zero), and nothing in the message may name the repo.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { OwnerMergeError, parseOwnerIds, verifyOwnerMergeStep } from "../src/verify-owner-merge.js";
+import { NO_PR_RETRY_DELAYS_MS, OwnerMergeError, parseOwnerIds, verifyOwnerMergeStep } from "../src/verify-owner-merge.js";
 
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../core/test/fixtures/owner-merge/${name}`, import.meta.url), "utf8"));
 
@@ -13,6 +13,7 @@ const ENV = {
   GITHUB_REPOSITORY: REPO,
   GITHUB_SHA: SHA,
   GITHUB_REF: "refs/heads/main",
+  GITHUB_EVENT_NAME: "push",
   GITHUB_TOKEN: TOKEN,
   GLOBALHOST_OWNER_IDS: "47403803",
 };
@@ -20,12 +21,14 @@ const ENV = {
 type Answer = { status: number; body?: unknown };
 interface Routes {
   repo?: Answer;
-  pulls?: Answer;
+  /** One answer, or one per listing (the step retries an empty list). */
+  pulls?: Answer | ((attempt: number) => Answer);
   pull?: (n: number) => Answer;
 }
 
 function github(routes: Routes = {}) {
   const calls: { method: string; url: string; auth: string | null }[] = [];
+  let listings = 0;
   const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -33,7 +36,11 @@ function github(routes: Routes = {}) {
     const path = url.replace("https://api.github.com", "");
     let answer: Answer = { status: 404, body: { message: "Not Found" } };
     if (path === `/repos/${REPO}`) answer = routes.repo ?? { status: 200, body: { full_name: REPO, default_branch: "main", private: true } };
-    else if (path === `/repos/${REPO}/commits/${SHA}/pulls?per_page=100`) answer = routes.pulls ?? { status: 200, body: fixture("commit-pulls.json") };
+    else if (path === `/repos/${REPO}/commits/${SHA}/pulls?per_page=100`) {
+      const p = routes.pulls ?? { status: 200, body: fixture("commit-pulls.json") };
+      answer = typeof p === "function" ? p(listings) : p;
+      listings++;
+    }
     else {
       const m = new RegExp(`^/repos/${REPO}/pulls/(\\d+)$`).exec(path);
       if (m) answer = routes.pull ? routes.pull(Number(m[1])) : { status: 200, body: fixture("pull-42.json") };
@@ -46,7 +53,9 @@ function github(routes: Routes = {}) {
 const run = (env: Record<string, string | undefined>, routes?: Routes) => {
   const gh = github(routes);
   const lines: string[] = [];
-  return { gh, lines, result: verifyOwnerMergeStep({ env, log: (l) => lines.push(l), fetchImpl: gh.fetchImpl }) };
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => void sleeps.push(ms);
+  return { gh, lines, sleeps, result: verifyOwnerMergeStep({ env, log: (l) => lines.push(l), fetchImpl: gh.fetchImpl, sleep }) };
 };
 
 const refusedWith = async (p: Promise<unknown>, code: string) => {
@@ -78,8 +87,31 @@ describe("verifyOwnerMergeStep", () => {
     expect(lines.join("\n")).not.toContain(REPO);
   });
 
-  it("refuses a direct push (no PR for the commit)", async () => {
-    await refusedWith(run(ENV, { pulls: { status: 200, body: [] } }).result, "no-pull-request");
+  it("refuses a direct push (no PR for the commit), after asking again twice", async () => {
+    const { gh, sleeps, result } = run(ENV, { pulls: { status: 200, body: [] } });
+    await refusedWith(result, "no-pull-request");
+    expect(gh.calls.filter((c) => c.url.includes("/commits/"))).toHaveLength(3);
+    expect(sleeps).toEqual([...NO_PR_RETRY_DELAYS_MS]);
+  });
+
+  it("passes when GitHub lists the merge's PR only on a retry", async () => {
+    const { sleeps, result } = run(ENV, { pulls: (n) => (n < 2 ? { status: 200, body: [] } : { status: 200, body: fixture("commit-pulls.json") }) });
+    await expect(result).resolves.toEqual({ pr: 42, sha: SHA });
+    expect(sleeps).toHaveLength(2);
+  });
+
+  it("doesn't retry any other refusal", async () => {
+    const open = (fixture("commit-pulls.json") as Record<string, unknown>[]).map((p) => ({ ...p, state: "open", merged_at: null }));
+    const { gh, sleeps, result } = run(ENV, { pulls: { status: 200, body: open } });
+    await refusedWith(result, "not-merged");
+    expect(sleeps).toEqual([]);
+    expect(gh.calls.filter((c) => c.url.includes("/commits/"))).toHaveLength(1);
+  });
+
+  it.each([["workflow_dispatch"], ["workflow_run"], ["pull_request_target"], ["schedule"], [undefined]])("refuses a job started by %s, not a push", async (event) => {
+    const { gh, result } = run({ ...ENV, GITHUB_EVENT_NAME: event });
+    await refusedWith(result, "not-push");
+    expect(gh.calls.filter((c) => c.url.includes("/pulls"))).toEqual([]);
   });
 
   it("refuses a push on top of a merged commit (its merge commit is the parent)", async () => {

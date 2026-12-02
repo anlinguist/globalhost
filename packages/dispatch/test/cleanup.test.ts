@@ -120,6 +120,8 @@ function deps(c: Live, over: Partial<CleanupDeps> & { lines?: string[] } = {}): 
     gcpToken: async () => "gcp",
     now: () => NOW,
     readStack: async () => STACK,
+    // An empty Managed Agents workspace: the session sweep has its own tests (session-sweep.test.ts).
+    sessions: { list: async () => ({ sessions: [], malformed: 0, truncated: false }), status: async () => "gone", remove: async () => "gone" },
     ...over,
   };
 }
@@ -935,7 +937,7 @@ describe("cleanupStep", () => {
         reservations: [{ pr: 9, usd: 2 }],
         dispatchHolds: [{ usd: 4 }],
         kept: [{ what: "preview tag", pr: 3, why: "closed under an hour ago" }],
-        sessions: { configured: true, deleted: 2, kept: { recent: 4, running: 1, "unreadable time": 1 } },
+        sessions: { configured: true, applied: true, deleted: 2, kept: { recent: 4, running: 1, "unreadable time": 1, "over session cap": 3 } },
         failures: ["removing preview tags failed (HTTP 403)"],
       };
       expect(renderCleanupReport(report)).toBe(
@@ -954,6 +956,7 @@ describe("cleanupStep", () => {
           "",
           "- preview tag of #3: closed under an hour ago",
           "- 1 private repo session(s): unreadable time",
+          "- 3 private repo session(s): over session cap",
           "",
           "### Failures",
           "",

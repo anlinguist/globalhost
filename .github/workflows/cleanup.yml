@@ -50,7 +50,8 @@ jobs:
           service_account: ${{ vars.GCP_CLEANUP_SA }}
 
       # The private-session sweep (ADR-0022 §4) signs in to Anthropic with this job's GitHub OIDC token through the
-      # cleanup's own federation rule (ADR-0014). Without these variables it reports "not swept" and does nothing else.
+      # cleanup's own federation rule (ADR-0014). Without the three cleanup-specific variables the job fails when
+      # CLEANUP_APPLY is true (a dry run stays green); with only some of them it fails in every mode.
       - name: Sweep (dry run unless CLEANUP_APPLY is true and the factory isn't paused)
         env:
           GITHUB_TOKEN: ${{ github.token }}

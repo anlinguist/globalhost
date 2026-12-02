@@ -14,6 +14,7 @@ import {
   furthestOwnerMergeFailure,
   ownerMergeCandidates,
   ownerMergeFailure,
+  type OwnerMergeCandidates,
   type OwnerMergeFailed,
   type OwnerMergeInput,
   type OwnerMergeResult,
@@ -26,12 +27,17 @@ export interface VerifyOwnerMergeDeps {
   env: Env;
   log: (line: string) => void;
   fetchImpl?: typeof fetch;
+  /** Test seam for the no-PR retries. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** Waits before asking again when GitHub lists no PR for the commit yet: two retries, then it's a refusal. */
+export const NO_PR_RETRY_DELAYS_MS = [3_000, 10_000] as const;
 
 /** A refusal: the job must fail and nothing may be signed or deployed. The message is safe for a public log. */
 export class OwnerMergeError extends Error {
   constructor(
-    readonly code: OwnerMergeFailed["code"] | "github-error" | "not-default-branch",
+    readonly code: OwnerMergeFailed["code"] | "github-error" | "not-default-branch" | "not-push",
     message: string,
   ) {
     super(message);
@@ -75,19 +81,31 @@ export async function verifyOwnerMergeStep(deps: VerifyOwnerMergeDeps): Promise<
   } catch (e) {
     throw githubFailure("reading the repo", e);
   }
-  // A release job runs on a push to the default branch; anything else isn't a release of it.
+  // A release job runs on a push to the default branch; anything else isn't a release of it. Not workflow_dispatch:
+  // that can name any SHA-bearing ref, and a rerun of an old release is a rollback this check can't judge.
+  if (env.GITHUB_EVENT_NAME !== "push") {
+    throw new OwnerMergeError("not-push", "verify-owner-merge: this job wasn't started by a push");
+  }
   if (env.GITHUB_REF !== `refs/heads/${defaultBranch}`) {
     throw new OwnerMergeError("not-default-branch", "verify-owner-merge: this job isn't running on the default branch");
   }
   const input: OwnerMergeInput = { repo, sha, defaultBranch, ownerIds };
 
-  let listed: unknown;
-  try {
-    listed = await gh.request("GET", `/repos/${repo}/commits/${sha}/pulls?per_page=${COMMIT_PULLS_PAGE_SIZE}`);
-  } catch (e) {
-    throw githubFailure("listing the commit's PRs", e);
+  // GitHub can take a moment to associate a fresh merge commit with its PR, so an empty list is asked again, briefly.
+  // Every other answer is final, and so is an empty list after the retries.
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let candidates: OwnerMergeCandidates;
+  for (let attempt = 0; ; attempt++) {
+    let listed: unknown;
+    try {
+      listed = await gh.request("GET", `/repos/${repo}/commits/${sha}/pulls?per_page=${COMMIT_PULLS_PAGE_SIZE}`);
+    } catch (e) {
+      throw githubFailure("listing the commit's PRs", e);
+    }
+    candidates = ownerMergeCandidates(listed, input);
+    if (candidates.ok || candidates.code !== "no-pull-request" || attempt >= NO_PR_RETRY_DELAYS_MS.length) break;
+    await sleep(NO_PR_RETRY_DELAYS_MS[attempt]!);
   }
-  const candidates = ownerMergeCandidates(listed, input);
   if (!candidates.ok) throw refusal(candidates);
 
   // The list's PR shape has no merged_by, so each candidate is read in full and every field checked again.

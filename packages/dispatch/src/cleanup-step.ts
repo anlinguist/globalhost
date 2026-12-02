@@ -9,6 +9,7 @@ import { anthropicClient, federationIdsFromEnv, githubActionsIdentity, sdkSessio
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import {
+  capSessionDeletions,
   dispatchHoldReleasable,
   isRemovableTagEntry,
   MAX_SESSIONS_LISTED,
@@ -221,12 +222,23 @@ export interface CleanupDeps {
   sessions?: SessionSweepApi | null;
 }
 
-/** The env names of the sweep's Anthropic federation (ADR-0014). cleanup.yml maps the cleanup rule's IDs onto them. */
-const FEDERATION_ENV = ["ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] as const;
+/**
+ * The env names of the sweep's Anthropic federation (ADR-0014). cleanup.yml maps the cleanup rule's IDs onto them. The
+ * organization ID is shared with the factory repo's other Anthropic callers, so it alone doesn't make the sweep
+ * configured: the three cleanup-specific IDs decide, and with any of them set, all four must be.
+ */
+const CLEANUP_FEDERATION_ENV = ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] as const;
+const FEDERATION_ENV = ["ANTHROPIC_ORGANIZATION_ID", ...CLEANUP_FEDERATION_ENV] as const;
 
-/** The sweep's Managed Agents client, from the job's GitHub OIDC token; null when the federation isn't configured. */
+/** "full": every ID set. "none": none of the cleanup-specific ones. "partial": anything else, a misconfiguration. */
+export function sessionSweepConfig(env: NodeJS.ProcessEnv): "full" | "none" | "partial" {
+  if (FEDERATION_ENV.every((name) => env[name])) return "full";
+  return CLEANUP_FEDERATION_ENV.every((name) => !env[name]) ? "none" : "partial";
+}
+
+/** The sweep's Managed Agents client, from the job's GitHub OIDC token; null unless the federation is fully configured. */
 export function sessionSweepFromEnv(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): SessionSweepApi | null {
-  if (FEDERATION_ENV.some((name) => !env[name])) return null;
+  if (sessionSweepConfig(env) !== "full") return null;
   return sdkSessionSweepApi(anthropicClient(federationIdsFromEnv(env), githubActionsIdentity(env, fetchImpl)));
 }
 
@@ -385,10 +397,15 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
 
   // Private repos' Managed Agents sessions (ADR-0022 §4). A session the sweep can't read is a failure, never skipped
   // quietly: it could be a private one. Nothing that names a repo or a session reaches the log.
-  const sessionApi = deps.sessions === undefined ? sessionSweepFromEnv(env, fetchImpl) : deps.sessions;
-  const sessions: SessionSweepReport = { configured: sessionApi !== null, deleted: 0, kept: {} };
-  const keepSession = (why: keyof SessionSweepReport["kept"]) => (sessions.kept[why] = (sessions.kept[why] ?? 0) + 1);
-  const plannedSessions: string[] = [];
+  // A job that would apply must be able to sweep: without it, a private repo's source text would stay in the workspace
+  // with a green job. A partial configuration is a mistake in any mode. A dry run with none of it stays green.
+  const sweepConfig = sessionSweepConfig(env);
+  const sessionApi = sweepConfig === "partial" ? null : deps.sessions === undefined ? sessionSweepFromEnv(env, fetchImpl) : deps.sessions;
+  if (sweepConfig === "partial") failures.push("the session sweep's Anthropic variables are only partly set, so private repos' sessions weren't swept");
+  else if (sessionApi === null && wantsApply) failures.push("the session sweep isn't configured (ANTHROPIC_CLEANUP_* variables), so private repos' sessions weren't deleted");
+  const sessions: SessionSweepReport = { configured: sessionApi !== null, applied: false, deleted: 0, kept: {} };
+  const keepSession = (why: keyof SessionSweepReport["kept"], n = 1) => (sessions.kept[why] = (sessions.kept[why] ?? 0) + n);
+  const dueSessions: { id: string; updatedAt: string }[] = [];
   if (sessionApi) {
     await attempt("listing Managed Agents sessions", async () => {
       const listed = await sessionApi.list(MAX_SESSIONS_LISTED);
@@ -400,11 +417,13 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
         if (repo === null) continue; // not a factory session
         if (!visibility.has(repo)) visibility.set(repo, repoIsPublic(gh, repo));
         const verdict = sessionVerdict(s, await visibility.get(repo)!, nowMs);
-        if (verdict.kind === "delete") plannedSessions.push(s.id);
+        if (verdict.kind === "delete") dueSessions.push({ id: s.id, updatedAt: s.updatedAt });
         else if (verdict.kind === "keep") keepSession(verdict.why);
       }
     });
   }
+  const { take: plannedSessions, over: sessionsOverCap } = capSessionDeletions(dueSessions);
+  if (sessionsOverCap > 0) keepSession("over session cap", sessionsOverCap);
 
   // What the cap judges is exactly what gets applied: nothing below looks at the arrays planning filled.
   const plan = Object.freeze({
@@ -412,13 +431,14 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     domains: Object.freeze([...plannedDomains]),
     reviews: Object.freeze([...plannedReviews]),
     holds: Object.freeze([...plannedHolds]),
-    sessions: Object.freeze([...plannedSessions]),
+    sessions: Object.freeze(plannedSessions.map((s) => s.id)),
   });
   const tagPrs = plan.tags.flatMap((t) => [...t.tags.values()]);
   const domainPrs = plan.domains.flatMap(([, m]) => [...m.values()]);
   const purges = plan.reviews.filter((r) => r.purge);
   const releases = plan.reviews.flatMap((r) => r.release.map((x) => ({ pr: r.entry.pr, usd: x.usd })));
-  const planned = tagPrs.length + domainPrs.length + purges.length + releases.length + plan.holds.length + plan.sessions.length;
+  // Sessions aren't counted here: they have their own cap (MAX_SESSION_DELETIONS_PER_RUN), applied above.
+  const planned = tagPrs.length + domainPrs.length + purges.length + releases.length + plan.holds.length;
   sessions.deleted = plan.sessions.length;
   const capped = overCap(planned);
 
@@ -444,7 +464,6 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     report.reviewState = [];
     report.reservations = [];
     report.dispatchHolds = [];
-    sessions.deleted = 0;
 
     for (const { product, part, tags } of plan.tags) {
       await attempt("removing preview tags", async () => {
@@ -483,6 +502,12 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
         if (await control.releaseDispatchHold(hold.object, hold.runId)) report.dispatchHolds.push({ usd: hold.usd });
       });
     }
+  }
+
+  // Sessions apply whenever the job applies, whatever the shared cap says: their own cap has already been applied.
+  if (apply && sessionApi) {
+    sessions.applied = true;
+    sessions.deleted = 0;
     // Re-read just before deleting: an owner may have resumed a session since it was listed. Each failure is its own
     // attempt, so one doesn't stop the rest, and the session stays listed for the next run to try again.
     for (const id of plan.sessions) {

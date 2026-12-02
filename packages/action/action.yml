@@ -7,7 +7,10 @@
 #   review         globalhost-review.yml, environment globalhost-review: claim, reserve, review, archive, post
 #   verify-owner-merge  any release job, before it signs or deploys (ADR-0022 §1): fails unless the pushed commit
 #                  is the merge commit of a PR an owner merged into the default branch. Needs `owner-ids` and a
-#                  GITHUB_TOKEN with contents: read and pull-requests: read, nothing else.
+#                  GITHUB_TOKEN with contents: read and pull-requests: read, nothing else. Push events only.
+#                  Run it in its own job; the signing/deploying job `needs:` it and is the first to check out or
+#                  build. Hard-code `owner-ids` in the workflow file, never `${{ vars.* }}`: a repo variable can be
+#                  changed without a reviewed PR.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
 description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review or verify-owner-merge)

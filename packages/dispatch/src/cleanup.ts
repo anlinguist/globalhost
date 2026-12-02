@@ -118,6 +118,11 @@ export function dispatchHoldReleasable(at: string, nowMs: number): boolean {
 // public only when GitHub says so right now; anything else, including an error, counts as private. A session without
 // the factory's repo metadata isn't the factory's, and is left alone. A failed deletion is reported (the job fails)
 // and, since the session is still listed, tried again the next night.
+//
+// Fail-closed by design: a GitHub error on a public repo's lookup makes its sessions deletable too, which costs only
+// the chance to resume them. And an owner can resume a session between the re-read and the delete; the window is a
+// second, and only a session idle past its retention is in it, so the cost is one steering comment failing.
+// Deletions have their own cap, not the shared one: a backlog of due sessions must never stop the rest of the cleanup.
 
 /** Never resumed: the run archives its records as it ends, so a day covers any job still reading its outputs. */
 export const SESSION_RETENTION_HOURS_UNRESUMED = 24;
@@ -125,6 +130,8 @@ export const SESSION_RETENTION_HOURS_UNRESUMED = 24;
 export const SESSION_RETENTION_HOURS_RESUMABLE = REVIEW_STATE_RETENTION_DAYS * 24;
 /** The most sessions one sweep lists. Beyond it the sweep still works on what it listed, and reports a failure. */
 export const MAX_SESSIONS_LISTED = 5000;
+/** The most sessions one night deletes, oldest first. The rest are reported and wait for the next night. */
+export const MAX_SESSION_DELETIONS_PER_RUN = 200;
 const SESSION_REPO_KEY = SESSION_METADATA.repo;
 const SESSION_ROLE_KEY = SESSION_METADATA.role;
 
@@ -143,7 +150,7 @@ export function sessionRepo(s: Pick<SweepSessionView, "metadata">, isSlug: (repo
   return repo.toLowerCase();
 }
 
-export type SessionKeptReason = "running" | "recent" | "unreadable time";
+export type SessionKeptReason = "running" | "recent" | "unreadable time" | "over session cap";
 export type SessionVerdict = { kind: "delete" } | { kind: "keep"; why: SessionKeptReason } | { kind: "public" };
 
 /** What to do with one factory session. `isPublic` is GitHub's clean "public" answer; anything else is false. */
@@ -158,11 +165,19 @@ export function sessionVerdict(s: SweepSessionView, isPublic: boolean, nowMs: nu
   return nowMs - updated > hours * HOUR_MS ? { kind: "delete" } : { kind: "keep", why: "recent" };
 }
 
+/** Of the sessions due for deletion, the oldest MAX_SESSION_DELETIONS_PER_RUN, and how many wait. */
+export function capSessionDeletions<T extends { updatedAt: string }>(due: readonly T[]): { take: T[]; over: number } {
+  const sorted = [...due].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+  return { take: sorted.slice(0, MAX_SESSION_DELETIONS_PER_RUN), over: Math.max(0, sorted.length - MAX_SESSION_DELETIONS_PER_RUN) };
+}
+
 /** What the session sweep did, in counts: session IDs and repo names stay out of the public log. */
 export interface SessionSweepReport {
   /** False when the job has no Anthropic federation for the sweep: nothing was listed. */
   configured: boolean;
-  /** Deleted (or, in a dry run, due for deletion). */
+  /** Whether deletions were made. Independent of the shared cap: only CLEANUP_APPLY and the kill switch decide it. */
+  applied: boolean;
+  /** Deleted (or, when not applied, due for deletion within the session cap). */
   deleted: number;
   /** Private-repo sessions not deleted, by reason. "recent" and "running" are normal and aren't shown. */
   kept: Partial<Record<SessionKeptReason, number>>;
@@ -219,7 +234,7 @@ export function renderCleanupReport(r: CleanupReport): string {
     `- ${release} dead session holds: ${r.dispatchHolds.length}`,
     ...(held > 0 ? [`- Held amount: $${held.toFixed(2)}. Not in the ledger, and those sessions may have spent up to it.`] : []),
     r.sessions.configured
-      ? `- ${r.mode === "apply" ? "Deleted" : "Would delete"} private repos' Managed Agents sessions: ${r.sessions.deleted}`
+      ? `- ${r.sessions.applied ? "Deleted" : "Would delete"} private repos' Managed Agents sessions: ${r.sessions.deleted}`
       : "- Private repos' Managed Agents sessions: not swept (this job has no Anthropic federation for the sweep)",
   ];
   const keptSessions = Object.entries(r.sessions.kept).filter(([why, n]) => why !== "recent" && why !== "running" && n > 0);
