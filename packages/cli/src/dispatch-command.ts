@@ -1,6 +1,6 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
-import { OwnerMergeError, dispatchStep, gateStep, observeStep, reviewGateStep, reviewStep, verifyOwnerMergeStep, writeOutputs, writeReviewGateOutputs } from "@globalhost/dispatch";
+import { OwnerMergeError, dispatchStep, gateStep, observeStep, reviewGateStep, reviewStep, shipStep, verifyOwnerMergeStep, writeOutputs, writeReviewGateOutputs } from "@globalhost/dispatch";
 import { PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.js";
 
 export async function dispatchCommand(argv: readonly string[], env: NodeJS.ProcessEnv, err: (t: string) => void): Promise<number> {
@@ -45,7 +45,13 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       await verifyOwnerMergeStep({ env, log });
       return 0;
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge>");
+    if (argv[1] === "ship" && argv.length === 2) {
+      // P2-04: refusals are posted as the merge-policy check; the job fails only on harness errors.
+      const out = await shipStep({ env, log });
+      log(`ship: ${out.length} PR(s) handled, ${out.filter((o) => o.action === "merged").length} merged`);
+      return out.some((o) => o.code === "error") ? 1 : 0;
+    }
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship>");
     return 2;
   } catch (e) {
     // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.

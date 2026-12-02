@@ -51,6 +51,15 @@ A failed or cancelled build, no build found, or a 401/403/404 from Cloud Build l
 
 **Owner-merge check** (ADR-0022 §1): `globalhost dispatch verify-owner-merge`, run by a release job before it signs or deploys (`step: verify-owner-merge`, `owner-ids: "<id>[,<id>…]"`). Env: `GITHUB_TOKEN` (`contents: read`, `pull-requests: read`), `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF` (must be the default branch), `GITHUB_EVENT_NAME` (must be `push`) and `GLOBALHOST_OWNER_IDS` (the action's `owner-ids`, hard-coded in the workflow file, never a repo variable). An empty PR list is asked again twice (3 s, then 10 s), since GitHub can lag in linking a fresh merge commit to its PR. Run it in its own job that the signing job `needs:`. It passes only when `commits/{sha}/pulls` and the full PR show a PR merged into the default branch with this SHA as its merge commit, by a `User` in `owner-ids`; anything else exits 1 with a fixed-text reason. The owner IDs live in the workflow file because neither App can edit workflows, while a direct push could rewrite `factory.yaml`. The `gce-vm-pull` publish job wires it in P25-06.
 
+**Ship** (P2-04, ADR-0025): `globalhost dispatch ship` in the installed `globalhost-ship.yml` (`step: ship`), environment `globalhost-merge`. Env and inputs:
+- `GLOBALHOST_TOKEN_BROKER_URL`. Required: the merge App's token comes only from the broker, job `merge`. Unset means the step logs "not configured" and does nothing.
+- The action's `owner-ids` and `factory-app-slug`, written in the workflow file.
+- `owner-passkeys`: a JSON array of `{ id, jwk }` from the MCP `status` tool. Empty means ships made through the MCP server never count.
+- Optional: `merge-app-slug` (default `globalhost-merge`), `passkey-rp-id` (`mcp.globalhost.ai`), `pause-url` (the public mirror), `merge-method` (`merge`), `wait-minutes` (20, at most 60), `require-factory-branch` (`true`), `require-verdict` (`false`; a verdict is always required for a ship made through the MCP server), `require-attestation` (`false`; `true` makes every ship need the passkey, even a label GitHub reports as direct).
+- From the runner: `GITHUB_REPOSITORY`, `GITHUB_REPOSITORY_ID`, `GITHUB_EVENT_PATH`, and the OIDC request variables.
+
+Each run sweeps the open PRs labelled `factory:ship` (at most 10, the event's PR first). For each, it reads the PR, its `factory:ship` events, GitHub's push record for the head (the repository activity API), the factory issue and its events, and the head's check runs, statuses and branch rules. When the label came through an App, it also reads the owner's attestation comments and the bot's newest review. Then it posts `globalhost/merge-policy` and merges, waits, updates the branch, or refuses (ARCHITECTURE §2.7). The policy is `evaluateMergePolicy` in core (`ship.ts`), and attestations are checked in `ship-attestation.ts` with Node's crypto (ES256, EdDSA, RS256 public keys as JWKs). Logs and posted text are fixed text, codes, numbers and SHAs. The job fails only when a PR's handling errors.
+
 **Failures** of the dispatcher itself (sign-in, API or harness errors) are reported on the issue or PR with a link to the Actions run, and the issue is labeled `factory:failed`; the error text stays in the run log.
 
 **Refusals** are posted as a comment, and nothing runs. They happen when:
@@ -156,6 +165,12 @@ Env: `GITHUB_TOKEN`, and `CLEANUP_APPLY`, which must be exactly `true` for any w
 
      The App's permissions already cover `REVIEW_PERMISSIONS`.
    - Commit `factory.yaml` and `.github/workflows/globalhost.yml`. In the workflow, the placeholder SHA is replaced with a `globalhost` commit on `main`.
+
+   - For the ship action (P2-04, ADR-0025), once the owner has created the `globalhost-merge` App and the broker lists the repo's `merge` job (`infra/factory/README.md`, "Merge App"):
+     - create an environment `globalhost-merge` whose deployment branches are limited to the default branch, with no required reviewers, no wait timer and no secrets;
+     - create the label `factory:ship`;
+     - commit `.github/workflows/globalhost-ship.yml`, with the owner IDs, the factory App's slug and (for phone ships) the passkey public key filled in;
+     - add `globalhost/merge-policy` from the `globalhost-merge` App to the ruleset's required checks, keeping the owner as the only bypass actor. Do this last: the check exists only once a ship has run.
 
 ## App tokens (ADR-0022 §2)
 

@@ -24,6 +24,8 @@ globalhost is a personal software factory. AI agents plan, build, preview, and m
   ─ Claude apps ──MCP──▶ │  GitHub App "globalhost-ai" (bot identity)         │
     (mcp.globalhost.ai,  │  GitHub App "globalhost-owner" (acts as the owner, │
      ADR-0021) ─────────▶│   user-to-server; MCP server only)                 │
+                         │  GitHub App "globalhost-merge" (ship action only:  │
+                         │   merge-policy check + merge, ADR-0025)            │
                          └──────────────┬─────────────────────────────────────┘
                                         │ issues/labeled, issue_comment, PR events
                                         ▼
@@ -43,7 +45,8 @@ globalhost is a personal software factory. AI agents plan, build, preview, and m
   (ADR-0011)             │ one session per run      │  ┌──────────────────────────────┐
                          │  sandbox, limited egress │  │ gs://globalhost-control      │
                          │  roles: planner | builder│  │ gs://globalhost-runs (30 d)  │
-                         │   | reviewer | ...       │  │ secret github-app-key        │
+                         │   | reviewer | ...       │  │ secrets github-app-key,      │
+                         │                          │  │  github-merge-app-key        │
                          │  output: bundle +        │  │ token broker (Cloud Run)     │
                          │                          │  │ budget → Pub/Sub → pause fn  │
                          │  run.json (Files API)    │  │ WIF pool github              │
@@ -150,6 +153,16 @@ Each part's profile names a **deploy adapter** (PROFILES.md §3). Release runs i
 
 **Owner-merge check (ADR-0022 §1, P25-01).** `globalhost dispatch verify-owner-merge` (`packages/action` with `step: verify-owner-merge` and `owner-ids`) is the release-time guard that only owner-merged commits deploy. Any adapter's release job can run it before it signs or deploys. It calls `GET /repos/{repo}/commits/{sha}/pulls` for the pushed `GITHUB_SHA`, then reads each candidate PR in full (the list's PR shape has no `merged_by`), and passes only if some PR is merged, has that SHA as its `merge_commit_sha`, merged into this repo's default branch, and was merged by a `User` whose ID is in `owner-ids`. No PR, an unmerged PR, a merge by anyone else or by a bot or App, a merge commit that isn't this SHA (a direct push on top of a merged commit), a job not on the default branch, a GitHub error, a full page of PRs, or an unreadable answer all exit non-zero with a fixed-text message. The owner IDs are written in the workflow file, which neither App can edit, never read from `factory.yaml`, which a direct push could rewrite. It needs only `contents: read` and `pull-requests: read` on the job's `GITHUB_TOKEN`. The policy is pure, in `packages/core` (`owner-merge.ts`). Wiring it into the `gce-vm-pull` publish job, before signing, lands in P25-06; numu-know's `cloud-build-trigger` release doesn't run it. It runs only on a `push` event, and belongs in its own job that the signing or deploying job `needs:`, with that job the first to check out or build. It doesn't stop a rollback: a force-push back to an older owner-merged commit passes, so the `gce-vm-pull` signer and VM refuse a commit that isn't a descendant of the last release (P25-06).
 
+**Ship action (P2-04, ADR-0006 §4, ADR-0015 §10, ADR-0025).** The installed `globalhost-ship.yml` runs `globalhost dispatch ship` (`packages/action`, `step: ship`) from the default branch when an owner applies `factory:ship`, when a labelled PR gets a new push, when `globalhost-ci` completes on a factory PR, or by hand. It checks out no product-repo code. Its only GitHub token is the `globalhost-merge` App's, minted by the token broker for that job (`merge`, environment `globalhost-merge`). One run at a time per repo; each run sweeps every open PR labelled `factory:ship`. For each one it reads everything fresh and posts the required check `globalhost/merge-policy` on the head. The check passes, and the PR merges with GitHub's `sha` precondition, only when all of these hold (`evaluateMergePolicy` in core):
+- the owner's label is bound to the head: applied by a human owner after GitHub recorded the head's push, and not removed since;
+- a label made through a GitHub App (the MCP server) also has the owner's passkey attestation for that repo, PR and head, verified against the public key written in the workflow file, and a review verdict on the head with no escalations;
+- it's a factory PR whose issue the owner opened or started;
+- it isn't a draft and has no conflict;
+- the factory isn't paused (the public mirror);
+- every check on the head passed.
+
+Pending checks are polled, then left to the next CI completion. A PR that's behind is updated, and the new head needs a new ship. Anything else fails the check with fixed text, and a label that can't count is removed. The merge App and this job are the only factory identity and code that merge.
+
 Async gates (Chrome Web Store review, App Store review) are tracked by a scheduled watcher that polls adapter `status()` and comments/notifies on change.
 
 ### 2.8 MCP server (phone surface)
@@ -167,7 +180,7 @@ Tools act as the owner. Read tools (`products`, `inbox`, `item`, `status`) fence
 - `steer` and `discard` act only on factory issues and PRs;
 - their results echo no titles, bodies or GitHub text.
 
-GitHub records `performed_via_github_app` on what they write. The dispatcher reads it back (issue, start-label event, steering comment) and stamps `provenance` on `run.json` and the run marker. The run still starts, because the sender is the owner, but it's tainted and never L3-eligible (ADR-0015 §7). `ship` with out-of-band passkey confirmation is P25-04. The Worker is deployed by the owner with Wrangler, not Pulumi.
+GitHub records `performed_via_github_app` on what they write. The dispatcher reads it back (issue, start-label event, steering comment) and stamps `provenance` on `run.json` and the run marker. The run still starts, because the sender is the owner, but it's tainted and never L3-eligible (ADR-0015 §7). `ship` with out-of-band passkey confirmation is P25-04; the ship action that does the merge is §2.7 (P2-04). The Worker is deployed by the owner with Wrangler, not Pulumi.
 
 ## 3. Data flow: the loop
 
@@ -264,6 +277,8 @@ Rules:
 | `sa:<product>-release-observer` (in `globalhost-factory`) | WIF provider `<product>-release`: `globalhost-release.yml` on the default branch, `push` only | custom role `globalhostReleaseObserver` on the prod project: `cloudbuild.builds.get/list` (builds and triggers), and `run.services.get` + `run.revisions.get` to confirm the merged commit is live (ADR-0017, ADR-0019) | read logs; list Cloud Run services; change any Cloud Run service or traffic; start, retry or cancel builds; any other role on any project |
 | `globalhost-release.yml`'s `GITHUB_TOKEN` | product repo, push to the default branch | contents read; comment on PRs and issues, edit its own comments, close issues, remove labels | push, merge, touch workflows |
 | Owner's Pulumi credentials (gcloud ADC) | the owner's `pulumi up` in `infra/factory` | everything that program manages, including updating the prod Cloud Build triggers in `releaseObservers[].triggers` (imported, protected; ADR-0019) | reach CI or agents: no workflow or agent identity can change a trigger |
+| GitHub App `globalhost-merge` (ADR-0015 §10, ADR-0025; owner creates it) | installed only on `mergeRepos` repos; its key `github-merge-app-key` is readable only by `sa:globalhost-token-broker` | contents write, PRs write, checks write, issues R, commit statuses R, metadata R | workflows, administration, secrets, environments, actions; count as an owner (its bot is never one); be minted for any job but a `mergeRepos` repo's `globalhost-ship.yml` `merge` job |
+| Merge App token (merge-scoped, P2-04) | minted by the token broker only for the `merge` job of `globalhost-ship.yml` on a `mergeRepos` repo's default branch, environment `globalhost-merge` (`MERGE_PERMISSIONS`). No direct-key path | read the PR, its label history, its factory issue, checks, statuses and branch rules; post `globalhost/merge-policy`; remove a stale `factory:ship` with a fixed-text comment; update the branch pinned to the head; merge pinned to the head SHA, only when the merge policy passes. One repo, 1h | workflows, administration; any other repo; merge a head the owner's ship isn't bound to (trusted code, pinned by SHA, runs no PR code; the ruleset requires its check) |
 | GitHub App `globalhost-owner` (ADR-0021; owner creates it) | installed on selected product repos (and `globalhost-ops` for the grant notice); used only through user-to-server tokens by the MCP Worker | issues RW, PRs RW, checks R, actions R, contents R (to read `factory.yaml`), metadata R, each limited by the owner's own access | contents write (push, merge), workflows, administration, secrets; act as its own installation (the server holds no App private key) |
 | Owner's GitHub user token (MCP Worker) | the MCP Worker's Durable Object, AES-GCM sealed under the Worker secret `TOKEN_ENC_KEY`; minted only by the owner's GitHub sign-in (user id 47403803) | read issues, PRs, checks, `factory.yaml` and App installations as the owner; post the fixed-text new-grant and reopened-registration notices on the configured `globalhost-ops` issue; P25-03 write tools on repos in its installation that have a `factory.yaml`: open an issue, add `factory:plan`/`factory:build` (only on issues the owner or the factory bot opened, or that an owner labelled), comment on or close a factory issue or PR, with mentions and cross-repo references defanged (30 writes an hour, none while the pause mirror isn't readable as unpaused). At most 8 hours; GitHub's refresh token is discarded; revoked at GitHub when replaced by a new sign-in or by `/admin/revoke-all` | anything outside the `globalhost-owner` permissions; outlive 8 hours; be returned in tool output or logs; push, merge, or add any other label |
 | MCP OAuth grant (MCP Worker) | an allowlisted client (Claude's connector) after the owner's GitHub sign-in and passkey on the consent page | call the MCP tools (reads; P25-03 writes as the owner, which taint what follows). Access token 1 h, refresh 7 d (rotated); one live grant per client | reach GitHub directly (the client never sees the GitHub token); survive a new grant for the same client, `/admin/revoke-all`, a replay of any rotated refresh token, or a reuse of its authorization code |
@@ -273,7 +288,7 @@ Rules:
 | `sa:globalhost-auditor` (ADR-0012) | WIF, factory repo `main`, environment `security-audit` only | list/read/create objects in the audit report bucket | read any secret; delete or overwrite reports; any GitHub write; anything else |
 | `sa:globalhost-audit-publisher` (ADR-0012) | WIF, factory repo `main`, environment `security-audit-publish` only (job runs no repo code) | read audit reports; read `globalhost-ops-issues-token` (Issues RW on `globalhost-ops` only) | write reports; any other repo |
 
-No long-lived GCP keys anywhere. The GitHub App private key lives in Secret Manager in `globalhost-factory` (`github-app-key`). Its readers are the token broker `sa:globalhost-token-broker` and, until the owner flips `removeDirectAppKeyAccess` after verifying the broker, `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` (ADR-0022 §2; rollout in `infra/factory/README.md`). There is no Anthropic key (ADR-0014). Product secrets live in the product's own projects (dev and prod separated), set via `pulumi config set --secret` or `gcloud secrets versions add` by the owner — never by agents.
+No long-lived GCP keys anywhere. The GitHub App private key lives in Secret Manager in `globalhost-factory` (`github-app-key`). The merge App's key (`github-merge-app-key`, created once `tokenBroker.mergeAppId` is set) has one reader, the token broker. Its readers are the token broker `sa:globalhost-token-broker` and, until the owner flips `removeDirectAppKeyAccess` after verifying the broker, `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` (ADR-0022 §2; rollout in `infra/factory/README.md`). There is no Anthropic key (ADR-0014). Product secrets live in the product's own projects (dev and prod separated), set via `pulumi config set --secret` or `gcloud secrets versions add` by the owner — never by agents.
 
 ### 5.2 GCP project layout
 
@@ -290,6 +305,8 @@ Budget alerts at 40/80/100% of $25 on the factory+dev projects; the 100% alert p
 ### 5.3 Branch protection without paid GitHub
 
 See ADR-0006. Public repos get rulesets on free (require PR, require checks, block force-push, restrict who can push to default). Private repos on a free personal account don't enforce protection, so the guarantees there come from: the App lacking workflow permission, the publisher only ever pushing `factory/*`, and release credentials bound to the default branch + release workflow. The owner remains the only actor who merges on these repos: ADR-0015 allows agent merge (L3) only where a ruleset enforces the merge-policy check.
+
+Repos where the ship action merges (`mergeRepos`, ADR-0025) have a ruleset that requires a PR and requires `globalhost/merge-policy` from the `globalhost-merge` App, with the owner as the only bypass actor. That check passes only on an owner's `factory:ship` bound to the head, so only owner-shipped heads merge. Rulesets on a personal account can't limit who presses merge, so the factory App could merge a head the merge App has already passed; the publisher's code never does. Free private repos don't enforce the check, and their releases need an owner's merge (ADR-0022 §1), so they aren't `mergeRepos`.
 
 ## 6. Cost controls
 

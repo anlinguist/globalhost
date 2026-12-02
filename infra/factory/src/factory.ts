@@ -22,6 +22,7 @@ export const PUBLIC_BUCKET = "globalhost-public";
 export const PAUSE_MIRROR_OBJECT = "pause.json";
 export const CONTROL_STATE_OBJECT = "state.json";
 export const GITHUB_APP_KEY_SECRET = "github-app-key";
+export const GITHUB_MERGE_APP_KEY_SECRET = "github-merge-app-key";
 export const BUDGET_DISPLAY_NAME = "globalhost-factory-monthly";
 export const DISPATCH_PROVIDER_ID = "globalhost-dispatch";
 /** Daily metrics reports are small but would otherwise pile up forever (ADR-0020). */
@@ -308,8 +309,30 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
       bindings: [{ role: "roles/secretmanager.secretAccessor", members: appKeyReaders }],
     }),
   });
+  // ── Secret: the merge App's private key (ADR-0015 §10, ADR-0025). Created once tokenBroker.mergeAppId is set; the
+  // owner adds its value. Its only reader is the broker: no workflow, job or person's identity is granted it. ──
+  let mergeAppKey: gcp.secretmanager.Secret | undefined;
+  let mergeAppKeyPolicy: gcp.secretmanager.SecretIamPolicy | undefined;
+  if (config.tokenBroker?.mergeAppId && brokerIdentity) {
+    mergeAppKey = new gcp.secretmanager.Secret(
+      "github-merge-app-key",
+      { project, secretId: GITHUB_MERGE_APP_KEY_SECRET, replication: { auto: {} }, deletionProtection: true, labels },
+      afterApis,
+    );
+    mergeAppKeyPolicy = new gcp.secretmanager.SecretIamPolicy("github-merge-app-key-policy", {
+      project,
+      secretId: mergeAppKey.secretId,
+      policyData: pulumi.jsonStringify({ bindings: [{ role: "roles/secretmanager.secretAccessor", members: [brokerIdentity.member] }] }),
+    });
+  }
   const broker = brokerIdentity
-    ? createTokenBrokerService({ config, identity: brokerIdentity, appKeySecretId: appKey.secretId, dependsOn: [appKeyPolicy] })
+    ? createTokenBrokerService({
+        config,
+        identity: brokerIdentity,
+        appKeySecretId: appKey.secretId,
+        ...(mergeAppKey ? { mergeAppKeySecretId: mergeAppKey.secretId } : {}),
+        dependsOn: [appKeyPolicy, ...(mergeAppKeyPolicy ? [mergeAppKeyPolicy] : [])],
+      })
     : undefined;
 
   // ── Budget → Pub/Sub → budget-pause function ───────────────────────────────────────────────────
@@ -542,6 +565,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     ghDispatchServiceAccount: ghDispatch?.email,
     workloadIdentityProvider: dispatchProvider.name,
     githubAppKeySecret: appKey.id,
+    githubMergeAppKeySecret: mergeAppKey?.id,
     budgetTopic: budgetTopic.id,
     budgetPauseFunction: pauseFunction.name,
     imagesRepository: previews.imagesRepository,

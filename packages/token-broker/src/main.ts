@@ -19,7 +19,13 @@ try {
 }
 
 const keys = new JwksCache({ url: GITHUB_OIDC_JWKS_URL, log: jsonLogger });
-const broker = createBroker({ config: config.broker, keys, appPrivateKey: config.appPrivateKey, log: jsonLogger });
+const broker = createBroker({
+  config: config.broker,
+  keys,
+  appPrivateKey: config.appPrivateKey,
+  ...(config.mergeAppPrivateKey === undefined ? {} : { mergeAppPrivateKey: config.mergeAppPrivateKey }),
+  log: jsonLogger,
+});
 broker.server.listen(config.port, () => {
   jsonLogger("INFO", "token-broker listening", {
     port: config.port,

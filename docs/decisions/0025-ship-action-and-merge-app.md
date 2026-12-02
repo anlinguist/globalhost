@@ -1,0 +1,65 @@
+# ADR-0025: The ship action, the merge App, and passkey-bound ships
+
+- Status: proposed
+- Date: 2026-12-02
+- Amends: ADR-0021 §6 (`approved:ship` becomes `factory:ship`; how a ship made through the MCP server is bound to the passkey)
+- Builds: ADR-0006 §4 (ship replaces merge queue), ADR-0015 §10 (the separate merge identity)
+- Relates to: ADR-0022 §1–2 (owner-merge check, token broker)
+
+## Context
+
+P2-04 builds the ship action, and P25-04 lets the owner ship from the phone. Three things were still open:
+- ADR-0015 §10 and ADR-0006 call the owner's ship `factory:ship`; ADR-0021 §6 calls it `approved:ship`.
+- ADR-0015 §10 gives the merge App's key to a merge service account bound by WIF. ADR-0022 then moved App keys behind the token broker.
+- ADR-0021's consequences say a forged ship label must not work, "because the ship action accepts only labels bound to a confirmed passkey challenge". It doesn't say how the action can tell. The label and any comment come from the same owner token, so a stolen token, or a compromised MCP Worker, could write both.
+
+## Decision
+
+1. **The label is `factory:ship`.** `factory:*` labels are owner commands (`factory:plan`, `factory:build`, `factory:review`). `approved:*` labels each clear one guardrail on one head, and ADR-0015 §10 forbids them from clearing instruction-surface, release-set, provenance or taint triggers. Only the owner's ship can do that, so it shouldn't look like one of them. ADR-0021 §6 reads `factory:ship` from now on.
+
+2. **The ship action** is `globalhost dispatch ship` in the installed `globalhost-ship.yml`. It runs from the default branch on `pull_request_target` (`labeled`, `synchronize`), `workflow_run` (`globalhost-ci` completed) and `workflow_dispatch`, in the `globalhost-merge` environment. It checks out and runs no product-repo code. One run at a time per repo (a concurrency group, never cancelled); each run sweeps every open PR labelled `factory:ship`, so a run GitHub drops from the queue is covered by the next. For each PR it posts `globalhost/merge-policy` on the head:
+   - **success, then merge**, with GitHub's `sha` precondition, only when every condition below holds;
+   - **in progress** while checks run or mergeability is computing, polling up to 20 minutes, then **failure** (never left in progress; the next CI completion runs it again);
+   - **update-branch** when the PR is behind its base. The new head needs a new ship, so the label is removed. The ADR-0015 §6 `patch-id` carry-over is left to P2-01c;
+   - **failure** with fixed text otherwise. A label that can't count for this head (stale, not an owner's, an App's without a valid attestation) is removed with a fixed-text comment, so the owner re-applies it deliberately.
+
+3. **Merge policy at this stage** (`evaluateMergePolicy`, core `ship.ts`). It passes only when all of these hold:
+   - the PR is open, into the default branch, from a same-repo `factory/issue-<n>` branch, opened by the factory App's bot, and not a draft;
+   - its issue was opened by the owner or the factory bot, or an owner applied a start label to it directly;
+   - the newest `factory:ship` event was by a human owner (type `User`, an owner ID, never either App's bot), after the head was pushed, and not removed since. The push time is GitHub's own record (the repository activity API), never a commit date. If that record can't place the head, nothing passes;
+   - if GitHub records the label as made through a GitHub App, or the field is missing, there is a valid passkey attestation for this repo, PR and head (decision 4), made at most 15 minutes before the label, and a factory review verdict on the head with no escalations (ADR-0021 §6);
+   - the public pause mirror reads `{ "paused": false }`;
+   - no conflict;
+   - every check run and commit status on the head passed, and every context the branch rules require is present. The merge App's own check is excluded; a check of the same name from any other App counts like any other.
+
+   Owner and factory-App identities come from the workflow file (`owner-ids`, `factory-app-slug`), never from `factory.yaml` or repo variables: neither App can edit a workflow. P2-01c extends this check so it can also pass on the policy's own L3 decision.
+
+4. **Passkey-bound ships.** When the owner confirms on the MCP server's page, the WebAuthn challenge is the SHA-256 of `globalhost-ship:v1`, the repo, the PR number, the head SHA, the issue time and a nonce. The server verifies the assertion and then, as the owner, posts it in a comment (a `<!-- globalhost:ship … -->` marker), and only after that adds `factory:ship`. The ship action re-verifies the assertion itself:
+   - the signature, against the owner's passkey **public key written in `globalhost-ship.yml`** (`owner-passkeys`);
+   - the relying party hash, the origin, and the user-presence and user-verification flags;
+   - the challenge, recomputed from the marker's fields, which must name this repo, PR and head.
+
+   The public key is read from the workflow file, never from the server. A stolen owner token or a compromised Worker can write the label and the comment, but it can't sign. Replaying an attestation on another PR or head fails the challenge. Replaying it on the same head re-approves only what the owner approved. With `owner-passkeys` empty, ships through the MCP server never count and only a direct label does. The MCP `status` tool prints the public key to copy.
+
+5. **The merge App and its token.** `globalhost-merge` is a second GitHub App the owner creates. Repository permissions:
+   - **Contents: write** (merge and update-branch need it);
+   - **Pull requests: write** (merge, remove a label, comment);
+   - **Checks: write** (its check);
+   - **Issues: read**, **Commit statuses: read**, **Metadata: read**.
+
+   No workflows, administration, secrets, environments or actions. It is installed only on repos in `mergeRepos`. Its key is the Secret Manager secret `github-merge-app-key`, readable only by the token broker. The broker mints a token for it only for a job listed with `app: merge`: the `merge` job of each `mergeRepos` entry (`globalhost-ship.yml` on the default branch, environment `globalhost-merge`, `MERGE_PERMISSIONS`). Nothing reads the key directly, and there's no merge service account. ADR-0015 §10's WIF-bound account is replaced by this broker entry, which pins the same things: repo, workflow, ref, event, environment and runner.
+
+6. **The ruleset** on each `mergeRepos` repo requires `globalhost/merge-policy` from the `globalhost-merge` App, keeps the owner as the only bypass actor, and requires a PR. The required check is what makes only owner-shipped heads mergeable. Rulesets on a personal account can't restrict who presses merge. So the factory App, which has contents write for the publisher, could merge a head the merge App has already passed. That head is still one the owner shipped, and the publisher's code never calls merge. The merge App is the only factory identity that merges.
+
+7. **Public repos only, for now.** A free private repo doesn't enforce the required check. Its releases also require `merged_by` to be an owner (ADR-0022 §1), and the merge App isn't one. So `mergeRepos` should list only repos with enforced rulesets, until the owner-merge check learns to accept a merge-App merge of a passkey-bound ship (a separate decision).
+
+## Consequences
+
+- The MCP server's `ship` tool only returns a confirmation URL (P25-04). A prompt-injected model can produce a URL, but it can't complete a ship.
+- Merging this changes nothing live. Without `tokenBroker.mergeAppId` there's no merge secret or broker entry. Without `GLOBALHOST_TOKEN_BROKER_URL` the step exits. Without the workflow file nothing runs.
+- Cost: one more Secret Manager secret (about $0.06 a month per active version), created only once `mergeAppId` is set. Broker requests are in Cloud Run's free tier. Ship jobs use Actions minutes: free on public repos, and each run takes a minute or two plus any polling (up to 20 minutes).
+- Not verified live:
+  - that label events made with the `globalhost-owner` user token carry `performed_via_github_app` (PLAN P25-03). A missing field counts as made through an App. But if GitHub returns `null` for such events, a stolen owner token's label would read as direct. Until a real event confirms the field, an owner who installs `globalhost-owner` on a `mergeRepos` repo sets `require-attestation: "true"` in `globalhost-ship.yml`: every ship then needs the passkey, including labels applied on GitHub;
+  - the repository activity API's shape for `push` and `force_push` entries;
+  - that `PUT …/merge` with the merge App's token succeeds under the ruleset.
+- Owner setup: `infra/factory/README.md` ("Merge App") and `packages/mcp/README.md`.

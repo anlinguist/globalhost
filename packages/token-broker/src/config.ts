@@ -56,6 +56,11 @@ export const JobSchema = z
     /** Required: a job outside a GitHub environment has no `environment` claim and is refused. */
     environment: z.string().regex(/^[A-Za-z0-9_-]{1,255}$/),
     permissions: Permissions,
+    /**
+     * Which App mints the token: the factory App (`globalhost-ai`, the default) or the merge App (`globalhost-merge`,
+     * ADR-0015 §10, ADR-0025), whose key is separate and which only the ship workflow's `merge` job may use.
+     */
+    app: z.enum(["factory", "merge"]).default("factory"),
   })
   .strict()
   .refine((j) => j.workflowRef.endsWith(`@${j.ref}`), "workflowRef must be the workflow at `ref`")
@@ -77,16 +82,25 @@ export const RepositorySchema = z
   .refine((r) => r.jobs.every((j) => j.workflowRef.startsWith(`${r.name}/.github/workflows/`)), "workflowRef must be in this repository");
 export type Repository = z.infer<typeof RepositorySchema>;
 
+/** Whether any job mints with the merge App. */
+export function usesMergeApp(c: { repositories: ReadonlyArray<{ jobs: ReadonlyArray<{ app?: "factory" | "merge" }> }> }): boolean {
+  return c.repositories.some((r) => r.jobs.some((j) => j.app === "merge"));
+}
+
 export const BrokerConfigSchema = z
   .object({
-    /** The GitHub App whose key the broker holds. */
+    /** The factory GitHub App whose key the broker holds. */
     appId: numericId,
+    /** The merge App (`globalhost-merge`), when the owner has created it. Jobs with `app: merge` need it. */
+    mergeAppId: numericId.optional(),
     audience: z.string().regex(/^[A-Za-z0-9._:/-]{1,128}$/).default(DEFAULT_AUDIENCE),
     repositories: z
       .array(RepositorySchema)
       .refine((rs) => new Set(rs.map((r) => r.id)).size === rs.length, "duplicate repository id"),
   })
-  .strict();
+  .strict()
+  .refine((c) => c.mergeAppId !== undefined || !usesMergeApp(c), "jobs with app: merge need mergeAppId")
+  .refine((c) => c.mergeAppId === undefined || c.mergeAppId !== c.appId, "the merge App must be a separate App");
 export type BrokerConfig = z.infer<typeof BrokerConfigSchema>;
 export type BrokerConfigInput = z.input<typeof BrokerConfigSchema>;
 
@@ -109,6 +123,8 @@ export interface RuntimeConfig {
   port: number;
   /** PEM, read once from the Cloud Run secret volume (GITHUB_APP_PRIVATE_KEY_FILE). */
   appPrivateKey: string;
+  /** The merge App's PEM (GITHUB_MERGE_APP_PRIVATE_KEY_FILE), present exactly when a job uses the merge App. */
+  mergeAppPrivateKey?: string;
 }
 
 /**
@@ -126,16 +142,24 @@ export function loadRuntimeConfig(env: Env, readFile: (path: string) => string):
     throw new ConfigError("TOKEN_BROKER_CONFIG is not JSON");
   }
   const broker = parseBrokerConfig(json);
-  const path = env.GITHUB_APP_PRIVATE_KEY_FILE;
-  if (!path || !path.startsWith("/")) throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE is not an absolute path");
+  const key = readKey(env, "GITHUB_APP_PRIVATE_KEY_FILE", readFile);
+  // The merge key is read only when a job needs it, and must be configured then: a missing key fails at startup.
+  const mergeKey = usesMergeApp(broker) ? readKey(env, "GITHUB_MERGE_APP_PRIVATE_KEY_FILE", readFile) : undefined;
+  if (mergeKey !== undefined && mergeKey === key) throw new ConfigError("the merge App's key is the factory App's key");
+  const port = Number(env.PORT ?? "8080");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError("PORT is not a port number");
+  return { broker, port, appPrivateKey: key, ...(mergeKey === undefined ? {} : { mergeAppPrivateKey: mergeKey }) };
+}
+
+function readKey(env: Env, name: "GITHUB_APP_PRIVATE_KEY_FILE" | "GITHUB_MERGE_APP_PRIVATE_KEY_FILE", readFile: (path: string) => string): string {
+  const path = env[name];
+  if (!path || !path.startsWith("/")) throw new ConfigError(`${name} is not an absolute path`);
   let key: string;
   try {
     key = readFile(path);
   } catch {
-    throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE can't be read");
+    throw new ConfigError(`${name} can't be read`);
   }
-  if (!/-----BEGIN (RSA )?PRIVATE KEY-----/.test(key)) throw new ConfigError("GITHUB_APP_PRIVATE_KEY_FILE is not a PEM private key");
-  const port = Number(env.PORT ?? "8080");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError("PORT is not a port number");
-  return { broker, port, appPrivateKey: key };
+  if (!/-----BEGIN (RSA )?PRIVATE KEY-----/.test(key)) throw new ConfigError(`${name} is not a PEM private key`);
+  return key;
 }

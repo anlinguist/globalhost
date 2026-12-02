@@ -1,0 +1,281 @@
+// The ship action (P2-04): reads a PR fresh, applies the merge policy, posts globalhost/merge-policy, and merges
+// only an owner's ship bound to the head. Adversarial cases first-class: every refusal must leave nothing merged.
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
+import {
+  BOT,
+  BROKER,
+  HEAD,
+  LABEL_AT,
+  LABEL_S,
+  OIDC_URL,
+  OLD,
+  OWNER,
+  REPO,
+  SoftPasskey,
+  STRANGER,
+  attestationComment,
+  checkWrites,
+  fakeGitHub,
+  scenario,
+  type Scenario,
+} from "./ship-fixtures.js";
+
+const passkey = new SoftPasskey();
+
+function env(over: Record<string, string> = {}): Record<string, string> {
+  return {
+    GITHUB_REPOSITORY: REPO,
+    GITHUB_REPOSITORY_ID: "338675328",
+    ACTIONS_ID_TOKEN_REQUEST_URL: OIDC_URL,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "runtime",
+    GLOBALHOST_TOKEN_BROKER_URL: BROKER,
+    GLOBALHOST_OWNER_IDS: String(OWNER.id),
+    GLOBALHOST_SHIP_FACTORY_APP_SLUG: "globalhost-ai",
+    GLOBALHOST_OWNER_PASSKEYS: JSON.stringify([passkey.config]),
+    GLOBALHOST_SHIP_WAIT_MINUTES: "0",
+    ...over,
+  };
+}
+
+async function run(s: Scenario, over: Record<string, string> = {}, deps: Partial<ShipDeps> = {}) {
+  const gh = fakeGitHub(s);
+  const lines: string[] = [];
+  const outcomes = await shipStep({ env: env(over), log: (l) => lines.push(l), fetchImpl: gh.fetchImpl, sleep: async () => undefined, ...deps });
+  const merges = gh.calls.filter((c) => c.method === "PUT" && c.path.endsWith("/merge"));
+  const removed = gh.calls.some((c) => c.method === "DELETE" && c.path.includes("/labels/"));
+  return { outcomes, calls: gh.calls, lines, merges, removed, checks: checkWrites(gh.calls) };
+}
+
+/** A ship made through the MCP server: the label via the owner App, the attestation comment, and a clean verdict. */
+async function viaMcp(over: Partial<Scenario> = {}, attestation?: Awaited<ReturnType<SoftPasskey["attest"]>>): Promise<Scenario> {
+  const a = attestation ?? (await passkey.attest({}));
+  return scenario({
+    prEvents: [{ event: "labeled", actor: OWNER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: { slug: "globalhost-owner" } }],
+    comments: [attestationComment(a)],
+    reviews: [{ user: BOT, body: `<!-- globalhost:review {"sha":"${HEAD}","run":"r1"} -->\n**globalhost review (shadow)** of \`${HEAD.slice(0, 12)}\`: **pass**\n` }],
+    ...over,
+  });
+}
+
+describe("ship: merging", () => {
+  it("merges an owner's direct factory:ship on the head, pinned to the SHA, with the merge App's broker token", async () => {
+    const r = await run(scenario());
+    expect(r.outcomes).toEqual([{ pr: 12, sha: HEAD, action: "merged", code: "ok" }]);
+    expect(r.merges).toHaveLength(1);
+    expect(r.merges[0]!.body).toEqual({ sha: HEAD, merge_method: "merge" });
+    expect(r.merges[0]!.auth).toBe("Bearer ghs_merge");
+    expect(r.calls.find((c) => c.path === "broker")!.body).toEqual({ job: "merge" });
+    expect(r.checks).toEqual([["completed", "success"]]);
+    const created = r.calls.find((c) => c.method === "POST" && c.path.endsWith("/check-runs"))!.body as { name: string; head_sha: string };
+    expect(created).toMatchObject({ name: "globalhost/merge-policy", head_sha: HEAD });
+  });
+
+  it("merges a ship confirmed with the owner's passkey through the MCP server", async () => {
+    const r = await run(await viaMcp());
+    expect(r.outcomes[0]).toMatchObject({ action: "merged" });
+    expect(r.lines.join("\n")).toMatch(/passkey/);
+  });
+
+  it("does nothing at all without the broker URL (gated until the owner sets it up)", async () => {
+    const r = await run(scenario(), { GLOBALHOST_TOKEN_BROKER_URL: "" });
+    expect(r.outcomes).toEqual([]);
+    expect(r.calls).toEqual([]);
+    expect(r.lines).toEqual(["ship: not configured (GLOBALHOST_TOKEN_BROKER_URL is unset); nothing done"]);
+  });
+
+  it("waits for pending checks, then merges once they pass (polling, no fixed delay)", async () => {
+    const s = scenario({ checkRuns: [{ id: 1, name: "globalhost-ci", status: "in_progress", conclusion: null, app: { slug: "github-actions" } }] });
+    let clock = 0;
+    const sleeps: number[] = [];
+    const r = await run(s, { GLOBALHOST_SHIP_WAIT_MINUTES: "5" }, {
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+        s.checkRuns = [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } }];
+      },
+    });
+    expect(sleeps).toEqual([POLL_INTERVAL_MS]);
+    expect(r.checks).toEqual([["in_progress", null], ["completed", "success"]]);
+    expect(r.merges).toHaveLength(1);
+  });
+
+  it("stops waiting at the limit and leaves a failing check, never one in progress, and merges nothing", async () => {
+    const s = scenario({ checkRuns: [{ id: 1, name: "globalhost-ci", status: "queued", conclusion: null, app: { slug: "github-actions" } }] });
+    const r = await run(s);
+    expect(r.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+    expect(r.checks).toEqual([["completed", "failure"]]);
+    expect(r.merges).toEqual([]);
+  });
+
+  it("treats a missing required check as pending", async () => {
+    const r = await run(scenario({ checkRuns: [] , statuses: [] }));
+    expect(r.outcomes[0]!.code).toBe("checks-pending");
+    expect(r.merges).toEqual([]);
+  });
+
+  it("turns the check back to failure when GitHub refuses the merge", async () => {
+    const r = await run(scenario({ mergeStatus: 405 }));
+    expect(r.outcomes[0]).toMatchObject({ action: "merge-failed", code: "http-405" });
+    expect(r.checks).toEqual([["completed", "success"], ["completed", "failure"]]);
+  });
+
+  it("sweeps every open PR with factory:ship, and skips the ones without it", async () => {
+    const s = scenario({ labelled: [12, 30] });
+    const r = await run(s);
+    // #30 isn't served by the fake: its failure is logged and doesn't stop the sweep.
+    expect(r.outcomes.map((o) => [o.pr, o.action])).toEqual([[12, "merged"], [30, "refuse"]]);
+    expect(r.lines.some((l) => /#30: error \(HTTP 404\)/.test(l))).toBe(true);
+    const unlabelled = await run(scenario({ labels: [] }));
+    expect(unlabelled.outcomes[0]).toMatchObject({ action: "skipped", code: "no-ship-label" });
+    expect(unlabelled.checks).toEqual([]);
+  });
+
+  it("updates a PR that's behind, pinned to its head, and removes the label so the new head needs a new ship", async () => {
+    const r = await run(scenario({ mergeableState: "behind" }));
+    expect(r.calls.find((c) => c.path.endsWith("/update-branch"))!.body).toEqual({ expected_head_sha: HEAD });
+    expect(r.removed).toBe(true);
+    expect(r.merges).toEqual([]);
+  });
+});
+
+describe("ship: refusals (adversarial)", () => {
+  const refused = async (s: Scenario | Promise<Scenario>, code: string, removed: boolean, over: Record<string, string> = {}) => {
+    const r = await run(await s, over);
+    expect(r.outcomes[0]).toMatchObject({ action: "refuse", code });
+    expect(r.merges).toEqual([]);
+    expect(r.removed).toBe(removed);
+    expect(r.checks.at(-1)).toEqual(["completed", "failure"]);
+    // Posted text is fixed: no PR text, nothing from the scenario beyond codes and the SHA.
+    for (const c of r.calls.filter((x) => x.method === "POST" && x.path.endsWith("/comments"))) expect(JSON.stringify(c.body)).not.toMatch(/<|@/);
+    return r;
+  };
+
+  it("a push after the approval (the head's push is newer than the label)", async () => {
+    await refused(scenario({ activity: [{ after: HEAD, ref: "refs/heads/factory/issue-7", timestamp: "2026-12-02T11:30:00Z", activity_type: "force_push" }] }), "stale-head", true);
+  });
+
+  it("a stale head: the newest push on the branch isn't the PR's head", async () => {
+    await refused(scenario({ activity: [{ after: OLD, ref: "refs/heads/factory/issue-7", timestamp: PUSH_LATE, activity_type: "push" }] }), "invalid-evidence", false);
+  });
+
+  it("a label by a non-owner", async () => {
+    await refused(scenario({ prEvents: [{ event: "labeled", actor: STRANGER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] }), "label-not-owner", true);
+  });
+
+  it("a label by the factory App's bot", async () => {
+    await refused(scenario({ prEvents: [{ event: "labeled", actor: BOT, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] }), "label-not-owner", true);
+  });
+
+  it("the owner's label through the owner App with no attestation (tainted)", async () => {
+    await refused(viaMcp({ comments: [] }), "label-via-app-unverified", true);
+  });
+
+  it("a label whose performed_via_github_app field is absent counts as through an App", async () => {
+    await refused(scenario({ prEvents: [{ event: "labeled", actor: OWNER, created_at: LABEL_AT, label: { name: "factory:ship" } }] }), "label-via-app-unverified", true);
+  });
+
+  it("an attestation replayed from another PR", async () => {
+    await refused(viaMcp({}, await passkey.attest({ pr: 99 })), "label-via-app-unverified", true);
+  });
+
+  it("an attestation for an older head of this PR", async () => {
+    await refused(viaMcp({}, await passkey.attest({ sha: OLD })), "stale-head", true);
+  });
+
+  it("an attestation signed by another key, with a wrong origin, RP or challenge, or without user verification", async () => {
+    const other = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
+    for (const tamper of [{ signWith: other }, { origin: "https://evil.example" }, { rpId: "evil.example" }, { challenge: "x".repeat(43) }, { flags: 0x01 }, { type: "webauthn.create" }]) {
+      await refused(viaMcp({}, await passkey.attest({}, tamper)), "label-via-app-unverified", true);
+    }
+  });
+
+  it("an attestation in a comment someone other than the owner wrote", async () => {
+    const a = await passkey.attest({});
+    await refused(viaMcp({ comments: [attestationComment(a, STRANGER)] }), "label-via-app-unverified", true);
+  });
+
+  it("an attestation when no passkey is configured in the workflow", async () => {
+    await refused(viaMcp(), "label-via-app-unverified", true, { GLOBALHOST_OWNER_PASSKEYS: "" });
+  });
+
+  it("an attestation made long before the label", async () => {
+    await refused(viaMcp({}, await passkey.attest({ iat: LABEL_S - 3600 })), "label-via-app-unverified", true);
+  });
+
+  it("a ship through the MCP server with no review verdict on the head", async () => {
+    await refused(viaMcp({ reviews: [] }), "verdict-missing", false);
+    await refused(viaMcp({ reviews: [{ user: STRANGER, body: `<!-- globalhost:review {"sha":"${HEAD}","run":"r1"} -->\n**globalhost review (shadow)** of \`${HEAD.slice(0, 12)}\`: **pass**\n` }] }), "verdict-missing", false);
+  });
+
+  it("a non-factory branch", async () => {
+    await refused(scenario({ headRef: "feature/x", activity: [{ after: HEAD, ref: "refs/heads/feature/x", timestamp: "2026-12-02T10:00:00Z", activity_type: "push" }] }), "not-factory-branch", false);
+  });
+
+  it("an untrusted origin: a stranger's issue only labelled through an App", async () => {
+    await refused(
+      scenario({ issue: { user: STRANGER }, issueEvents: [{ event: "labeled", actor: OWNER, created_at: "2026-12-01T09:00:00Z", label: { name: "factory:build" }, performed_via_github_app: { slug: "globalhost-owner" } }] }),
+      "untrusted-origin",
+      false,
+    );
+  });
+
+  it("a pending check is never merged, and a failed check refuses without removing the label", async () => {
+    await refused(scenario({ checkRuns: [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "failure", app: { slug: "github-actions" } }] }), "checks-failed", false);
+  });
+
+  it("a failing commit status", async () => {
+    await refused(scenario({ statuses: [{ context: "external", state: "failure" }] }), "checks-failed", false);
+  });
+
+  it("paused, or a pause mirror it can't read", async () => {
+    await refused(scenario({ pause: { status: 200, body: '{"paused":true}' } }), "paused", false);
+    await refused(scenario({ pause: { status: 500, body: "" } }), "pause-unknown", false);
+    await refused(scenario({ pause: { status: 200, body: '{"paused":false,"x":1}' } }), "pause-unknown", false);
+  });
+
+  it("a draft and a conflict", async () => {
+    await refused(scenario({ draft: true }), "draft", false);
+    await refused(scenario({ mergeable: false, mergeableState: "dirty" }), "conflict", false);
+  });
+
+  it("a PR the factory App didn't open", async () => {
+    await refused(scenario({ author: STRANGER }), "not-factory-author", false);
+  });
+});
+
+describe("ship: require-attestation", () => {
+  it("refuses a direct owner label without an attestation, and merges one with it", async () => {
+    const direct = await run(scenario(), { GLOBALHOST_REQUIRE_ATTESTATION: "true" });
+    expect(direct.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+    expect(direct.merges).toEqual([]);
+    const s = await viaMcp();
+    s.prEvents = [{ event: "labeled", actor: OWNER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }];
+    const withPasskey = await run(s, { GLOBALHOST_REQUIRE_ATTESTATION: "true" });
+    expect(withPasskey.outcomes[0]).toMatchObject({ action: "merged" });
+  });
+});
+
+describe("ship: configuration", () => {
+  it("refuses to run without owner IDs or the factory App's slug, or with the merge App's slug equal to it", async () => {
+    await expect(run(scenario(), { GLOBALHOST_OWNER_IDS: "" })).rejects.toThrow(/owner-ids/);
+    await expect(run(scenario(), { GLOBALHOST_SHIP_FACTORY_APP_SLUG: "" })).rejects.toThrow(/factory-app-slug/);
+    await expect(run(scenario(), { GLOBALHOST_MERGE_APP_SLUG: "globalhost-ai" })).rejects.toThrow(/merge-app-slug/);
+    await expect(run(scenario(), { GLOBALHOST_OWNER_PASSKEYS: "[{}]" })).rejects.toThrow(/owner-passkeys/);
+  });
+
+  it("reads the event's PR first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ship-"));
+    const path = join(dir, "event.json");
+    writeFileSync(path, JSON.stringify({ pull_request: { number: 12 } }));
+    const r = await run(scenario({ labelled: [] }), { GITHUB_EVENT_PATH: path });
+    expect(r.outcomes.map((o) => o.pr)).toEqual([12]);
+  });
+});
+
+const PUSH_LATE = "2026-12-02T10:30:00Z";

@@ -1,0 +1,397 @@
+// The owner's ship and the merge policy at this stage (ADR-0015 §10, ADR-0021 §6, ADR-0025). Pure: the ship step
+// (packages/dispatch ship-step.ts) does the I/O, the MCP server (packages/mcp) builds the same passkey challenge.
+//
+// `globalhost/merge-policy` passes only when an owner's `factory:ship` label is bound to the PR's current head:
+//   - applied by a human owner (type User, an owner ID, never either App's bot), after the head was pushed (a
+//     server-side push time, never a commit date), and not removed since;
+//   - if GitHub records it as made through a GitHub App (`performed_via_github_app`, the globalhost-owner MCP
+//     server), or can't say, it counts only with a passkey attestation for this repo, PR and head SHA, signed by the
+//     owner's registered passkey shortly before the label. The attestation is checked against a public key written
+//     in the workflow file, so a stolen owner token or a compromised MCP Worker can't forge one;
+//   - and the rest of ADR-0021 §6: factory branch and author, an owner-originated issue, not a draft, no conflict,
+//     the factory not paused, every check on the head passed, and (for a ship made through the MCP server) a review
+//     verdict on the head with no escalations.
+// Anything that can't be read or placed fails closed. Codes are a closed set with fixed text, safe to post.
+import { z } from "zod";
+import { isOwnerActor } from "./trust-gate.js";
+
+/** The owner's ship label. `factory:*` like the other owner commands; `approved:*` clears single guardrails (ADR-0025). */
+export const SHIP_LABEL = "factory:ship";
+/** The required check the merge App posts (ADR-0015 §10). */
+export const MERGE_POLICY_CHECK = "globalhost/merge-policy";
+/** The labels that start factory work (trust-gate.ts START_LABELS). */
+const START_LABEL_NAMES = ["factory:plan", "factory:build"] as const;
+
+/** A passkey attestation must be made at most this long before the label it backs (and not after it, beyond skew). */
+export const SHIP_ATTESTATION_MAX_AGE_S = 15 * 60;
+const CLOCK_SKEW_S = 60;
+
+const FACTORY_BRANCH = /^factory\/issue-([1-9][0-9]{0,9})$/;
+const SHA40 = /^[0-9a-f]{40}$/;
+const REPO = /^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/;
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+// ---- the passkey attestation -------------------------------------------------------------------------------------
+
+/** What the MCP server writes in the owner's comment when the owner confirms a ship with the passkey. */
+export const ShipAttestationSchema = z.strictObject({
+  v: z.literal(1),
+  /** `owner/name`, lowercase. */
+  repo: z.string().regex(REPO),
+  pr: z.number().int().min(1).max(9_999_999_999),
+  sha: z.string().regex(SHA40),
+  /** Seconds since epoch when the challenge was issued. */
+  iat: z.number().int().positive(),
+  nonce: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/),
+  /** The WebAuthn assertion, base64url. */
+  credentialId: z.string().regex(B64URL).max(1500),
+  authenticatorData: z.string().regex(B64URL).max(5000),
+  clientDataJSON: z.string().regex(B64URL).max(5000),
+  signature: z.string().regex(B64URL).max(1000),
+});
+export type ShipAttestation = z.infer<typeof ShipAttestationSchema>;
+export type ShipBinding = Pick<ShipAttestation, "repo" | "pr" | "sha" | "iat" | "nonce">;
+
+const MARKER = /<!-- globalhost:ship (\{[^\n<>]{1,12000}\}) -->/g;
+
+export function renderShipAttestationMarker(a: ShipAttestation): string {
+  return `<!-- globalhost:ship ${JSON.stringify(ShipAttestationSchema.parse(a))} -->`;
+}
+
+/** Every well-formed attestation marker in a comment body. Hostile text is fine: anything malformed is skipped. */
+export function parseShipAttestations(body: string): ShipAttestation[] {
+  const out: ShipAttestation[] = [];
+  for (const m of body.slice(0, 65_536).matchAll(MARKER)) {
+    try {
+      const parsed = ShipAttestationSchema.safeParse(JSON.parse(m[1]!));
+      if (parsed.success) out.push(parsed.data);
+    } catch {
+      continue;
+    }
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/** The text whose SHA-256 is the WebAuthn challenge: the repo, PR and head SHA the owner confirmed, when, and a nonce. */
+export function shipChallengeMessage(b: ShipBinding): string {
+  return `globalhost-ship:v1\n${b.repo.toLowerCase()}\n${b.pr}\n${b.sha}\n${b.iat}\n${b.nonce}`;
+}
+
+function b64url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const x of bytes) bin += String.fromCharCode(x);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The challenge (base64url SHA-256 of the message). Web Crypto, so the Worker and Node compute the same thing. */
+export async function shipChallenge(b: ShipBinding): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(shipChallengeMessage(b)));
+  return b64url(new Uint8Array(digest));
+}
+
+// ---- server-side facts the step reads ----------------------------------------------------------------------------
+
+/** One entry of `GET /repos/{repo}/activity?ref=…` (newest first). */
+export const RepoActivitySchema = z.object({
+  after: z.string(),
+  ref: z.string(),
+  timestamp: z.string(),
+  activity_type: z.string(),
+});
+export type RepoActivity = z.infer<typeof RepoActivitySchema>;
+
+/**
+ * When the head became the branch's tip, from GitHub's own push record. Null when the newest activity on the branch
+ * isn't a push of this head (it moved again, or the record lags or can't be read), which never approves anything.
+ */
+export function headPushTime(activities: readonly RepoActivity[], headRef: string, headSha: string): string | null {
+  const ref = `refs/heads/${headRef}`;
+  const newest = activities.filter((a) => a.ref === ref || a.ref === headRef).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
+  if (!newest || newest.after !== headSha || !ISO_TIME.test(newest.timestamp)) return null;
+  if (!["push", "force_push", "branch_creation"].includes(newest.activity_type)) return null;
+  return newest.timestamp;
+}
+
+export interface CheckRunInput {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  appSlug: string | null;
+}
+export interface CommitStatusInput {
+  context: string;
+  state: string;
+}
+export interface ChecksSummary {
+  state: "success" | "pending" | "failure" | "none";
+  failing: string[];
+  pending: string[];
+}
+
+const PASSING = new Set(["success", "neutral", "skipped"]);
+
+/**
+ * Every check run and commit status on the head, apart from the merge App's own merge-policy check: all must have
+ * passed, and every context the branch rules require must be among them (missing counts as pending). A re-run
+ * replaces the earlier run of the same name from the same App. Nothing at all is `none`, which never merges.
+ */
+export function summarizeChecks(input: {
+  checkRuns: readonly CheckRunInput[];
+  statuses: readonly CommitStatusInput[];
+  required: readonly string[];
+  mergeAppSlug: string;
+}): ChecksSummary {
+  const own = (name: string, app: string | null) => name === MERGE_POLICY_CHECK && app === input.mergeAppSlug;
+  const latest = new Map<string, CheckRunInput>();
+  for (const r of input.checkRuns) {
+    if (own(r.name, r.appSlug)) continue;
+    const key = `${r.appSlug ?? ""}\u0000${r.name}`;
+    const prev = latest.get(key);
+    if (!prev || r.id > prev.id) latest.set(key, r);
+  }
+  const failing: string[] = [];
+  const pending: string[] = [];
+  const passed = new Set<string>();
+  for (const r of latest.values()) {
+    if (r.status !== "completed") pending.push(r.name);
+    else if (PASSING.has(r.conclusion ?? "")) passed.add(r.name);
+    else failing.push(r.name);
+  }
+  for (const s of input.statuses) {
+    if (s.state === "success") passed.add(s.context);
+    else if (s.state === "pending") pending.push(s.context);
+    else failing.push(s.context);
+  }
+  for (const ctx of input.required) {
+    if (ctx === MERGE_POLICY_CHECK) continue;
+    if (!passed.has(ctx) && !failing.includes(ctx) && !pending.includes(ctx)) pending.push(ctx);
+  }
+  const state = failing.length > 0 ? "failure" : pending.length > 0 ? "pending" : latest.size + input.statuses.length === 0 ? "none" : "success";
+  return { state, failing: [...new Set(failing)].sort(), pending: [...new Set(pending)].sort() };
+}
+
+// ---- the policy --------------------------------------------------------------------------------------------------
+
+export const MERGE_POLICY_CODES = {
+  ok: "every condition holds: merging the approved head",
+  "no-ship-label": `no ${SHIP_LABEL} label`,
+  "not-open": "the PR isn't open",
+  "wrong-base": "the PR doesn't target this repo's default branch",
+  "not-factory-branch": "the head isn't a same-repo factory/issue-N branch",
+  "not-factory-author": "the PR wasn't opened by the factory App",
+  "untrusted-origin": "the factory issue wasn't opened by the owner or the factory, and no owner started it directly",
+  "origin-unknown": "the factory issue's origin couldn't be read",
+  draft: "the PR is a draft",
+  "invalid-evidence": "the label history or the head's push time couldn't be read completely",
+  "label-not-owner": `${SHIP_LABEL} was applied by someone other than an owner (or by an App's bot)`,
+  "stale-head": `${SHIP_LABEL} was applied before the current head was pushed, or attests an older head; re-apply it`,
+  "label-removed": `${SHIP_LABEL} was removed after it was applied`,
+  "label-via-app-unverified": `${SHIP_LABEL} was applied through a GitHub App without a valid passkey attestation for this head`,
+  paused: "the factory is paused",
+  "pause-unknown": "the factory's pause state couldn't be read, so it counts as paused",
+  "verdict-missing": "no factory review verdict on this head (required for a ship made through the MCP server)",
+  "verdict-escalated": "the factory review on this head escalated",
+  conflict: "the PR has a merge conflict",
+  behind: "the PR is behind its base: the branch is updated, which needs a new ship on the new head",
+  "mergeability-unknown": "GitHub hasn't computed whether the PR can merge yet",
+  "checks-pending": "checks on the head are still running or haven't reported",
+  "checks-failed": "a check on the head didn't pass",
+  "no-checks": "no checks ran on the head",
+} as const;
+export type MergePolicyCode = keyof typeof MERGE_POLICY_CODES;
+
+export interface ShipLabelEvent {
+  action: "labeled" | "unlabeled";
+  actor: { id: number; type: string; login?: string } | null;
+  /** ISO-8601, server time. */
+  at: string;
+  /** True when made through a GitHub App, false when GitHub says it wasn't, null when it can't be read. */
+  viaApp: boolean | null;
+}
+
+/** The step's verdict on the owner's passkey attestations for this repo, PR and head. */
+export type AttestationStatus =
+  | { status: "verified"; iat: number }
+  /** A valid attestation exists, but for another head of this PR. */
+  | { status: "other-sha" }
+  | { status: "none" };
+
+export type IssueOrigin = "owner" | "bot" | "owner-labelled" | "untrusted" | "unknown";
+
+export interface MergePolicyInput {
+  /** `owner/name`. */
+  repo: string;
+  defaultBranch: string;
+  ownerIds: readonly number[];
+  /** Both Apps' bot user IDs, never owners. */
+  appActorIds: readonly number[];
+  /** `globalhost-ai[bot]`: the only author of a factory PR. */
+  factoryBotLogin: string;
+  requireFactoryBranch: boolean;
+  /** A verdict on the head is required for every ship, not only those made through the MCP server. */
+  alwaysRequireVerdict: boolean;
+  /**
+   * Every ship needs a passkey attestation, including labels GitHub reports as made directly. The fallback if GitHub
+   * turns out not to record `performed_via_github_app` on label events made with the owner App's user token.
+   */
+  alwaysRequireAttestation?: boolean;
+  pr: {
+    state: string;
+    merged: boolean;
+    draft: boolean;
+    /** GitHub's `mergeable`: null while it's computing. */
+    mergeable: boolean | null;
+    mergeableState: string;
+    headSha: string;
+    headRef: string;
+    headRepo: string | null;
+    baseRef: string;
+    baseRepo: string;
+    author: { id: number; type: string; login: string } | null;
+    labels: readonly string[];
+  };
+  /** From headPushTime. */
+  headPushedAt: string | null;
+  origin: IssueOrigin;
+  events: readonly ShipLabelEvent[];
+  eventsComplete: boolean;
+  attestation: AttestationStatus;
+  verdict: { sha: string; verdict: "pass" | "changes" | "escalate"; escalations: boolean } | undefined;
+  checks: ChecksSummary;
+  /** From the public pause mirror; null when it couldn't be read. */
+  paused: boolean | null;
+}
+
+export interface MergePolicyDecision {
+  /** merge: post success and merge at the head SHA. wait: poll again. update-branch: bring it up to date. refuse: post failure. */
+  action: "merge" | "wait" | "update-branch" | "refuse";
+  code: MergePolicyCode;
+  /** The ship label no longer means anything for this head: remove it so the owner re-applies it deliberately. */
+  clearLabel: boolean;
+  /** Whether the approving label was made through an App (with a verified attestation). */
+  viaApp?: boolean;
+}
+
+function parseTime(at: unknown): number | null {
+  if (typeof at !== "string" || !ISO_TIME.test(at)) return null;
+  const ms = Date.parse(at);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+type ApprovalResult = { ok: true; viaApp: boolean } | { ok: false; code: MergePolicyCode };
+
+/** The owner's ship, bound to the head: the newest qualifying `labeled` event, not removed since. */
+export function evaluateShipApproval(input: MergePolicyInput): ApprovalResult {
+  if (!input.pr.labels.includes(SHIP_LABEL)) return { ok: false, code: "no-ship-label" };
+  const pushedAt = parseTime(input.headPushedAt);
+  if (pushedAt === null || input.eventsComplete !== true || !SHA40.test(input.pr.headSha)) return { ok: false, code: "invalid-evidence" };
+  const relevant: Array<{ e: ShipLabelEvent; at: number }> = [];
+  for (const e of input.events) {
+    const at = parseTime(e?.at);
+    if (at === null || (e.action !== "labeled" && e.action !== "unlabeled")) return { ok: false, code: "invalid-evidence" };
+    relevant.push({ e, at });
+  }
+  // Oldest first; in the same second a removal counts as last.
+  relevant.sort((a, b) => a.at - b.at || Number(a.e.action === "unlabeled") - Number(b.e.action === "unlabeled"));
+  let state: ApprovalResult = { ok: false, code: "invalid-evidence" };
+  for (const { e, at } of relevant) {
+    if (e.action === "unlabeled") {
+      state = { ok: false, code: "label-removed" };
+      continue;
+    }
+    if (state.ok) continue; // Re-applying can't undo an approval; only a removal or a push can.
+    state = qualify(e, at, pushedAt, input);
+  }
+  return state;
+}
+
+function qualify(e: ShipLabelEvent, at: number, pushedAt: number, input: MergePolicyInput): ApprovalResult {
+  const a = e.actor;
+  if (!a || !isOwnerActor(a, input.ownerIds) || input.appActorIds.includes(a.id) || a.login?.endsWith("[bot]")) return { ok: false, code: "label-not-owner" };
+  // One-second resolution: a label in the same second as the push may have come first.
+  if (at <= pushedAt) return { ok: false, code: "stale-head" };
+  if (e.viaApp === false && input.alwaysRequireAttestation !== true) return { ok: true, viaApp: false };
+  // Through an App, or unknown: only a passkey attestation for this head, made shortly before the label, counts.
+  const att = input.attestation;
+  if (att.status === "other-sha") return { ok: false, code: "stale-head" };
+  if (att.status !== "verified") return { ok: false, code: "label-via-app-unverified" };
+  const labelS = at / 1000;
+  if (att.iat > labelS + CLOCK_SKEW_S || labelS - att.iat > SHIP_ATTESTATION_MAX_AGE_S) return { ok: false, code: "label-via-app-unverified" };
+  // The attestation must also postdate the head's push: it names the SHA, but an older head can't be re-approved by replay.
+  if (att.iat * 1000 + CLOCK_SKEW_S * 1000 < pushedAt) return { ok: false, code: "stale-head" };
+  return { ok: true, viaApp: true };
+}
+
+const refuse = (code: MergePolicyCode, clearLabel = false): MergePolicyDecision => ({ action: "refuse", code, clearLabel });
+
+export function evaluateMergePolicy(input: MergePolicyInput): MergePolicyDecision {
+  const pr = input.pr;
+  const repo = input.repo.toLowerCase();
+  if (pr.merged || pr.state !== "open") return refuse("not-open");
+  if (pr.baseRepo.toLowerCase() !== repo || pr.baseRef !== input.defaultBranch) return refuse("wrong-base");
+  const factory = pr.headRepo?.toLowerCase() === repo && FACTORY_BRANCH.test(pr.headRef);
+  if (input.requireFactoryBranch) {
+    if (!factory) return refuse("not-factory-branch");
+    const author = pr.author;
+    if (!author || author.type !== "Bot" || author.login !== input.factoryBotLogin) return refuse("not-factory-author");
+  }
+  if (factory || input.requireFactoryBranch) {
+    if (input.origin === "unknown") return refuse("origin-unknown");
+    if (input.origin === "untrusted") return refuse("untrusted-origin");
+  }
+  if (pr.draft || pr.mergeableState === "draft") return refuse("draft");
+
+  const approval = evaluateShipApproval(input);
+  if (!approval.ok) {
+    const clear = ["label-not-owner", "stale-head", "label-via-app-unverified"].includes(approval.code);
+    return refuse(approval.code, clear);
+  }
+  const viaApp = approval.viaApp;
+  const withApp = (d: MergePolicyDecision): MergePolicyDecision => ({ ...d, viaApp });
+
+  if (input.paused === null) return withApp(refuse("pause-unknown"));
+  if (input.paused) return withApp(refuse("paused"));
+
+  if (viaApp || input.alwaysRequireVerdict) {
+    const v = input.verdict;
+    if (!v || v.sha !== pr.headSha) return withApp(refuse("verdict-missing"));
+    if (v.verdict === "escalate" || v.escalations) return withApp(refuse("verdict-escalated"));
+  }
+
+  if (pr.mergeableState === "dirty" || pr.mergeable === false) return withApp(refuse("conflict"));
+  if (pr.mergeableState === "behind") return withApp({ action: "update-branch", code: "behind", clearLabel: true });
+  if (pr.mergeable === null || pr.mergeableState === "unknown") return withApp({ action: "wait", code: "mergeability-unknown", clearLabel: false });
+
+  if (input.checks.state === "failure") return withApp(refuse("checks-failed"));
+  if (input.checks.state === "pending") return withApp({ action: "wait", code: "checks-pending", clearLabel: false });
+  if (input.checks.state !== "success") return withApp(refuse("no-checks"));
+  return { action: "merge", code: "ok", clearLabel: false, viaApp };
+}
+
+// ---- the factory issue's origin ------------------------------------------------------------------------------------
+
+export interface OriginEvidence {
+  issueAuthor: { id: number; type: string; login: string } | null;
+  /** `labeled` events on the issue. */
+  labelEvents: ReadonlyArray<{ label: string; actor: { id: number; type: string } | null; viaApp: boolean | null }>;
+  eventsComplete: boolean;
+}
+
+/**
+ * Whose work the factory PR is (ADR-0021 §6: "for an issue the owner opened or labelled"). The owner's own issue or the
+ * factory bot's, or one an owner put into the factory with a start label applied directly. A start label applied only
+ * through an App doesn't make a stranger's issue owner-originated (the MCP server refuses that case anyway).
+ */
+export function issueOrigin(ev: OriginEvidence, ownerIds: readonly number[], factoryBotLogin: string): IssueOrigin {
+  const a = ev.issueAuthor;
+  if (a && isOwnerActor(a, ownerIds)) return "owner";
+  if (a && a.type === "Bot" && a.login === factoryBotLogin) return "bot";
+  const direct = ev.labelEvents.some(
+    (e) => (START_LABEL_NAMES as readonly string[]).includes(e.label) && e.actor !== null && isOwnerActor(e.actor, ownerIds) && e.viaApp === false,
+  );
+  if (direct) return "owner-labelled";
+  return ev.eventsComplete ? "untrusted" : "unknown";
+}

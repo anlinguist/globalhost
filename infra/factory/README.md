@@ -141,6 +141,33 @@ Merging the code changes nothing live: `tokenBroker` is unset and no product rep
 
 To roll back before step 7, delete the repo variable: the jobs go back to the key. After step 7, set the flag back to false and `pulumi up` first.
 
+### Merge App (P2-04, ADR-0015 §10, ADR-0025)
+
+The ship action (`globalhost-ship.yml`, `packages/dispatch` `ship-step.ts`) merges through a second App, `globalhost-merge`, whose token comes only from the broker, for one job: a `mergeRepos` repo's `globalhost-ship.yml` `merge` job on the default branch, environment `globalhost-merge`, with `MERGE_PERMISSIONS` (contents write, pull requests write, checks write, issues read, commit statuses read, metadata read).
+
+| Config | Effect |
+|---|---|
+| `tokenBroker.mergeAppId` | creates the secret `github-merge-app-key` (the owner adds the value). Its authoritative policy lists only `sa:globalhost-token-broker`. Nothing is mounted yet |
+| `mergeRepos` (each must match a `dispatchRepos` entry; needs `mergeAppId`) | adds each repo's `merge` job (`app: merge`) to the allowlist, and mounts the key at `/merge-secrets/github-merge-app-key.pem` (`GITHUB_MERGE_APP_PRIVATE_KEY_FILE`). The broker refuses to start if a merge job is listed and the key can't be read |
+| `mergeEnvironment` (default `globalhost-merge`) | the environment the job must run in. It must differ from the dispatch and review environments |
+
+List only repos whose ruleset enforces the required check (public repos on the free plan). A free private repo doesn't enforce it, and its releases require an owner's merge (ADR-0022 §1).
+
+#### Owner rollout (in order)
+
+Merging the code changes nothing live: no `mergeAppId`, no `mergeRepos`, no installed `globalhost-ship.yml`.
+
+1. **Create the GitHub App `globalhost-merge`** (Settings → Developer settings → GitHub Apps → New): webhook off; no callback; only this account can install it. Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, **Checks: Read and write**, **Issues: Read-only**, **Commit statuses: Read-only**, **Metadata: Read-only**. Nothing else: no Workflows, Administration, Secrets, Environments or Actions. Install it on the `mergeRepos` repos only. Generate a private key.
+2. By PR, set `globalhost-factory:tokenBroker.mergeAppId` to its App ID, then `pulumi up`: expect only the secret and its policy.
+3. Add the key as the secret's first version (`gcloud secrets versions add github-merge-app-key --data-file=<pem> --project globalhost-factory`), then delete the local PEM.
+4. By PR, add the repo to `globalhost-factory:mergeRepos`, then `pulumi up`: expect the broker revision to mount the merge key and its allowlist to gain the `merge` job.
+5. In the product repo, follow `packages/dispatch/README.md` ("Product-repo setup", ship action): the `globalhost-merge` environment, the `factory:ship` label, and the workflow file. The broker URL variable is already set from the token broker rollout.
+6. Ship one factory PR by applying `factory:ship` on GitHub. Confirm a `minted` line for job `merge` with `app: merge` in the broker's logs, and the `globalhost/merge-policy` check on the PR. Then add that check from the `globalhost-merge` App to the ruleset's required checks.
+
+To roll back, remove the repo from `mergeRepos` and `pulumi up`. The broker stops minting merge tokens, and the ship step fails at the broker with a 403.
+
+Cost: the secret (about $0.06 a month per active version). Broker requests are in the free tier, and ship jobs run on Actions minutes, free on public repos.
+
 ### Per-repository principals (ADR-0022 §3, `src/principals.ts`)
 
 `bucketPrincipals` decides how the dispatcher and reviewer jobs reach the buckets:

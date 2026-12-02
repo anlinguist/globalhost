@@ -187,6 +187,26 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 - P2-03 Guardrails engine + `globalhost/guardrails` check; `approved:*` labels tied to head SHA; `dependency-change` (new, bumped, or re-resolved incl. transitive lockfile entries), `visual-baseline`, `loadBearing`. Adapters declare their release execution set.
   - **Status: slice 1 (pure engine) in; nothing runs it yet.** In: `evaluateGuardrails` and `guardrailInputsFor` (`packages/core/src/guardrails.ts`) with the ADR-0015 §8 trigger constants, `evaluateApproval` (`guardrail-approval.ts`), `DeployAdapter.releaseExecutionSet` with `cloud-build-trigger`'s, `dependency-change` (`packages/profiles/toolchains`) and `visual-baseline` (web-app). Slice 2 needs: a dispatch step that posts `globalhost/guardrails` from the engine's report, plus its workflow template and the numu-know install, in shadow mode and not required by the ruleset. That step supplies `git diff --raw -z` (paths and modes, which are required) between the merge base and head, file readers for both sides with a size limit, factory.yaml from the base branch, both Apps' bot IDs, and label events with a server-side last-push time, the head at each event and whether the list is complete (`eventsComplete`). **Slice 2 MUST run the lockfile parsing in a child process with `--max-old-space-size` and a hard kill timeout, and treat a crash or timeout as a trip.** That is the only real bound: synchronous in-process parsing can stall or exhaust the heap, no timeout or try/catch helps, and it must not ship in the posted check. Migrations, breaking API and extension permissions come with their profiles (P2-07, P2-08).
 - P2-04 "Ship" action (rebase → green → merge, per-repo lock) replacing merge queue (ADR-0006). Merges through the separate `globalhost-merge` App (owner creates it) from a pinned factory action that runs no product-repo code; the ruleset requires its `globalhost/merge-policy` check, which at this stage passes only on an owner's `factory:ship` bound to the head SHA (ADR-0015 §10).
+  - **Status: code in, not deployed (2026-12-02).** ADR-0025 settles three things:
+    - the label is `factory:ship`, not ADR-0021's `approved:ship`;
+    - the merge App's key sits behind the token broker (job `merge`, `app: merge`);
+    - a ship made through the MCP server is bound to the owner's passkey by an attestation, which the ship action verifies against a public key written in the workflow file.
+
+    In:
+    - the policy (`evaluateMergePolicy`, core `ship.ts`);
+    - the step (`globalhost dispatch ship`; `packages/dispatch` `ship-step.ts`, `ship-attestation.ts`);
+    - `templates/.github/workflows/globalhost-ship.yml`;
+    - the broker's second App;
+    - the infra (`tokenBroker.mergeAppId`, `mergeRepos`, the `github-merge-app-key` secret).
+
+    Adversarial tests cover a stale head, a push after the label, a non-factory branch, an untrusted origin, a missing verdict, pending and failed checks, paused, and a non-owner's label. They also cover an owner-App label without a valid attestation: one replayed from another PR or head, signed by another key, with the wrong origin or RP, or without user verification.
+
+    Owner rollout: `infra/factory/README.md` ("Merge App"), then the ruleset.
+
+    Not in this item:
+    - carrying an approval across a branch update by `patch-id` (P2-01c);
+    - merge-App merges on private repos, which ADR-0022 §1's owner-merge check would refuse.
+  - Before the first live ship through the MCP server, confirm on a real event that a label applied through `globalhost-owner` carries `performed_via_github_app` (P25-03 below). A missing field counts as made through an App and needs the passkey. A `null` field reads as a direct label, so until a real event confirms the field, set `require-attestation: "true"` in `globalhost-ship.yml` on any repo where `globalhost-owner` is installed.
 - P2-05 Full cost controls: daily/global budgets, per-repo concurrency, per-PR review budget, `globalhost budget`, kill switch cancels running jobs.
 - P2-02 Acceptance-tests-first enforcement: the builder's first commit must contain only tests that fail on base. The publisher verifies by running them on base.
 - P2-01 Reviewer (needs P2-05): one fresh read-only run per factory PR head returning function, security and performance verdicts (closed finding categories) from the diff, spec and CI artifacts; harness-validated and SHA-stamped, archived in GCS, posted as a GitHub review. Verifier on `changes` findings. Harness-set taint in `run.json`, outsiders' comments dropped, findings to the builder as structured fields only. Trust gate change so App events on App-authored `factory/*` PRs start a review (ARCHITECTURE §2.3). Revert-the-fix proof for new tests. Reviewer skills live in `skills/` and are the owner's main lever.

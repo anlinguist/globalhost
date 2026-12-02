@@ -11,17 +11,61 @@
 #                  Run it in its own job; the signing/deploying job `needs:` it and is the first to check out or
 #                  build. Hard-code `owner-ids` in the workflow file, never `${{ vars.* }}`: a repo variable can be
 #                  changed without a reviewed PR.
+#   ship           globalhost-ship.yml, environment globalhost-merge (P2-04, ADR-0025): posts globalhost/merge-policy
+#                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
+#                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
+#                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review or verify-owner-merge)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge or ship)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship
     required: true
   owner-ids:
-    description: "verify-owner-merge: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
+    description: "verify-owner-merge, ship: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
     required: false
     default: ""
+  factory-app-slug:
+    description: "ship: the factory App's slug (its bot opens factory PRs). Written in the workflow file"
+    required: false
+    default: ""
+  merge-app-slug:
+    description: "ship: the merge App's slug (its own merge-policy check is ignored when reading checks)"
+    required: false
+    default: "globalhost-merge"
+  owner-passkeys:
+    description: "ship: JSON array of the owner's passkey public keys ({ id, jwk }), from the MCP server's status tool. Empty: ships made through the MCP server never count"
+    required: false
+    default: ""
+  passkey-rp-id:
+    description: "ship: the passkeys' relying party ID"
+    required: false
+    default: "mcp.globalhost.ai"
+  pause-url:
+    description: "ship: the public pause mirror (ADR-0021 §7); unreadable counts as paused"
+    required: false
+    default: "https://storage.googleapis.com/globalhost-public/pause.json"
+  merge-method:
+    description: "ship: merge | squash | rebase"
+    required: false
+    default: "merge"
+  wait-minutes:
+    description: "ship: how long to poll pending checks before leaving it to the next CI completion (0-60)"
+    required: false
+    default: "20"
+  require-factory-branch:
+    description: "ship: only same-repo factory/issue-<n> PRs by the factory App can ship"
+    required: false
+    default: "true"
+  require-attestation:
+    description: "ship: every ship needs the owner's passkey attestation, even a label GitHub reports as made directly (the fallback if label events don't record performed_via_github_app)"
+    required: false
+    default: "false"
+  require-verdict:
+    description: "ship: require a review verdict on the head for every ship (always required for ships made through the MCP server)"
+    required: false
+    default: "false"
 outputs:
   action:
     description: "gate: ignore | start | resume. review-gate: ignore | review | unlabel"
@@ -61,4 +105,14 @@ runs:
       env:
         STEP: ${{ inputs.step }}
         GLOBALHOST_OWNER_IDS: ${{ inputs.owner-ids }}
+        GLOBALHOST_SHIP_FACTORY_APP_SLUG: ${{ inputs.factory-app-slug }}
+        GLOBALHOST_MERGE_APP_SLUG: ${{ inputs.merge-app-slug }}
+        GLOBALHOST_OWNER_PASSKEYS: ${{ inputs.owner-passkeys }}
+        GLOBALHOST_PASSKEY_RP_ID: ${{ inputs.passkey-rp-id }}
+        GLOBALHOST_PAUSE_URL: ${{ inputs.pause-url }}
+        GLOBALHOST_MERGE_METHOD: ${{ inputs.merge-method }}
+        GLOBALHOST_SHIP_WAIT_MINUTES: ${{ inputs.wait-minutes }}
+        GLOBALHOST_REQUIRE_FACTORY_BRANCH: ${{ inputs.require-factory-branch }}
+        GLOBALHOST_REQUIRE_VERDICT: ${{ inputs.require-verdict }}
+        GLOBALHOST_REQUIRE_ATTESTATION: ${{ inputs.require-attestation }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

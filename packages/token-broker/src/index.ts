@@ -8,6 +8,7 @@ export {
   PR_DATA_EVENTS,
   loadRuntimeConfig,
   parseBrokerConfig,
+  usesMergeApp,
   type BrokerConfig,
   type BrokerConfigInput,
   type Job,

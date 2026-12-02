@@ -11,7 +11,7 @@ import type { Env } from "./dispatch.js";
 
 export const BROKER_AUDIENCE = "globalhost-token-broker";
 export const BROKER_URL_ENV = "GLOBALHOST_TOKEN_BROKER_URL";
-export type BrokerJob = "dispatch" | "review";
+export type BrokerJob = "dispatch" | "review" | "merge";
 
 const TIMEOUT_MS = 30_000;
 /** Retries after the first attempt, on 429, 5xx and network errors only. */
