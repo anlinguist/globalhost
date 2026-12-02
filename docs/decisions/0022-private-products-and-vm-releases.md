@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-01
-- Amends: ADR-0006 (Pro before the first private repo, not on demand), ADR-0014 and ADR-0018 (who reads the App key)
+- Amends: ADR-0006 (the trigger for Pro), ADR-0014 and ADR-0018 (who reads the App key)
 - Relates to: ADR-0015 §9–10, ADR-0016 (preview identities), ADR-0017 and ADR-0019 (release observer), ADR-0020 (metrics privacy)
 
 ## Context
@@ -17,9 +17,12 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
 
 ### Before any private repo runs
 
-1. **GitHub Pro ($4/month).** This replaces ADR-0006's "upgrade when needed".
-   - With it, `related` gets the same ruleset as public products: PRs required, required checks, no force-push or deletion, and the owner as the only bypass.
-   - **Defence in depth:** the release workflow deploys only when GitHub reports that the commit is a PR merge by the owner (`GET /repos/{repo}/commits/{sha}/pulls` returns a merged PR with `merged_by` = 47403803). Otherwise it fails.
+1. **Only owner-merged commits deploy. GitHub Pro waits until something merges without the owner.**
+   - The first guard is the harness: agents hold no write credentials, and only the publisher pushes, only to `factory/*` (CLAUDE.md #3).
+   - The release itself is the second guard. Before signing, the publish job checks that GitHub reports the commit as a PR merge by the owner (`GET /repos/{repo}/commits/{sha}/pulls` returns a merged PR with `merged_by` = 47403803). Otherwise it fails and nothing is signed.
+   - So a push that skipped review can land on `main` but never reach prod. That push could come from a bug in factory code, a compromised factory dependency, or a leaked token, since a `contents: write` token can't be limited to `factory/*`. Neither App can edit workflows, so the check can't be removed from outside a reviewed PR.
+   - **Accepted without Pro:** GitHub doesn't stop a force-push or deletion of `main` on a free private repo. History is recoverable from the owner's clone and the signed release tarballs.
+   - **Trigger for GitHub Pro ($4/month):** before any private repo moves above L1, that is, before anything merges there without the owner. Pro enforces the same ruleset public products have. This replaces ADR-0006's "upgrade when needed".
 2. **A token broker replaces direct key access.**
    - A Cloud Run service, `globalhost-token-broker` (scale to zero), is the only identity that can read `github-app-key`.
    - A workflow calls it with its GitHub OIDC token (audience `globalhost-token-broker`).
@@ -80,9 +83,8 @@ The second product is a private family tree site, `anlinguist/related`: a Hono A
 
 - **New components:** the token broker, the `gce-vm-pull` adapter (bucket layout, signing, health contract, VM script) and a KMS key. The VM script lives in the product repo under `deploy/` and belongs to the adapter's release execution set (ADR-0015 §10), with the release workflow.
 - **The broker becomes a high-value service.** It runs only factory code, from the factory repo's default branch, under its own identity, and logs every mint. Public products move to it too, so there's one path.
-- **New cost:** GitHub Pro $4/month (a paid resource, approved through this ADR), plus a few cents a month for the KMS key, the release bucket (lifecycle: keep 10 releases), snapshots and a scale-to-zero preview service. The broker scales to zero.
+- **New cost:** a few cents a month for the KMS key, the release bucket (lifecycle: keep 10 releases), snapshots and a scale-to-zero preview service. The broker scales to zero.
 - **New owner actions:**
-  - buy GitHub Pro;
   - create `related-dev`;
   - apply the Pulumi changes;
   - install the VM script once over IAP SSH;

@@ -1,6 +1,6 @@
 # ADR-0006: Stay on free GitHub; enforce the gate through credentials, not plan features
 
-- Status: proposed; amended by ADR-0015 (agent merge through a separate merge App and a required check, on repos with enforced rulesets) and ADR-0022 (GitHub Pro before the first private product repo)
+- Status: proposed; amended by ADR-0015 (agent merge through a separate merge App and a required check, on repos with enforced rulesets) and ADR-0022 (private repos deploy only owner-merged commits; Pro before one goes above L1)
 - Date: 2026-10-27
 
 ## Context
@@ -25,5 +25,5 @@ Owner doesn't want to pay for GitHub. On a free personal account:
 
 ## Upgrade triggers
 
-- If a private product needs enforced protection: GitHub Pro ($4/mo) enables it on private personal repos.
+- If a private product needs enforced protection: GitHub Pro ($4/mo) enables it on private personal repos. ADR-0022 sets the trigger: before a private repo moves above L1.
 - If merge queue becomes necessary: move public repos into a free org.

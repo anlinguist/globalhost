@@ -206,13 +206,12 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
 
 - P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:**
-  - GitHub Pro (owner buys it) and the `related` ruleset;
-  - a release-time check that the commit is an owner-merged PR;
+  - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1);
   - the token broker, with direct App-key access removed from the dispatcher and reviewer;
   - per-repository bucket principals;
   - deleting private-repo sessions.
 
-  AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a direct push to `related`'s `main` is refused.
+  AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 - P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).
 
   AC:
