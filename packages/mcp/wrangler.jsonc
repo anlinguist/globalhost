@@ -22,8 +22,8 @@
     // Pre-registered OAuth clients. No dynamic registration: a client or redirect URI not listed here is
     // refused before any sign-in. Claude's hosted apps (web, desktop, mobile) share this one callback.
     "MCP_CLIENTS": "{\"claude-ai\":{\"name\":\"Claude\",\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]}}",
-    // The public pause mirror (ADR-0021 §7, built in P25-03). Empty: `status` reports pause as unknown.
-    "PAUSE_MIRROR_URL": "",
+    // The public pause mirror (ADR-0021 §7; infra/factory). Write tools refuse unless it reads { "paused": false }.
+    "PAUSE_MIRROR_URL": "https://storage.googleapis.com/globalhost-public/pause.json",
     // "<owner>/<repo>#<n>": each new grant comments there so GitHub notifies the owner. Empty: no notice.
     "GRANT_NOTIFY_ISSUE": "",
     // Known MCP client backends, never locked out by failure-based limits (everyone's Claude shares them).

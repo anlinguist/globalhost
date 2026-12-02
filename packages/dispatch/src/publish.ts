@@ -90,7 +90,7 @@ export function runReport(record: RunRecord, extra: string[] = []): string {
   lines.push(
     "",
     `<sub>Steer the builder by commenting on its PR. Start a comment with \`>\` or include \`[no-factory]\` to leave it alone. Session \`${record.sessionId}\`.</sub>`,
-    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd }),
+    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd, ...(record.provenance?.viaOwnerApp ? { tainted: true as const } : {}) }),
   );
   return lines.join("\n");
 }

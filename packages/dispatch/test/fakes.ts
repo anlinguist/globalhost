@@ -53,6 +53,11 @@ export class FakeCloud {
   failing = new Map<string, number>();
   /** Object names per page of a bucket listing. */
   listPageSize = 1000;
+  /**
+   * Issue events by issue number (for provenance). Default: the owner applied both start labels directly,
+   * without an App.
+   */
+  issueEvents = new Map<number, unknown[]>();
   private gen = 1;
 
   constructor(factoryYaml = FACTORY_YAML) {
@@ -132,6 +137,16 @@ export class FakeCloud {
       );
     }
     if (method === "GET" && url.pathname.startsWith(`/repos/${REPO}/branches/`)) return new Response("{}", { status: 404 });
+    if (method === "GET" && (m = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(url.pathname))) {
+      const n = Number(m[1]);
+      if (url.searchParams.get("page") !== "1") return Response.json([]);
+      return Response.json(
+        this.issueEvents.get(n) ?? [
+          { event: "labeled", actor: OWNER, label: { name: "factory:plan" }, performed_via_github_app: null },
+          { event: "labeled", actor: OWNER, label: { name: "factory:build" }, performed_via_github_app: null },
+        ],
+      );
+    }
     return new Response(`no route for ${key}`, { status: 404 });
   }) as typeof fetch;
 

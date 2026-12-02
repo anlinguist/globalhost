@@ -4,7 +4,7 @@
 //   dispatch  environment `globalhost`: kill switch, daily budget, builder slot, the Managed Agents run
 //             (GitHub OIDC → Anthropic, ADR-0014), then the publisher with a fresh App token.
 // The agent never runs in the job: it runs in the Managed Agents sandbox and returns a bundle.
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gate, parseFactoryYaml, validateFactoryConfig, type FactoryConfig, type GateEvent, type Profile, type Registry } from "@globalhost/core";
 import {
@@ -24,6 +24,7 @@ import { z } from "zod";
 import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, type AccessToken } from "./gcp.js";
 import { CommentSchema, GitHubClient, GitHubError, installationToken, latestMarker, listComments } from "./github.js";
 import { githubSnapshot, profileRunSettings } from "./profile-settings.js";
+import { runProvenance } from "./provenance.js";
 import { LABELS, publish } from "./publish.js";
 
 export interface Env {
@@ -224,6 +225,8 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
   let resumeFrom: { session: string; costUsd: number } | undefined;
   let feedback: string | undefined;
   let approvedPlan: string | undefined;
+  let earlierTainted = false;
+  let commentViaApp = false;
   if (action === "start" && role === "builder") {
     try {
       await reader.request("GET", `/repos/${repo}/branches/${encodeURIComponent(branch)}`);
@@ -233,6 +236,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     }
     const plan = latestMarker(await listComments(reader, repo, issue), botLogin, "planner");
     approvedPlan = plan?.comment.body?.replace(/<!-- globalhost:run [^\n]* -->/g, "").trim();
+    earlierTainted = plan?.marker.tainted === true;
   }
   if (action === "resume") {
     // Builder: steering on its PR. Planner: a reply on the planned issue, to revise the plan.
@@ -242,6 +246,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     // Re-check the author here: this job doesn't trust anything but its own reads.
     if (!ownerIds.includes(c.user.id) || c.user.type !== "User") throw new Error("steering comment is not by an owner");
     feedback = c.body ?? "";
+    commentViaApp = !!c.performed_via_github_app;
     const prev = latestMarker(await listComments(reader, repo, target), botLogin, role);
     if (!prev) {
       return refuse(
@@ -252,7 +257,20 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
       );
     }
     resumeFrom = { session: prev.marker.session, costUsd: prev.marker.costUsd };
+    earlierTainted = prev.marker.tainted === true;
   }
+
+  // Taint (ADR-0015 §7, ADR-0021 §5): owner actions made through an App still passed the gate, but the run is
+  // recorded as tainted so its PR is never L3-eligible. Read from GitHub here, not from the webhook.
+  const provenance = await runProvenance(reader, {
+    repo,
+    issue,
+    ownerIds,
+    startLabel: action === "start" ? (role === "planner" ? LABELS.plan : LABELS.build) : undefined,
+    commentViaApp,
+    earlierTainted,
+  });
+  if (provenance.viaOwnerApp) log(`provenance: tainted (${provenance.sources.join(", ")})`);
 
   const holder = `${issue}-${githubIdEnv(env, "GITHUB_RUN_ID")}`;
   const slot = role === "builder" ? await control.acquireSlot(repo, holder, config.limits.maxConcurrentBuilders, config.limits.perRunMinutes + 30) : null;
@@ -307,6 +325,8 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     });
 
     await control.recordSpend(repo, record.runId, Math.max(0, record.costUsd - (resumeFrom?.costUsd ?? 0)), hold);
+    record.provenance = provenance;
+    await writeFile(join(outDir, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
     await archive(new ObjectStore(gcpToken, deps.fetchImpl), repo, record, outDir);
 
     const issueInfo = await reader.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ title: z.string() }));

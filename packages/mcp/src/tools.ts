@@ -18,6 +18,7 @@ import {
   type Issue,
 } from "./github.js";
 import { ownerToken, type Ctx } from "./oauth.js";
+import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
 
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const repoArg = z
@@ -75,6 +76,9 @@ export const TOOLS = [
     annotations: { ...READ_ONLY, openWorldHint: false },
   },
 ] as const;
+
+/** Every tool the server lists: the reads, then the writes (P25-03). */
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS];
 
 export type ToolName = (typeof TOOLS)[number]["name"];
 
@@ -147,16 +151,31 @@ function resignIn(ctx: Ctx, why: "missing" | "expired"): ToolResult {
 }
 
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
-  if (!Object.hasOwn(ARGS, name)) throw new UnknownToolError();
-  const tool = name as ToolName;
-  const args = ARGS[tool].safeParse(rawArgs ?? {});
+  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name)) throw new UnknownToolError();
+  const tool = name as ToolName | WriteTool;
+  const schema: z.ZodType = isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
+  const args = schema.safeParse(rawArgs ?? {});
   if (!args.success) {
+    // Fixed text: the arguments themselves are never echoed.
     ctx.deps.log({ event: "tool", tool, outcome: "refused", reason: "bad_args" });
     return textResult(`Invalid arguments for ${tool}.`, true);
   }
   const a = args.data as { repo?: string; number?: number };
-  const log = (outcome: "ok" | "refused" | "error" | "expired", reason?: string, status?: number) =>
+  const log = (outcome: "ok" | "refused" | "error" | "expired" | "rate_limited", reason?: string, status?: number) =>
     ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number, outcome, reason, status });
+
+  if (isWriteTool(tool)) {
+    // The pause mirror first: no GitHub call at all while paused or unknown.
+    try {
+      await assertNotPaused(ctx);
+    } catch (err) {
+      if (err instanceof WriteRefused) {
+        log("refused", err.reason);
+        return textResult(err.userText, true);
+      }
+      throw err;
+    }
+  }
 
   if (tool === "status") {
     const r = await status(ctx);
@@ -172,12 +191,21 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   const gh = new GitHubReader(tok.token, ctx.deps.fetch);
   const out = new Out(ctx.cfg.ownerId, ctx.cfg.botLogin);
   try {
+    if (isWriteTool(tool)) {
+      const text = await runWrite(ctx, gh, tool, args.data as Record<string, unknown>);
+      log("ok");
+      return textResult(text);
+    }
     if (tool === "products") await products(gh, out);
     else if (tool === "inbox") await inbox(gh, out, a.repo);
     else await item(gh, out, a.repo!, a.number!);
     log("ok");
     return out.result();
   } catch (err) {
+    if (err instanceof WriteRefused) {
+      log(err.reason === "rate_limited" ? "rate_limited" : "refused", err.reason);
+      return textResult(err.userText, true);
+    }
     if (err instanceof TokenExpiredError) {
       await ctx.state.deleteGitHubToken();
       log("expired", "github_401");
@@ -365,7 +393,7 @@ const PauseMirror = z.object({ paused: z.boolean() }).loose();
 
 async function pauseState(ctx: Ctx): Promise<string> {
   const url = ctx.cfg.pauseMirrorUrl;
-  if (!url) return "unknown: the public pause mirror isn't configured yet (it's built in P25-03)";
+  if (!url) return "unknown: the public pause mirror isn't configured yet (PAUSE_MIRROR_URL), so write tools are off";
   try {
     const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "error", cache: "no-store", headers: { accept: "application/json" } });
     if (!resp.ok) return `unknown: the pause mirror returned HTTP ${resp.status}`;

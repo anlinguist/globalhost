@@ -54,6 +54,40 @@ export interface ControlStore {
   write(body: string, ifGenerationMatch: string): Promise<"ok" | "conflict">;
 }
 
+/**
+ * The public pause mirror (ADR-0021 §7): `{ "paused": <bool> }` in its own world-readable bucket, read by the MCP
+ * server, which holds no GCP credentials. Written with `Cache-Control: no-store`.
+ */
+export interface PauseMirror {
+  write(body: string): Promise<void>;
+}
+
+/** The mirror's whole content. Nothing else is ever published there. */
+export const mirrorBody = (paused: boolean): string => `${JSON.stringify({ paused })}\n`;
+
+/**
+ * Writes the mirror, retrying. The mirror is written before state.json, and a failure throws (so the event is
+ * retried) before state.json changes: the mirror can only ever be "more paused" than the real flag.
+ */
+export async function writeMirror(
+  mirror: PauseMirror,
+  paused: boolean,
+  attempts = 5,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<void> {
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await mirror.write(mirrorBody(paused));
+      return;
+    } catch (err) {
+      last = err;
+      if (i < attempts - 1) await sleep(250 * 2 ** i);
+    }
+  }
+  throw new Error(`pause mirror write failed ${attempts} times; state.json left unchanged so the event is retried (${String(last)})`);
+}
+
 export type PauseOutcome = "paused" | "already-paused" | "under-budget" | "other-budget";
 
 export interface PauseOptions {
@@ -61,6 +95,10 @@ export interface PauseOptions {
   expectedBudgetName: string;
   now: Date;
   maxAttempts?: number;
+  /** Written with `paused: true` before state.json, every time a notification says to pause. */
+  mirror: PauseMirror;
+  mirrorAttempts?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export async function applyBudgetNotification(
@@ -70,6 +108,9 @@ export async function applyBudgetNotification(
 ): Promise<PauseOutcome> {
   if (n.budgetDisplayName !== opts.expectedBudgetName) return "other-budget";
   if (!shouldPause(n)) return "under-budget";
+
+  // Mirror first (ADR-0021 §7), even when already paused, so a mirror that drifted is put right.
+  await writeMirror(opts.mirror, true, opts.mirrorAttempts, opts.sleep);
 
   const maxAttempts = opts.maxAttempts ?? 5;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {

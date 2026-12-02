@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   applyBudgetNotification,
   parseBudgetNotification,
+  mirrorBody,
   shouldPause,
   type BudgetNotification,
   type ControlStore,
+  type PauseMirror,
 } from "../functions/budget-pause/pause.js";
 
 const NAME = "globalhost-factory-monthly";
@@ -52,7 +54,23 @@ const n = (o: Partial<BudgetNotification>): BudgetNotification => ({
   budgetAmount: 25,
   ...o,
 });
-const opts = { expectedBudgetName: NAME, now: NOW };
+/** Records mirror writes, and the state.json content at the moment of each (to check ordering). */
+class FakeMirror implements PauseMirror {
+  writes: string[] = [];
+  failures = 0;
+  constructor(private readonly store?: { state(): Record<string, unknown> | null }) {}
+  stateAtWrite: Array<Record<string, unknown> | null> = [];
+  async write(body: string): Promise<void> {
+    if (this.failures > 0) {
+      this.failures--;
+      throw new Error("HTTP 503");
+    }
+    this.writes.push(body);
+    this.stateAtWrite.push(this.store?.state() ?? null);
+  }
+}
+const noSleep = async () => undefined;
+const opts = { expectedBudgetName: NAME, now: NOW, mirror: new FakeMirror(), sleep: noSleep };
 
 describe("parseBudgetNotification", () => {
   it("parses a real-shaped budget message", () => {
@@ -174,5 +192,45 @@ describe("applyBudgetNotification", () => {
     const store = new FakeStore({ paused: "true" });
     await expect(applyBudgetNotification(store, n({ costAmount: 30 }), opts)).resolves.toBe("paused");
     expect(store.state().paused).toBe(true);
+  });
+});
+
+describe("the public pause mirror (ADR-0021 §7)", () => {
+  const over = n({ costAmount: 30 });
+
+  it("is written with only { paused: true } before state.json changes", async () => {
+    const store = new FakeStore({ paused: false, spendTodayUsd: 1 });
+    const mirror = new FakeMirror(store);
+    await expect(applyBudgetNotification(store, over, { ...opts, mirror })).resolves.toBe("paused");
+    expect(mirror.writes).toEqual([mirrorBody(true)]);
+    expect(JSON.parse(mirror.writes[0]!)).toEqual({ paused: true });
+    // state.json was still unpaused when the mirror was written: mirror first.
+    expect(mirror.stateAtWrite[0]?.paused).toBe(false);
+    expect(store.state().paused).toBe(true);
+  });
+
+  it("retries a failing write, then pauses", async () => {
+    const store = new FakeStore({ paused: false });
+    const mirror = new FakeMirror();
+    mirror.failures = 2;
+    await expect(applyBudgetNotification(store, over, { ...opts, mirror })).resolves.toBe("paused");
+    expect(mirror.writes).toHaveLength(1);
+  });
+
+  it("throws without touching state.json when the mirror can't be written, so the event is retried", async () => {
+    const store = new FakeStore({ paused: false });
+    const mirror = new FakeMirror();
+    mirror.failures = 99;
+    await expect(applyBudgetNotification(store, over, { ...opts, mirror, mirrorAttempts: 3 })).rejects.toThrow("pause mirror write failed 3 times");
+    expect(store.state().paused).toBe(false);
+  });
+
+  it("is rewritten even when already paused, and untouched under budget", async () => {
+    const paused = new FakeMirror();
+    await applyBudgetNotification(new FakeStore({ paused: true }), over, { ...opts, mirror: paused });
+    expect(paused.writes).toEqual([mirrorBody(true)]);
+    const under = new FakeMirror();
+    await applyBudgetNotification(new FakeStore({ paused: false }), n({ costAmount: 1 }), { ...opts, mirror: under });
+    expect(under.writes).toEqual([]);
   });
 });

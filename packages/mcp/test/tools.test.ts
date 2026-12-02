@@ -37,17 +37,18 @@ function split(text: string): { fences: string[]; outside: string } {
 }
 
 describe("tools/list", () => {
-  it("lists exactly the four read tools, each annotated read-only", async () => {
+  it("annotates the four read tools read-only", async () => {
     const r = (await (await mcp(env, world, access, "tools/list")).json()) as { result: { tools: Array<{ name: string; annotations: Record<string, boolean> }> } };
-    expect(r.result.tools.map((t) => t.name)).toEqual(["products", "inbox", "item", "status"]);
-    for (const t of r.result.tools) {
+    const reads = r.result.tools.filter((t) => ["products", "inbox", "item", "status"].includes(t.name));
+    expect(reads).toHaveLength(4);
+    for (const t of reads) {
       expect(t.annotations.readOnlyHint).toBe(true);
       expect(t.annotations.destructiveHint).toBe(false);
     }
   });
 
-  it("has no write tools to call", async () => {
-    for (const name of ["ship", "file_idea", "plan", "build", "steer", "discard"]) {
+  it("has no ship tool (P25-04) or any other unlisted tool", async () => {
+    for (const name of ["ship", "merge", "approve", "__proto__", "constructor"]) {
       const r = (await (await mcp(env, world, access, "tools/call", { name, arguments: {} })).json()) as { error?: { code: number } };
       expect(r.error?.code).toBe(-32602);
     }

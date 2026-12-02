@@ -308,14 +308,38 @@ describe("factory infra", () => {
     });
   });
 
-  it("limits the pause function to the state object", () => {
+  it("limits the pause function to the state object and the pause mirror", () => {
     const grants = ofType("gcp:storage/bucketIAMMember:BucketIAMMember").filter((r) =>
       String(r.inputs.member).includes("globalhost-budget-pause@"),
     );
-    expect(grants).toHaveLength(1);
-    expect(grants[0]?.inputs.condition).toMatchObject({
-      expression: `resource.name == "projects/_/buckets/${CONTROL_BUCKET}/objects/state.json"`,
+    expect(grants.map((g) => (g.inputs.condition as { expression: string }).expression).sort()).toEqual([
+      `resource.name == "projects/_/buckets/${CONTROL_BUCKET}/objects/state.json"`,
+      `resource.name == "projects/_/buckets/globalhost-public/objects/pause.json"`,
+    ]);
+    const fn = one("gcp:cloudfunctionsv2/function:Function", "budget-pause");
+    expect((fn.inputs.serviceConfig as { environmentVariables: Record<string, string> }).environmentVariables).toMatchObject({
+      PUBLIC_BUCKET: "globalhost-public",
+      PAUSE_MIRROR_OBJECT: "pause.json",
     });
+  });
+
+  it("makes only the pause mirror public: get without list, one conditioned writer, created paused", () => {
+    const b = one("gcp:storage/bucket:Bucket", "public");
+    expect(b.inputs).toMatchObject({ name: "globalhost-public", uniformBucketLevelAccess: true, publicAccessPrevention: "inherited" });
+    const grants = ofType("gcp:storage/bucketIAMMember:BucketIAMMember").filter((r) => r.inputs.bucket === "globalhost-public");
+    const publicGrants = grants.filter((g) => g.inputs.member === "allUsers");
+    expect(publicGrants.map((g) => g.inputs.role)).toEqual(["roles/storage.legacyObjectReader"]);
+    // Every other grant on the bucket is conditioned to pause.json.
+    for (const g of grants.filter((x) => x.inputs.member !== "allUsers")) {
+      expect((g.inputs.condition as { expression: string }).expression).toBe('resource.name == "projects/_/buckets/globalhost-public/objects/pause.json"');
+    }
+    const obj = one("gcp:storage/bucketObject:BucketObject", "pause-mirror");
+    expect(obj.inputs).toMatchObject({ name: "pause.json", cacheControl: "no-store", contentType: "application/json" });
+    expect(JSON.parse(String(obj.inputs.content))).toEqual({ paused: true });
+    // The control and runs buckets stay private.
+    for (const r of ofType("gcp:storage/bucketIAMMember:BucketIAMMember").filter((x) => x.inputs.member === "allUsers")) {
+      expect([CONTROL_BUCKET, RUNS_BUCKET]).not.toContain(r.inputs.bucket);
+    }
   });
 
   it("creates no runner infrastructure (ADR-0011) and no Anthropic key secret (ADR-0014)", () => {

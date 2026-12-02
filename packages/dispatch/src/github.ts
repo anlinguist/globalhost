@@ -188,6 +188,8 @@ export const CommentSchema = z.object({
   id: z.number().int(),
   body: z.string().nullable(),
   user: z.object({ login: z.string(), id: z.number().int(), type: z.string() }),
+  /** Set when the comment was made with an App's user-to-server token (e.g. the globalhost-owner MCP server). */
+  performed_via_github_app: z.object({ slug: z.string().optional() }).nullable().optional(),
 });
 export type Comment = z.infer<typeof CommentSchema>;
 
@@ -221,6 +223,8 @@ export const MarkerSchema = z.object({
   run: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
   /** Cumulative session cost when this comment was written, for spend deltas on resume. */
   costUsd: z.number().nonnegative(),
+  /** Present (true) when the run was tainted (ADR-0015 §7): later runs in the chain inherit it. */
+  tainted: z.literal(true).optional(),
 });
 export type Marker = z.infer<typeof MarkerSchema>;
 

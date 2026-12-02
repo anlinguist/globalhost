@@ -14,7 +14,8 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | Service account | `globalhost-gh-dispatch` | the dispatcher (`sa:gh-dispatch`). Bucket- and secret-level roles only; impersonable only via `principalSet://…/attribute.dispatch/<repo id>@globalhost` |
 | Secret | `github-app-key` | no version: the owner adds it with `infra/github-app`. Authoritative IAM policy: only `sa:gh-dispatch` and the reviewer `sa:globalhost-gh-review` can access it |
 | Budget | `globalhost-factory-monthly` | $25/month on this project, 40/80/100% → Pub/Sub `globalhost-budget-alerts` |
-| Function | `globalhost-budget-pause` | 2nd gen, Node 24, Pub/Sub trigger. At ≥100% sets `paused: true` in `gs://globalhost-control/state.json` with a generation-match write. Never un-pauses |
+| Function | `globalhost-budget-pause` | 2nd gen, Node 24, Pub/Sub trigger. At ≥100% writes `{ "paused": true }` to the public mirror `gs://globalhost-public/pause.json` (retried; a failure throws before `state.json` changes, so Pub/Sub retries), then sets `paused: true` in `gs://globalhost-control/state.json` with a generation-match write. Never un-pauses |
+| Bucket | `globalhost-public` | world-readable (`legacyObjectReader`: get, no list), holds only `pause.json` (`{ "paused": <bool> }`, `Cache-Control: no-store`) for the MCP Worker (ADR-0021 §7). Created by Pulumi as paused; after that only the pause and resume paths change it. No versioning; its only writer is the budget-pause identity, limited to that object |
 | Service accounts | `globalhost-budget-pause`, `globalhost-fn-build` | function runtime/trigger identity (can write only `state.json`), and its build identity (instead of the default compute SA) |
 | Artifact Registry | `globalhost-functions` | only because Cloud Functions 2nd gen builds a container; keeps the 2 newest versions |
 | Bucket | `globalhost-functions-source` | the function's source zip (one object, replaced by Pulumi on change) |

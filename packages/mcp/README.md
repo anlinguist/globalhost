@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. This is the read-only slice (P25-02): `products`, `inbox`, `item`, `status`. Write tools are P25-03 and `ship` is P25-04.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03). `ship` is P25-04.
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -49,6 +49,45 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
 | `item` | the issue or PR and its last 10 comments. For a PR it also reads check runs on the head, the bot's latest review marker and verdict, the latest run marker (cost), and preview hosts derived from `factory.yaml` (`<product>-<part>-pr-<n>.globalhost.ai` for `web-app` and `service` parts) |
 | `status` | no GitHub reads. It reads the public pause mirror when `PAUSE_MIRROR_URL` is set, otherwise reports pause as unknown. Spend is always unknown here because the Worker holds no GCP credentials |
 
+### Write tools (P25-03)
+
+Each write is one GitHub operation as the owner. Before it, the guards below run in order, and every one fails closed:
+
+1. **Strict input.** zod with size limits: a title is one line of at most 256 characters, a body at most 8000. No control, bidi or zero-width characters, and no extra keys.
+2. **Pause.** `PAUSE_MIRROR_URL` must read exactly `{ "paused": false }`. A missing, unreachable, non-200, malformed or oversized mirror counts as paused, and no GitHub call is made.
+3. **Sign-in.** The owner's GitHub token must be valid.
+4. **Product.** The repo's `factory.yaml` must be readable and valid. A user-to-server token can only see repos where the App is installed, so this one read also proves the installation.
+5. **Target.** Depends on the tool (table below).
+6. **Budget.** 30 writes an hour, shared by every write tool. The counter lives in the Durable Object, and an error reading it refuses the write.
+
+| Tool | Target | GitHub calls |
+|---|---|---|
+| `file_idea` | any product repo | `factory.yaml`, `POST issues` |
+| `plan`, `build` | an open issue, not a PR | `factory.yaml`, the issue, `POST labels` (`factory:plan` / `factory:build`) |
+| `steer` | an open factory issue (one with a `factory:*` state label) or factory PR (same-repo `factory/issue-<n>` by `globalhost-ai[bot]`) | `factory.yaml`, the issue, the PR if it is one, `POST comments` |
+| `discard` (destructive) | same as `steer` | same reads, then `PATCH` to close (issues as `not_planned`) |
+
+Results are fixed text with numbers only. No title, body or GitHub-returned text is echoed, and bad arguments get `Invalid arguments for <tool>.`
+
+GitHub records `performed_via_github_app` on everything these tools write. The dispatcher reads it back and stamps `provenance` on the run, so the factory runs the work (the sender is the owner) but marks it tainted: it is never auto-merged (ADR-0015 §7).
+
+### Pause mirror
+
+`gs://globalhost-public/pause.json` (Pulumi, `infra/factory`) holds `{ "paused": <bool> }` and nothing else, with `Cache-Control: no-store`. Pulumi creates it **paused**, so write tools stay off until you resume by hand.
+
+There is no `globalhost pause`/`resume` command yet. Order matters: when pausing, write the mirror first; when resuming, update `state.json` first. Either way the mirror is never less paused than the real flag.
+
+```
+# Pause by hand
+echo '{"paused":true}' | gcloud storage cp - gs://globalhost-public/pause.json --cache-control=no-store --content-type=application/json
+# ...then set "paused": true in gs://globalhost-control/state.json
+
+# Resume: first set "paused": false in gs://globalhost-control/state.json, then
+echo '{"paused":false}' | gcloud storage cp - gs://globalhost-public/pause.json --cache-control=no-store --content-type=application/json
+```
+
+The budget-pause function writes the mirror before `state.json`, retrying. If the mirror can't be written, it leaves `state.json` alone and throws, so Pub/Sub retries the event.
+
 ## Owner setup
 
 All of this is outward-facing, so the owner does it. Nothing here is a secret value.
@@ -74,7 +113,7 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
    Keep `ADMIN_SECRET` in your password manager: it revokes grants. `SETUP_SECRET` works once, for the first passkey. To register a passkey again, set a new value first.
 3. **Optional config** in `wrangler.jsonc`:
    - `GRANT_NOTIFY_ISSUE`: a pinned issue in `globalhost-ops`, as `anlinguist/globalhost-ops#<n>`.
-   - `PAUSE_MIRROR_URL`: the public pause object, once P25-03 creates it.
+   - `PAUSE_MIRROR_URL` is set to `https://storage.googleapis.com/globalhost-public/pause.json`. It works once `pulumi up` has created the bucket and you've resumed the mirror (see "Pause mirror").
 4. **Deploy:** from the repo root run `pnpm i && pnpm build`, then from `packages/mcp` run `npx wrangler@4.162.0 deploy`. The `custom_domain` route creates the `mcp.globalhost.ai` DNS record and certificate on the `globalhost.ai` zone. The preview router's `*.globalhost.ai/*` route must not catch this host (see `packages/preview-router/README.md`, "Other hosts on the zone"): a custom domain takes precedence over a wildcard route, but check it after deploying.
 5. **Register the passkey:** open `https://mcp.globalhost.ai/setup` on the phone, enter `SETUP_SECRET`, sign in with GitHub, and create the passkey. Registration then closes.
 6. **Add the connector** in Claude: Settings → Connectors → Add custom connector. URL: `https://mcp.globalhost.ai/mcp`. Under Advanced settings, set the OAuth Client ID to `claude-ai` and leave the secret blank. Then connect: GitHub sign-in, consent page, passkey.

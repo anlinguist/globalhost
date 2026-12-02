@@ -15,6 +15,9 @@ import { createReviewer } from "./reviews.js";
 
 export const RUNS_BUCKET = "globalhost-runs";
 export const CONTROL_BUCKET = "globalhost-control";
+/** World-readable; holds only the pause mirror (ADR-0021 §7). */
+export const PUBLIC_BUCKET = "globalhost-public";
+export const PAUSE_MIRROR_OBJECT = "pause.json";
 export const CONTROL_STATE_OBJECT = "state.json";
 export const GITHUB_APP_KEY_SECRET = "github-app-key";
 export const BUDGET_DISPLAY_NAME = "globalhost-factory-monthly";
@@ -133,6 +136,44 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
       labels,
     },
     afterApis,
+  );
+
+  // Public pause mirror (ADR-0021 §7): `{ "paused": <bool> }`, read without credentials by the MCP Worker.
+  // Public read is object get only (legacyObjectReader: no listing). The bucket can hold nothing else: its only
+  // writer is the budget-pause identity, conditioned to this one object name.
+  const publicBucket = new gcp.storage.Bucket(
+    "public",
+    {
+      name: PUBLIC_BUCKET,
+      project,
+      location: region,
+      uniformBucketLevelAccess: true,
+      publicAccessPrevention: "inherited",
+      // No versioning and no soft delete: one object of a few bytes, overwritten in place. No lifecycle rule
+      // either, because nothing else can be written here and the one object must never age out.
+      versioning: { enabled: false },
+      softDeletePolicy: { retentionDurationSeconds: 0 },
+      labels,
+    },
+    afterApis,
+  );
+  new gcp.storage.BucketIAMMember("public-read-objects", {
+    bucket: publicBucket.name,
+    role: "roles/storage.legacyObjectReader",
+    member: "allUsers",
+  });
+  // Created paused, so write tools fail closed until the owner resumes (README, "Pause mirror"). Later changes are
+  // made by the pause and resume paths, never by Pulumi.
+  new gcp.storage.BucketObject(
+    "pause-mirror",
+    {
+      bucket: publicBucket.name,
+      name: PAUSE_MIRROR_OBJECT,
+      content: `${JSON.stringify({ paused: true })}\n`,
+      contentType: "application/json",
+      cacheControl: "no-store",
+    },
+    { ignoreChanges: ["content", "source", "detectMd5hash", "md5hash", "crc32c"] },
   );
 
   // ── Workload Identity Federation ────────────────────────────────────────────────────────────────
@@ -281,6 +322,17 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     },
   });
 
+  // The pause mirror is written first (ADR-0021 §7): this one object in the public bucket and nothing else.
+  new gcp.storage.BucketIAMMember("budget-pause-public-mirror", {
+    bucket: publicBucket.name,
+    role: "roles/storage.objectUser",
+    member: pauseMember,
+    condition: {
+      title: "pause-mirror-only",
+      expression: pulumi.interpolate`resource.name == "projects/_/buckets/${publicBucket.name}/objects/${PAUSE_MIRROR_OBJECT}"`,
+    },
+  });
+
   // Build identity for the function (instead of the over-privileged default compute account).
   const buildSa = new gcp.serviceaccount.Account(
     "functions-build",
@@ -386,6 +438,8 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
         environmentVariables: {
           CONTROL_BUCKET: control.name,
           STATE_OBJECT: CONTROL_STATE_OBJECT,
+          PUBLIC_BUCKET: publicBucket.name,
+          PAUSE_MIRROR_OBJECT,
           BUDGET_DISPLAY_NAME,
         },
       },
@@ -457,6 +511,8 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     runsBucket: runs.name,
     controlBucket: control.name,
     controlStateObject: CONTROL_STATE_OBJECT,
+    publicBucket: publicBucket.name,
+    pauseMirrorUrl: pulumi.interpolate`https://storage.googleapis.com/${publicBucket.name}/${PAUSE_MIRROR_OBJECT}`,
     ghDispatchServiceAccount: ghDispatch.email,
     workloadIdentityProvider: dispatchProvider.name,
     githubAppKeySecret: appKey.id,
