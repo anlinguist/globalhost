@@ -1,6 +1,6 @@
 # ADR-0024: G.Host is a dedicated agent with its own harness, beside the MCP server
 
-- Status: proposed
+- Status: accepted (owner, 2026-12-02)
 - Date: 2026-12-02
 - Amends: ADR-0003 (the chat agent runs on WIF, not an API key), ADR-0021 §2 (a related origin for passkeys), PLAN Phase 3
 - Relates to: ADR-0004 (budget), ADR-0011 (Managed Agents), ADR-0014 (no API keys), ADR-0016 (Access), ADR-0022 (private products)
