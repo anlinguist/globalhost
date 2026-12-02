@@ -10,6 +10,11 @@
 //   2. the `factory:ship` label. The ship action (P2-04, the globalhost-merge App) does the merge.
 // So a prompt-injected model can at most produce a URL. A stolen owner token can label, but it can't sign, and the
 // ship action refuses a label made through this App without a valid attestation.
+//
+// What this does NOT stop is a compromised Worker: it serves this page and its script and chooses the challenge (and
+// its issue time), so any passkey ceremony the owner performs on this origin can be made to sign a different open,
+// green, reviewed factory head. ADR-0025 §4 records the fix as an open option: a separate RP ID on an immutable page
+// that computes the challenge from what it displays.
 import {
   issueOrigin,
   renderShipAttestationMarker,
@@ -31,8 +36,6 @@ import { assertNotPaused, assertProduct, numberArg, REPO, repoArg, spendWrite, W
 
 /** ADR-0021 §8: `ship` is limited to 5 an hour, owner-wide. */
 export const SHIPS_PER_HOUR = 5;
-/** The merge App's own check is never a reason to refuse (it can't pass before the ship). */
-const MERGE_APP_SLUG = "globalhost-merge";
 const SHA = /^[0-9a-f]{40}$/;
 const CONFIRMATION_ID = /^[A-Za-z0-9_-]{32}$/;
 const MAX_JSON = 32 * 1024;
@@ -68,6 +71,8 @@ export interface ShipView {
 }
 
 const RepoInfo = z.object({ default_branch: z.string().min(1) });
+const Rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
+const RequiredChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string(), integration_id: z.number().int().nullable().optional() })) });
 const IssueAuthor = z.object({ user: z.object({ id: z.number().int(), login: z.string(), type: z.string() }).nullable(), pull_request: z.unknown().optional() });
 const IssueEvents = z.array(
   z.object({
@@ -124,18 +129,30 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
         },
         [ctx.cfg.ownerId],
         ctx.cfg.botLogin,
+        // No start label is proof an owner started a stranger's issue until performed_via_github_app is verified live
+        // on label events (ADR-0025): only the issue's author counts here.
+        false,
       );
   if (origin === "untrusted" || origin === "unknown") refuse("untrusted_origin", `${repo}#${pr}'s issue wasn't opened by the owner or the factory, and no owner started it directly.`);
 
-  // Every check on the head passed (the merge App's own check excluded), and there is at least one.
+  // Every check on the head passed (the merge App's own check excluded), the ruleset's required contexts are there
+  // (from the App a rule names), and each of the repo's factory CI checks (SHIP_CI_CHECKS) succeeded.
+  const ciChecks = ctx.cfg.shipCiChecks.get(repo.toLowerCase());
+  if (!ciChecks) refuse("ci_checks_unset", `${repo} has no factory CI checks configured for ship on this server (SHIP_CI_CHECKS).`);
   const runs = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
   if (runs.check_runs.length >= 100) refuse("too_many_checks", `${repo}#${pr} has more check runs than this tool reads.`);
   const statuses = await gh.get(`/repos/${repo}/commits/${sha}/status?per_page=100`, CombinedStatusSchema);
+  const rules = await gh.get(`/repos/${repo}/rules/branches/${encodeURIComponent(defaultBranch)}`, Rules);
+  const required = rules
+    .filter((r) => r.type === "required_status_checks")
+    .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
+    .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
   const checks = summarizeChecks({
-    checkRuns: runs.check_runs.map((r, i) => ({ id: r.id ?? i, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null })),
+    checkRuns: runs.check_runs.map((r, i) => ({ id: r.id ?? i, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null })),
     statuses: statuses.statuses,
-    required: [],
-    mergeAppSlug: MERGE_APP_SLUG,
+    required,
+    ciChecks: ciChecks!,
+    mergeAppSlug: ctx.cfg.mergeAppSlug,
   });
   if (checks.state === "pending") refuse("checks_pending", `Checks on ${repo}#${pr} are still running. Try again once they pass.`);
   if (checks.state === "failure") refuse("checks_failed", `A check on ${repo}#${pr} didn't pass.`);
@@ -325,6 +342,16 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
       { body: `globalhost: the owner confirmed shipping \`${rec.sha}\` with their passkey.\n\n${renderShipAttestationMarker(attestation)}` },
       z.object({}).loose(),
     );
+    // A fresh `labeled` event, after the attestation: if the label is already on (an earlier ship), take it off first, so
+    // the ship action sees a label made within its window of this attestation.
+    const labels = await gh.get(`/repos/${rec.repo}/issues/${rec.pr}/labels?per_page=100`, z.array(z.object({ name: z.string() })));
+    if (labels.some((l) => l.name === SHIP_LABEL)) {
+      try {
+        await gh.send("DELETE", `/repos/${rec.repo}/issues/${rec.pr}/labels/${encodeURIComponent(SHIP_LABEL)}`, undefined, z.unknown());
+      } catch (err) {
+        if (!(err instanceof GitHubError && err.status === 404)) throw err;
+      }
+    }
     await gh.send("POST", `/repos/${rec.repo}/issues/${rec.pr}/labels`, { labels: [SHIP_LABEL] }, z.array(z.object({}).loose()));
     return view;
   });

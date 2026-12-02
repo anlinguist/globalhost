@@ -143,7 +143,7 @@ export const CheckRunsSchema = z.object({
       name: z.string(),
       status: z.string(),
       conclusion: z.string().nullable(),
-      app: z.object({ slug: z.string().optional() }).nullable().optional(),
+      app: z.object({ slug: z.string().optional(), id: z.number().int().optional() }).nullable().optional(),
     }),
   ),
 });
@@ -209,8 +209,8 @@ export class GitHubReader {
     return resp;
   }
 
-  /** A write (POST/PATCH) with the owner's token, inside the same subrequest budget. */
-  async send<T>(method: "POST" | "PATCH", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
+  /** A write (POST/PATCH/DELETE) with the owner's token, inside the same subrequest budget. */
+  async send<T>(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
     if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
     const resp = await this.fetchImpl(`${API}${path}`, {
       method,
@@ -222,11 +222,11 @@ export class GitHubReader {
         "x-github-api-version": "2022-11-28",
         "user-agent": "globalhost-mcp",
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (resp.status === 401) throw new TokenExpiredError();
     if (!resp.ok) throw new GitHubError(path.split("?")[0]!, resp.status);
-    return schema.parse(await resp.json());
+    return schema.parse(resp.status === 204 ? {} : await resp.json());
   }
 
   user(): Promise<z.infer<typeof UserSchema>> {

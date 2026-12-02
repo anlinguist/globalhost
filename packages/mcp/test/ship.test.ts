@@ -4,7 +4,7 @@
 import { parseShipAttestations, SHIP_LABEL } from "@globalhost/core";
 import { attestationStatus, parseOwnerPasskeys } from "@globalhost/dispatch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Env } from "../src/config.js";
+import { loadConfig, type Env } from "../src/config.js";
 import { githubRoutes, HEAD_SHA, OLD_SHA, REPO } from "./fixtures/github.js";
 import { Browser, callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, OWNER_ID, pageData, registerOwnerPasskey, type SoftPasskey, type World } from "./helpers.js";
 
@@ -20,6 +20,8 @@ interface Scenario {
   checkRuns: unknown[];
   statuses: unknown[];
   reviews: unknown[] | undefined;
+  rules: unknown[];
+  labels: string[];
 }
 
 let env: Env;
@@ -52,7 +54,7 @@ beforeEach(async () => {
   // A frozen clock, so expiry tests move it explicitly (the Durable Object reads Date.now).
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
-  ({ env } = makeEnv({ PAUSE_MIRROR_URL: MIRROR }));
+  ({ env } = makeEnv({ PAUSE_MIRROR_URL: MIRROR, SHIP_CI_CHECKS: JSON.stringify({ [REPO]: ["globalhost-ci"] }) }));
   world = makeWorld();
   mirror = () => jsonResp({ paused: false });
   writes = [];
@@ -60,16 +62,19 @@ beforeEach(async () => {
     pull: pull(),
     issue7: undefined,
     issue7Events: [],
-    checkRuns: [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } }],
+    checkRuns: [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions", id: 15368 } }],
     statuses: [],
     reviews: undefined,
+    rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "globalhost-ci", integration_id: 15368 }, { context: "globalhost/merge-policy" }] } }],
+    labels: [],
   };
   world.routes.push(
     (url) => (url.toString() === MIRROR ? mirror() : undefined),
     (url, init) => {
       const method = init.method ?? "GET";
       if (url.origin !== "https://api.github.com" || method === "GET") return undefined;
-      writes.push({ method, path: url.pathname, body: JSON.parse(String(init.body)) });
+      writes.push({ method, path: url.pathname, body: init.body ? JSON.parse(String(init.body)) : {} });
+      if (method === "DELETE") return new Response(null, { status: 204 });
       if (url.pathname.endsWith("/labels")) return jsonResp([{ name: SHIP_LABEL }]);
       if (url.pathname.endsWith("/comments")) return jsonResp({ id: 1 }, 201);
       return jsonResp({ message: "no" }, 404);
@@ -85,6 +90,8 @@ beforeEach(async () => {
       if (p === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`) return jsonResp({ total_count: s.checkRuns.length, check_runs: s.checkRuns });
       if (p === `/repos/${REPO}/commits/${HEAD_SHA}/status`) return jsonResp({ statuses: s.statuses });
       if (p === `/repos/${REPO}/pulls/12/reviews` && s.reviews) return jsonResp(s.reviews);
+      if (p === `/repos/${REPO}/rules/branches/main`) return jsonResp(s.rules);
+      if (p === `/repos/${REPO}/issues/12/labels`) return jsonResp(s.labels.map((name) => ({ name })));
       return undefined;
     },
     githubRoutes(GH_USER_TOKEN),
@@ -138,9 +145,10 @@ describe("ship: the tool only returns a link", () => {
     ["a closed PR", () => (s.pull = pull({ state: "closed" })), "isn't an open PR"],
     ["another base branch", () => (s.pull = pull({ base: { ref: "release" } })), "default branch"],
     ["a pending check", () => (s.checkRuns = [{ id: 1, name: "ci", status: "in_progress", conclusion: null }]), "still running"],
-    ["a failed check", () => (s.checkRuns = [{ id: 1, name: "ci", status: "completed", conclusion: "failure" }]), "didn't pass"],
+    ["the factory CI not yet run, with another check green", () => ((s.checkRuns = [{ id: 1, name: "lint", status: "completed", conclusion: "success", app: { slug: "github-actions", id: 15368 } }]), (s.rules = [])), "still running"],
+    ["a required check reported by another App", () => (s.checkRuns = [{ id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "impostor", id: 7 } }]), "still running"],
+    ["a failed check", () => (s.checkRuns = [...s.checkRuns, { id: 2, name: "ci", status: "completed", conclusion: "failure" }]), "didn't pass"],
     ["a failing status", () => (s.statuses = [{ context: "ext", state: "error" }]), "didn't pass"],
-    ["no checks at all", () => (s.checkRuns = []), "No checks"],
     ["no verdict on the head", () => (s.reviews = []), "no factory review"],
     [
       "a verdict on an older head",
@@ -169,10 +177,21 @@ describe("ship: the tool only returns a link", () => {
     expect(writes).toEqual([]);
   });
 
-  it("accepts a stranger's issue that the owner started directly", async () => {
+  it("refuses a stranger's issue even if a start label looks direct (not provable until verified live)", async () => {
     s.issue7 = { number: 7, user: STRANGER, title: "x", state: "open", labels: [] };
     s.issue7Events = [{ event: "labeled", actor: { id: OWNER_ID, type: "User" }, label: { name: "factory:build" }, performed_via_github_app: null }];
-    expect((await askShip()).isError).toBe(false);
+    const r = await askShip();
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("wasn't opened by the owner");
+  });
+
+  it("refuses a repo with no factory CI checks configured on the server", async () => {
+    ({ env } = makeEnv({ PAUSE_MIRROR_URL: MIRROR }));
+    key = await registerOwnerPasskey(env, world);
+    access = (await connect(env, world, key)).access_token;
+    const r = await askShip();
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("SHIP_CI_CHECKS");
   });
 
   it("refuses while paused without reading GitHub", async () => {
@@ -274,6 +293,19 @@ describe("ship: confirming with the passkey", () => {
     expect(await attestationStatus(attestations, { repo: REPO, pr: 12, sha: OLD_SHA, rpId: "mcp.globalhost.ai", passkeys })).toEqual({ status: "other-sha" });
   });
 
+  it("removes and re-adds factory:ship when it's already on, so the label event is fresh", async () => {
+    s.labels = [SHIP_LABEL];
+    const id = linkOf((await askShip()).text);
+    const { browser, resp } = await openPage(id);
+    const data = await pageData<{ confirmation: string; options: { challenge: string } }>(resp);
+    expect((await confirm(browser, data.confirmation, data.options.challenge)).status).toBe(200);
+    expect(writes.map((w) => [w.method, w.path])).toEqual([
+      ["POST", `/repos/${REPO}/issues/12/comments`],
+      ["DELETE", `/repos/${REPO}/issues/12/labels/factory%3Aship`],
+      ["POST", `/repos/${REPO}/issues/12/labels`],
+    ]);
+  });
+
   it("refuses a replayed assertion: the challenge and the confirmation are single-use", async () => {
     const id = linkOf((await askShip()).text);
     const { browser, resp } = await openPage(id);
@@ -362,5 +394,18 @@ describe("ship: confirming with the passkey", () => {
       ["page", "ok"],
       ["confirm", "ok"],
     ]);
+  });
+});
+
+describe("ship: config", () => {
+  it("reads MERGE_APP_SLUG and SHIP_CI_CHECKS, and refuses malformed values", () => {
+    const base = makeEnv().env;
+    const cfg = loadConfig({ ...base, MERGE_APP_SLUG: "my-merge", SHIP_CI_CHECKS: JSON.stringify({ "Anlinguist/Numu-Know": ["verify"] }) });
+    expect(cfg.mergeAppSlug).toBe("my-merge");
+    expect(cfg.shipCiChecks.get("anlinguist/numu-know")).toEqual(["verify"]);
+    expect(loadConfig(base).mergeAppSlug).toBe("globalhost-merge");
+    expect(() => loadConfig({ ...base, MERGE_APP_SLUG: "Bad Slug" })).toThrow("MERGE_APP_SLUG");
+    expect(() => loadConfig({ ...base, SHIP_CI_CHECKS: "{not json" })).toThrow("SHIP_CI_CHECKS");
+    expect(() => loadConfig({ ...base, SHIP_CI_CHECKS: JSON.stringify({ [REPO]: [] }) })).toThrow("SHIP_CI_CHECKS");
   });
 });

@@ -15,6 +15,10 @@ export interface Env {
   RP_ID?: string;
   OWNER_GITHUB_ID?: string;
   BOT_LOGIN?: string;
+  /** The merge App's slug: its own merge-policy check is ignored when `ship` reads checks. */
+  MERGE_APP_SLUG?: string;
+  /** JSON `{ "owner/repo": ["check-run name", ...] }`: each repo's factory CI checks, which `ship` requires (P25-04). */
+  SHIP_CI_CHECKS?: string;
   MCP_CLIENTS?: string;
   PAUSE_MIRROR_URL?: string;
   GRANT_NOTIFY_ISSUE?: string;
@@ -64,6 +68,9 @@ export interface Config {
   rpId: string;
   ownerId: number;
   botLogin: string;
+  mergeAppSlug: string;
+  /** Lowercase `owner/repo` -> its factory CI check-run names. A repo not listed can't be shipped from here. */
+  shipCiChecks: Map<string, string[]>;
   clients: Map<string, ClientConfig>;
   pauseMirrorUrl: string | null;
   notifyIssue: { repo: string; number: number } | null;
@@ -89,6 +96,17 @@ export function loadConfig(env: Env): Config {
   if (!Number.isSafeInteger(ownerId) || ownerId <= 0) throw new ConfigError("OWNER_GITHUB_ID");
   const botLogin = env.BOT_LOGIN ?? "globalhost-ai[bot]";
   if (!/^[A-Za-z0-9-]{1,39}\[bot\]$/.test(botLogin)) throw new ConfigError("BOT_LOGIN");
+  const mergeAppSlug = env.MERGE_APP_SLUG || "globalhost-merge";
+  if (!/^[a-z0-9][a-z0-9-]{0,38}$/.test(mergeAppSlug)) throw new ConfigError("MERGE_APP_SLUG");
+  let shipCiChecks: Map<string, string[]>;
+  try {
+    const parsed = z
+      .record(z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/), z.array(z.string().min(1).max(100)).min(1).max(20))
+      .parse(JSON.parse(env.SHIP_CI_CHECKS || "{}"));
+    shipCiChecks = new Map(Object.entries(parsed).map(([k, v]) => [k.toLowerCase(), v]));
+  } catch {
+    throw new ConfigError("SHIP_CI_CHECKS");
+  }
 
   let rawClients: unknown;
   try {
@@ -154,6 +172,8 @@ export function loadConfig(env: Env): Config {
     rpId,
     ownerId,
     botLogin,
+    mergeAppSlug,
+    shipCiChecks,
     clients,
     pauseMirrorUrl,
     notifyIssue,

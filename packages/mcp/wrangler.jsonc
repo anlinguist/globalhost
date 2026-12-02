@@ -19,6 +19,11 @@
     "RP_ID": "mcp.globalhost.ai",
     "OWNER_GITHUB_ID": "47403803",
     "BOT_LOGIN": "globalhost-ai[bot]",
+    // The merge App (ADR-0025): its own globalhost/merge-policy check is ignored when `ship` reads checks.
+    "MERGE_APP_SLUG": "globalhost-merge",
+    // Each product's factory CI check-run names, required on the head before `ship` offers a confirmation. A repo
+    // not listed can't be shipped from here. Keep in step with `ci-checks` in that repo's globalhost-ship.yml.
+    "SHIP_CI_CHECKS": "{}",
     // Pre-registered OAuth clients. No dynamic registration: a client or redirect URI not listed here is
     // refused before any sign-in. Claude's hosted apps (web, desktop, mobile) share this one callback.
     "MCP_CLIENTS": "{\"claude-ai\":{\"name\":\"Claude\",\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]}}",
