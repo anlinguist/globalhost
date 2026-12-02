@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), and `ship` (P25-04), which only returns a confirmation link that the owner completes with their passkey.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), and `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey.
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -73,9 +73,9 @@ Results are fixed text with numbers only. No title, body or GitHub-returned text
 
 GitHub records `performed_via_github_app` on everything these tools write. The dispatcher reads it back and stamps `provenance` on the run, so the factory runs the work (the sender is the owner) but marks it tainted: it is never auto-merged (ADR-0015 §7).
 
-### Ship (P25-04, ADR-0021 §6, ADR-0025)
+### Ship (P25-04, ADR-0021 §6, ADR-0025 §4)
 
-`ship(repo, pr)` never ships. It runs the write guards (strict input, pause, sign-in, product), then checks the ADR-0021 §6 conditions, and returns a link to `/ship/<id>`. The link is a 32-byte random ID, works for 10 minutes and works once. The conditions:
+`ship(repo, pr)` never ships. It runs the write guards (strict input, pause, sign-in, product), then checks the ADR-0021 §6 conditions, and returns a link to the static ship page, `https://ship.globalhost.ai/#v=1&repo=…&pr=…&sha=…&iat=…&nonce=…&cred=…`. This Worker doesn't serve that page: it's `ship-page/` in this repo, published to GitHub Pages from `main` only. The link works for 10 minutes and works once. The conditions:
 - an open, non-draft PR into the default branch;
 - from a same-repo `factory/issue-<n>` branch opened by `globalhost-ai[bot]`;
 - for an issue the owner or the bot opened, or one an owner started with a start label applied directly;
@@ -83,30 +83,28 @@ GitHub records `performed_via_github_app` on everything these tools write. The d
 - every check run and commit status on the head passed, and there is at least one;
 - the bot's review on that head has no escalations.
 
-`ship` is limited to 5 an hour. The tool makes no GitHub write.
+`ship` is limited to 5 an hour, and refuses while `SHIP_PASSKEYS` is empty. The tool makes no GitHub write. It records the pending link in the Durable Object, keyed by its nonce: repo, PR, head SHA and issue time.
 
-The page reads everything again, and refuses if the head moved since `ship` was called. It shows:
-- the PR title, sanitized, escaped and boxed as text the owner didn't write (never in the page title or a link);
-- the head SHA, the diffstat, the check count, the verdict and the preview hosts.
+The ship page shows the repo, the PR number and the full head SHA. For a public repo it also shows the PR's title and GitHub's current head for it, as text. It computes the WebAuthn challenge from exactly those values (core `shipChallengeMessage`) and asks for the **ship passkey** (RP ID `ship.globalhost.ai`, user verification required). It refuses a link older than 10 minutes or from the future, and posts only to `https://mcp.globalhost.ai/ship/confirm`, which is written into the page.
 
-Its passkey challenge is the SHA-256 of the repo, PR, head SHA, issue time and a nonce. It's stored in the Durable Object, bound to that confirmation, single-use and valid for 5 minutes.
+`POST /ship/confirm` (20 requests per 10 minutes per IP) then:
+1. refuses any `Origin` but `SHIP_ORIGIN` (`https://ship.globalhost.ai`). CORS headers, and the `OPTIONS` preflight, are for that origin alone, never with credentials;
+2. requires the posted repo, PR, head SHA, issue time and nonce to equal the pending link exactly, and the link to be under 10 minutes old;
+3. requires the assertion's challenge to be the page's computation over those fields, made on the ship page's origin, not in a cross-origin frame;
+4. verifies the assertion for the RP ID `ship.globalhost.ai` against the public key in `SHIP_PASSKEYS`, with user verification required. This server's own `/setup` passkey (RP ID `mcp.globalhost.ai`) approves OAuth consent only and is never accepted here;
+5. checks every condition again, including that the head hasn't moved and that the factory isn't paused;
+6. uses up the link and one write from the shared budget;
+7. makes exactly two writes as the owner: a comment carrying the assertion (`<!-- globalhost:ship … -->`), then the `factory:ship` label.
 
-`POST /ship/confirm` (same origin only, 20 requests per 10 minutes per IP) then:
-1. takes the challenge, so a replayed, expired or other confirmation's challenge is refused;
-2. verifies the assertion with user verification required;
-3. checks every condition again, including that the head is still the one shown and that the factory isn't paused;
-4. uses up the link and one write from the shared budget;
-5. makes exactly two writes as the owner: a comment carrying the assertion (`<!-- globalhost:ship … -->`), then the `factory:ship` label.
+The ship action (`globalhost-ship.yml`, P2-04) verifies that assertion against the same public key, written in its workflow file (`owner-passkeys`), for `passkey-rp-id: ship.globalhost.ai`, and merges through the `globalhost-merge` App once checks pass. A prompt-injected model can at most produce a link. A stolen owner token can label, but it can't sign.
 
-The ship action (`globalhost-ship.yml`, P2-04) verifies that assertion against the public key written in its workflow file and merges through the `globalhost-merge` App once checks pass. A prompt-injected model can at most produce a link. A stolen owner token can label, but it can't sign, and the ship action refuses a label made through this App without a valid attestation for that head.
-
-**A compromised Worker is not covered.** It serves the page and its script and chooses the challenge, so any passkey ceremony on this origin (a ship confirmation or the consent page) can be made to sign a different open, green, reviewed factory head, which it could then label within 15 minutes. ADR-0025 §4 records the fix as an open option for the owner: a separate RP ID on an immutable page that computes the challenge from what it displays.
+**A compromised Worker can't choose what the passkey signs.** It doesn't serve the ship page, and a page can use only its own host or a registrable-domain suffix of it as the RP ID: `mcp.globalhost.ai` and the preview hosts can claim `globalhost.ai`, never `ship.globalhost.ai`. The page publishes no related-origins file. What a compromised Worker can do is send the owner a link for another open, green, reviewed factory head. The page shows that head, so read the repo, PR number and SHA before confirming. Residual risks are in ADR-0025 §4: whoever can publish the page (GitHub Pages, this repo's `main`, the owner's GitHub account) and DNS for `globalhost.ai`.
 
 If `factory:ship` is already on the PR, confirming removes and re-adds it, so the ship action sees a fresh label event after the attestation. `ship` also requires the repo's factory CI checks (`SHIP_CI_CHECKS` in `wrangler.jsonc`, `{ "owner/repo": ["<check-run name>", …] }`; a repo not listed can't be shipped from here) and the ruleset's required contexts, from the App a rule names. Only an issue the owner or the factory bot opened counts as owner-originated here: no start label counts as proof the owner started a stranger's issue until `performed_via_github_app` is verified on label events. `MERGE_APP_SLUG` (default `globalhost-merge`) names the merge App, whose own check is ignored.
 
-The `status` tool prints the passkey's public key, as the JSON to paste into `globalhost-ship.yml` (`owner-passkeys`). It's a public value. Paste it by hand: the ship action must never fetch it from this server.
+The `status` tool lists the configured ship passkey's credential ID, so you can compare it with your authenticator. It never prints a key to copy: the public key comes from the ship page's `/register`.
 
-Logs carry the fixed fields only (event `ship`, step `page`/`confirm`, repo, number, outcome, reason): never the title, a token or the assertion.
+Logs carry the fixed fields only (event `ship`, step `confirm`/`preflight`, repo, number, outcome, reason): never the title, a token, the nonce or the assertion.
 
 ### Pause mirror
 
@@ -151,8 +149,27 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
    - `PAUSE_MIRROR_URL` is set to `https://storage.googleapis.com/globalhost-public/pause.json`. It works once `pulumi up` has created the bucket and you've run `globalhost resume` (see "Pause mirror").
 4. **Deploy:** from the repo root run `pnpm i && pnpm build`, then from `packages/mcp` run `npx wrangler@4.162.0 deploy`. The `custom_domain` route creates the `mcp.globalhost.ai` DNS record and certificate on the `globalhost.ai` zone. The preview router's `*.globalhost.ai/*` route must not catch this host (see `packages/preview-router/README.md`, "Other hosts on the zone"): a custom domain takes precedence over a wildcard route, but check it after deploying.
 5. **Register the passkey:** open `https://mcp.globalhost.ai/setup` on the phone, enter `SETUP_SECRET`, sign in with GitHub, and create the passkey. Registration then closes.
-6. **For `ship`** (P25-04): right after registering the passkey at `/setup` (step 5), call `status` and copy the `owner-passkeys` value somewhere safe, before anything else uses the server. Check that its `id` matches the credential ID your authenticator lists for `mcp.globalhost.ai` (trust on first use: a key copied later could have been swapped by a compromised Worker). Once the ship action is set up in the product repo (`infra/factory/README.md`, "Merge App"), paste it into that repo's `globalhost-ship.yml` and merge that, and add the repo's factory CI check names to `SHIP_CI_CHECKS` in `wrangler.jsonc`. Until then, ships confirmed here are refused. Keep `require-attestation: "true"` there (the default) until a real label event made through `globalhost-owner` has shown `performed_via_github_app` (PLAN P25-03).
+6. **For `ship`** (P25-04, ADR-0025 §4), once the ship page is live (see "Ship page" below):
+   1. open `https://ship.globalhost.ai/register` on the phone and create the ship passkey. The page sends nothing anywhere: it shows the credential ID and a JSON value `[{"id":…,"jwk":…}]`;
+   2. check that the credential ID matches the one your passkey manager lists for `ship.globalhost.ai`, then copy the JSON;
+   3. paste it into `SHIP_PASSKEYS` in `wrangler.jsonc` (it's a public key, safe to commit) and redeploy;
+   4. once the ship action is set up in the product repo (`infra/factory/README.md`, "Merge App"), paste the same JSON into that repo's `globalhost-ship.yml` as `owner-passkeys`, keep `passkey-rp-id: ship.globalhost.ai`, and merge that. Add the repo's factory CI check names to `SHIP_CI_CHECKS` in `wrangler.jsonc`.
+
+   Until then `ship` refuses, and the ship action counts no ship made here. The passkey from `/setup` (step 5) is for connecting clients only, and its key never goes into `owner-passkeys`. Keep `require-attestation: "true"` (the default) until a real label event made through `globalhost-owner` has shown `performed_via_github_app` (PLAN P25-03).
 7. **Add the connector** in Claude: Settings → Connectors → Add custom connector. URL: `https://mcp.globalhost.ai/mcp`. Under Advanced settings, set the OAuth Client ID to `claude-ai` and leave the secret blank. Then connect: GitHub sign-in, consent page, passkey.
+
+## Ship page
+
+`ship-page/` (repo root) is the static page where the owner's ship passkey is registered and used. `.github/workflows/ship-page.yml` publishes it to GitHub Pages on each push to `main` that touches it, or by hand. Nothing else can change it: it has no build step and loads nothing from anywhere else. Enabling it needs the owner's approval, because these are GitHub settings and a DNS change:
+
+1. **Verify the domain for Pages** (blocks another GitHub account from claiming `ship.globalhost.ai`): GitHub → Settings (your account) → Pages → Add a domain → `globalhost.ai`. Add the TXT record it shows (`_github-pages-challenge-anlinguist.globalhost.ai`) in Cloudflare DNS, then press Verify.
+2. **DNS:** in Cloudflare, add `CNAME ship → anlinguist.github.io`, **DNS only** (grey cloud, not proxied), so GitHub can issue the certificate and serve the page itself. The preview router's `*.globalhost.ai/*` route must not catch this host: with the record DNS-only, Cloudflare doesn't route the request through Workers at all.
+3. **Pages source:** the factory repo → Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+4. **Run the workflow:** Actions → `ship-page` → Run workflow (on `main`). Check that the `github-pages` environment's deployment branches allow only `main` (Settings → Environments → `github-pages`).
+5. **Custom domain:** Settings → Pages → Custom domain: `ship.globalhost.ai` → Save. Wait for the DNS check, then tick **Enforce HTTPS** once it's offered.
+6. **Check it:** `https://ship.globalhost.ai/register` loads with no console errors, and `https://ship.globalhost.ai/` without a link says the link is malformed. Then follow step 6 of the setup above.
+
+The page publishes no `/.well-known/webauthn` (related origins) file, and must never publish one: that file would let other origins use the ship passkey. A change to `ship-page/` decides what the owner's passkey signs, so review it like a change to the ship action.
 
 ## Revoke everything
 
@@ -170,4 +187,4 @@ This revokes every grant, revokes the stored GitHub token at GitHub, and deletes
 pnpm --filter @globalhost/mcp build typecheck test
 ```
 
-Tests run in Node with an in-memory Durable Object, a fake GitHub (hand-written fixtures in `test/fixtures/`), and a software passkey that produces real ES256 WebAuthn responses for SimpleWebAuthn to verify. They make no network calls. The review and run markers in the fixtures are rendered by `@globalhost/dispatch`, so a change to those formats breaks these tests.
+Tests run in Node with an in-memory Durable Object, a fake GitHub (hand-written fixtures in `test/fixtures/`), and a software passkey that produces real ES256 WebAuthn responses for SimpleWebAuthn to verify. `test/ship-page.test.ts` and `test/ship.test.ts` load the ship page's own `ship-page/ship-core.js` as-is, to hold its challenge to core's and drive a confirmation from the page through this Worker to the ship action's verifier. They make no network calls. The review and run markers in the fixtures are rendered by `@globalhost/dispatch`, so a change to those formats breaks these tests.

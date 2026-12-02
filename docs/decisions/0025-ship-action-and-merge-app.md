@@ -1,7 +1,7 @@
 # ADR-0025: The ship action, the merge App, and passkey-bound ships
 
 - Status: proposed
-- Date: 2026-12-02
+- Date: 2026-12-02 (§4 amended the same day: the owner chose to run the ship ceremony on its own RP ID, the option §4 left open)
 - Amends: ADR-0021 §6 (`approved:ship` becomes `factory:ship`; how a ship made through the MCP server is bound to the passkey) and §3 (`globalhost-owner` gains Commit statuses: read)
 - Builds: ADR-0006 §4 (ship replaces merge queue), ADR-0015 §10 (the separate merge identity)
 - Relates to: ADR-0022 §1–2 (owner-merge check, token broker)
@@ -36,18 +36,30 @@ P2-04 builds the ship action, and P25-04 lets the owner ship from the phone. Thr
 
    Owner and factory-App identities come from the workflow file (`owner-ids`, `factory-app-slug`), never from `factory.yaml` or repo variables: neither App can edit a workflow. P2-01c extends this check so it can also pass on the policy's own L3 decision.
 
-4. **Passkey-bound ships.** When the owner confirms on the MCP server's page, the WebAuthn challenge is the SHA-256 of `globalhost-ship:v1`, the repo, the PR number, the head SHA, the issue time and a nonce. The server verifies the assertion and then, as the owner, posts it in a comment (a `<!-- globalhost:ship … -->` marker), and only after that adds `factory:ship`. The ship action re-verifies the assertion itself:
-   - the signature, against the owner's passkey **public key written in `globalhost-ship.yml`** (`owner-passkeys`);
-   - the relying party hash, the origin, and the user-presence and user-verification flags;
+4. **Passkey-bound ships, on their own relying party.** The owner confirms a ship on a static page at `https://ship.globalhost.ai` (`ship-page/` in this repo: two HTML files, a stylesheet and two small script files, no build step). `.github/workflows/ship-page.yml` publishes it to GitHub Pages from `main` only. The MCP Worker never serves it. `ship` returns a link whose fragment carries the repo, PR number, head SHA, an issue time and a nonce. The page:
+   - shows the repo, the PR number and the full head SHA. For a public repo it also shows the PR's title and GitHub's current head for it, as text only, and blocks the button if that head differs;
+   - computes the WebAuthn challenge itself from those values: the SHA-256 of `globalhost-ship:v1`, the repo, PR, head SHA, issue time and nonce. Core's `shipChallengeMessage` is the definition, and a test holds the page's copy equal to it;
+   - asks for the owner's **ship passkey**, with user verification required. The owner registers it on the same page (`/register`) for the RP ID `ship.globalhost.ai`;
+   - refuses a link that's more than 10 minutes old or from the future, or that has an unknown or repeated field. It runs only on its own origin and never inside a frame;
+   - posts the assertion only to `https://mcp.globalhost.ai/ship/confirm`, an endpoint written into the page. A link can't name another.
+
+   The Worker takes that POST only from the origin `https://ship.globalhost.ai`, and answers CORS for that origin alone. It verifies the assertion for that RP ID and origin against the ship public key in its `SHIP_PASSKEYS` var. The assertion's fields must equal a pending link the Worker issued (single use, 10 minutes, head unchanged). Then it re-checks ADR-0021 §6, posts the assertion in a comment (a `<!-- globalhost:ship … -->` marker), and only after that adds `factory:ship`. The Worker's own `/setup` passkey (RP ID `mcp.globalhost.ai`) approves OAuth consent only. The ship action re-verifies the assertion itself:
+   - the signature, against the owner's ship passkey **public key written in `globalhost-ship.yml`** (`owner-passkeys`);
+   - the relying party hash and origin for `passkey-rp-id` (`ship.globalhost.ai`, the default; it refuses `mcp.globalhost.ai` and `globalhost.ai`), and the user-presence and user-verification flags;
    - the challenge, recomputed from the marker's fields, which must name this repo, PR and head.
 
-   The public key is read from the workflow file, never from the server. **What this stops:** a stolen owner token (or a compromised factory bot) can write the label and the comment, but can't sign. Replaying an attestation on another PR or head fails the challenge; replaying it on the same head re-approves only what the owner approved, and only within 15 minutes.
+   The public key is read from the workflow file, never from the server.
 
-   **What it doesn't stop: a compromised MCP Worker.** The Worker serves the confirmation page and its script, and it chooses the challenge, including the issue time. So any passkey ceremony the owner performs on `mcp.globalhost.ai` (a ship confirmation, or the consent page) can be made to sign a challenge for a different open, green, reviewed factory head. The Worker can then post that attestation and the label within the 15-minute windows. The attestation binds a ship to *a* passkey ceremony, not to what the owner saw.
+   **Why a compromised Worker can't redirect the passkey.** A browser lets a page use an RP ID only if it's the page's host or a registrable-domain suffix of it. `mcp.globalhost.ai` and every preview host (`*.globalhost.ai`) can claim `globalhost.ai`, but none of them can claim `ship.globalhost.ai`. A related-origins file (`/.well-known/webauthn`) that let another origin use this RP ID would have to be served by `ship.globalhost.ai` itself, and the page publishes none. So only the page can ask for the ship passkey, and it signs exactly what it shows. A compromised Worker can still send the owner a link for another open, green, reviewed factory head. The page then shows that head, and the owner can see it isn't the one they asked for. An assertion made in one of the Worker's own passkey ceremonies is for the wrong RP ID, so it never counts as a ship.
 
-   **Open option (owner to decide):** run the ship ceremony on a separate relying party ID, served from an immutable static page (for example, a content-addressed page outside the Worker, with its passkey registered for that RP ID only). The page computes the challenge from exactly what it displays (repo, PR, head SHA, time), so the Worker never chooses what's signed. The ship action would then pin that RP ID and origin. Until then, the protection against a compromised Worker is the ADR-0021 §6 checks, the 15-minute windows, the verdict requirement, and GitHub's notifications of the comment and label.
+   **What this stops:** a stolen owner token, a compromised factory bot or a compromised Worker can write the comment and the label. None of them can get the ship passkey's signature over a head the page didn't show the owner. Replaying an attestation on another PR or head fails the challenge. Replaying it on the same head re-approves only what the owner approved, and only within 15 minutes.
 
-   With `owner-passkeys` empty, ships through the MCP server never count, and with `require-attestation` on (the default) neither does anything else. The MCP `status` tool prints the public key to copy. The owner copies it right after registering the passkey at `/setup`, and checks that its credential ID matches the one the authenticator lists (trust on first use).
+   **Residual risks:**
+   - whoever can publish the page: GitHub Pages itself, a merged change to `ship-page/` on this repo's `main`, the `github-pages` environment, and the owner's GitHub account;
+   - DNS for `globalhost.ai`: whoever can repoint `ship` and get a certificate for it can serve a different page on that origin. Verifying the domain for GitHub Pages blocks a takeover through another GitHub account, but not a compromised DNS account;
+   - the owner has to read the page. The passkey prompt says nothing about the challenge. The page shows exactly what is signed (the repo, PR and full head SHA), and nothing it doesn't show is signed.
+
+   With `owner-passkeys` empty, ships through the MCP server never count, and with `require-attestation` on (the default) neither does anything else. The owner copies the ship passkey's `{ id, jwk }` from `/register` right after creating it (the page sends nothing anywhere). They check its credential ID against the one the authenticator lists for `ship.globalhost.ai`, then paste the same value into `owner-passkeys` and the Worker's `SHIP_PASSKEYS`. Attestations made on the Worker's earlier confirmation page (RP ID `mcp.globalhost.ai`) never count.
 
 5. **The merge App and its token.** `globalhost-merge` is a second GitHub App the owner creates. Repository permissions:
    - **Contents: write** (merge and update-branch need it);
@@ -67,8 +79,12 @@ P2-04 builds the ship action, and P25-04 lets the owner ship from the phone. Thr
 - **Known limitation: re-triggering.** The ship workflow re-runs on `globalhost-ci` completing (`workflow_run`), a push to a labelled PR, a new label, or by hand. A check from another App (or a commit status) that finishes after the last of those doesn't re-trigger it, because `check_run`/`check_suite` events from Actions don't start workflows. Re-apply `factory:ship` or run the workflow by hand.
 - The MCP server's `ship` tool only returns a confirmation URL (P25-04). A prompt-injected model can produce a URL, but it can't complete a ship. To check commit statuses before offering a ship, the `globalhost-owner` App also needs **Commit statuses: read**, a read-only addition to ADR-0021 §3.
 - Merging this changes nothing live. Without `tokenBroker.mergeAppId` there's no merge secret or broker entry. Without `GLOBALHOST_TOKEN_BROKER_URL` the step exits. Without the workflow file nothing runs.
-- Cost: one more Secret Manager secret (about $0.06 a month per active version), created only once `mergeAppId` is set. Broker requests are in Cloud Run's free tier. Ship jobs use Actions minutes: free on public repos, and each run takes a minute or two plus any polling (up to 20 minutes).
+- Cost: one more Secret Manager secret (about $0.06 a month per active version), created only once `mergeAppId` is set. Broker requests are in Cloud Run's free tier. Ship jobs use Actions minutes: free on public repos, and each run takes a minute or two plus any polling (up to 20 minutes). The ship page is on GitHub Pages, free for a public repo, plus one DNS record.
+- ADR-0024 §5's related-origins file on `mcp.globalhost.ai` covers the consent passkey only. The PWA ships by opening the ship page, never by asking for the ship passkey itself.
+- The ship page changes only through a reviewed PR to `ship-page/`. Such a PR deserves the same care as a change to the ship action: it decides what the owner's passkey signs.
 - Not verified live:
+  - the ship page on real devices: registering and confirming with a synced passkey on iOS and Android, the CSP (including Trusted Types) in Safari and Chrome, and the cross-origin POST to the Worker;
+  - GitHub Pages serving `ship.globalhost.ai` with HTTPS enforced (owner setup in `packages/mcp/README.md`, "Ship page");
   - that label events made with the `globalhost-owner` user token carry `performed_via_github_app` (PLAN P25-03). A missing field counts as made through an App. But if GitHub returns `null` for such events, a stolen owner token's label would read as direct. That's why `require-attestation` defaults to `"true"`: every ship then needs the passkey, including labels applied on GitHub, and no start label counts as proof that an owner started a stranger's issue;
   - the repository activity API's shape for `push` and `force_push` entries;
   - that `PUT …/merge` with the merge App's token succeeds under the ruleset.
