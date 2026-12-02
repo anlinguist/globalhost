@@ -224,11 +224,18 @@ const isFailure = (x: unknown): x is Failure => typeof x === "object" && x !== n
 interface Progress {
   commented: boolean;
 }
-const PARTIAL = "The passkey confirmation comment was posted, but factory:ship wasn't applied, so nothing will merge. Ask for ship again.";
+/**
+ * After the attestation comment, a failure can't say whether factory:ship ended up on the PR: the POST may have landed
+ * with its response lost, or a DELETE may have left the old label on. Either way only the confirmed head can merge.
+ */
+const PARTIAL =
+  "The passkey confirmation comment was posted, but applying factory:ship failed or couldn't be confirmed. Check the PR: if factory:ship is on, the ship action merges the confirmed commit once its checks pass; if it isn't, nothing will merge, so ask for ship again.";
 
 async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => Promise<T>, progress?: Progress): Promise<T | Failure> {
   const fail = (reason: string, detail: string, status: number): Failure =>
-    progress?.commented ? { failed: true, reason, detail: `${detail.replace(/ ?Nothing was changed\.$/, "")} ${PARTIAL}`.trim(), status } : { failed: true, reason, detail, status };
+    progress?.commented
+      ? { failed: true, reason, detail: reason === "github_401" ? `GitHub no longer accepts the server's sign-in; open ${ctx.cfg.origin}/signin before shipping again. ${PARTIAL}` : PARTIAL, status }
+      : { failed: true, reason, detail, status };
   const tok = await ownerToken(ctx);
   if (!tok.ok) return fail("signed_out", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
   try {
