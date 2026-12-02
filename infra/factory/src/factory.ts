@@ -7,6 +7,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js";
+import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createPreviews } from "./previews.js";
@@ -220,7 +221,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
       project,
       accountId: "globalhost-gh-dispatch",
       displayName: "globalhost dispatcher (product repos' globalhost.yml)",
-      description: "Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs, the App key.",
+      description: `Kill switch/spend/locks in globalhost-control, run artifacts in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
     },
     afterApis,
   );
@@ -272,19 +273,25 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     },
     afterApis,
   );
+  // ── Token broker (ADR-0022 §2): mints per-repository, per-job tokens; the key's only reader once the flag is on ──
+  const brokerIdentity = createTokenBrokerIdentity(config, afterApis);
+  // The direct readers, until the owner flips removeDirectAppKeyAccess after verifying the broker. The reviewer mints
+  // only REVIEW_PERMISSIONS tokens with it, but the key itself can mint any of the App's permissions: that scoping is
+  // self-restraint in trusted code (ADR-0018), which is what the broker replaces.
+  const directReaders = config.removeDirectAppKeyAccess ? [] : reviewer ? [ghDispatchMember, reviewer.member] : [ghDispatchMember];
+  const appKeyReaders = brokerIdentity ? [brokerIdentity.member, ...directReaders] : directReaders;
   // Authoritative: this is the secret's entire IAM policy, so nothing else can be granted on it
   // out of band without showing up as drift.
-  new gcp.secretmanager.SecretIamPolicy("github-app-key-policy", {
+  const appKeyPolicy = new gcp.secretmanager.SecretIamPolicy("github-app-key-policy", {
     project,
     secretId: appKey.secretId,
     policyData: pulumi.jsonStringify({
-      // The reviewer mints only REVIEW_PERMISSIONS tokens with it, but the key itself can mint any of the App's
-      // permissions: that scoping is self-restraint in trusted code (ADR-0018).
-      bindings: [
-        { role: "roles/secretmanager.secretAccessor", members: reviewer ? [ghDispatchMember, reviewer.member] : [ghDispatchMember] },
-      ],
+      bindings: [{ role: "roles/secretmanager.secretAccessor", members: appKeyReaders }],
     }),
   });
+  const broker = brokerIdentity
+    ? createTokenBrokerService({ config, identity: brokerIdentity, appKeySecretId: appKey.secretId, dependsOn: [appKeyPolicy] })
+    : undefined;
 
   // ── Budget → Pub/Sub → budget-pause function ───────────────────────────────────────────────────
   const budgetTopic = new gcp.pubsub.Topic(
@@ -529,5 +536,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     nightlyWorkloadIdentityProvider: nightly.workloadIdentityProvider,
     cleanupServiceAccount: cleanup.serviceAccount,
     cleanupWorkloadIdentityProvider: cleanup.workloadIdentityProvider,
+    tokenBrokerUrl: broker?.url,
+    tokenBrokerServiceAccount: broker?.serviceAccount,
   };
 }

@@ -22,7 +22,8 @@ import {
 } from "@globalhost/runner";
 import { z } from "zod";
 import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, type AccessToken } from "./gcp.js";
-import { CommentSchema, GitHubClient, GitHubError, installationToken, latestMarker, listComments } from "./github.js";
+import { brokerInstallationToken, brokerUrl } from "./broker.js";
+import { CommentSchema, GitHubClient, GitHubError, PUBLISH_PERMISSIONS, installationToken, latestMarker, listComments } from "./github.js";
 import { githubSnapshot, profileRunSettings } from "./profile-settings.js";
 import { runProvenance } from "./provenance.js";
 import { LABELS, publish } from "./publish.js";
@@ -189,11 +190,15 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
 
   const gcpToken = deps.gcpToken ?? gcloudAccessToken;
   const control = new ControlPlane(new ObjectStore(gcpToken, deps.fetchImpl));
-  // Installation tokens last an hour and runs can take longer, so mint one whenever we write.
+  // Installation tokens last an hour and runs can take longer, so mint one whenever we write. From the token broker
+  // when GLOBALHOST_TOKEN_BROKER_URL is set (ADR-0022), else from the App key directly (until the owner switches).
+  const broker = brokerUrl(env);
   const writer = async () => {
     const token = deps.appToken
       ? await deps.appToken(repo)
-      : await installationToken(need(env, "GLOBALHOST_APP_ID"), await accessSecret(gcpToken, "github-app-key", deps.fetchImpl), repo, deps.fetchImpl);
+      : broker
+        ? await brokerInstallationToken({ url: broker, job: "dispatch", expected: PUBLISH_PERMISSIONS, env, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+        : await installationToken(need(env, "GLOBALHOST_APP_ID"), await accessSecret(gcpToken, "github-app-key", deps.fetchImpl), repo, deps.fetchImpl);
     return { gh: new GitHubClient(token, deps.fetchImpl), token };
   };
   const refuse = async (target: number, text: string) => {

@@ -6,7 +6,8 @@
 # Repo variables (identifiers, not secrets): GLOBALHOST_REVIEW_WIF_PROVIDER, GLOBALHOST_REVIEW_SA (the review identity,
 # bound to this workflow on the default branch in the `globalhost-review` environment), GLOBALHOST_APP_ID,
 # GLOBALHOST_APP_SLUG, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_WORKSPACE_ID, and the review's own Anthropic federation
-# rule: ANTHROPIC_REVIEW_FEDERATION_RULE_ID, ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID.
+# rule: ANTHROPIC_REVIEW_FEDERATION_RULE_ID, ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID. Optional: GLOBALHOST_TOKEN_BROKER_URL (when set,
+# the review-scoped App token comes from the token broker for this job's OIDC token instead of from the App key; ADR-0022).
 name: globalhost-review
 
 on:
@@ -91,7 +92,7 @@ jobs:
       issues: read # the factory issue (the PR's spec)
       pull-requests: read
       actions: read # CI jobs, log tails and the `smoke` artifact
-      id-token: write # WIF: GCP as the review identity, Anthropic via the review's own federation rule
+      id-token: write # WIF: GCP as the review identity, Anthropic via the review's own federation rule, the token broker
     steps:
       # The review's deadline is this job's start plus its timeout (packages/dispatch README, "Timeouts"). A step
       # output rather than the job environment file, so nothing later in the job can be changed through it.
@@ -111,6 +112,7 @@ jobs:
           GLOBALHOST_JOB_TIMEOUT_MINUTES: ${{ needs.gate.outputs.timeout }}
           GLOBALHOST_APP_ID: ${{ vars.GLOBALHOST_APP_ID }}
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
+          GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_REVIEW_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID }}

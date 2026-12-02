@@ -40,7 +40,8 @@ import {
 } from "@globalhost/runner";
 import { githubIdEnv, loadConfig, type DispatchDeps, type Env } from "./dispatch.js";
 import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, reviewArchivePrefix, reviewRecordPath, type ReviewHead } from "./gcp.js";
-import { GitHubClient, GitHubError, reviewInstallationToken } from "./github.js";
+import { brokerInstallationToken, brokerUrl } from "./broker.js";
+import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken } from "./github.js";
 import { githubSnapshot, profileRunSettings, type RunSettings } from "./profile-settings.js";
 import { decideReview, REVIEW_LABEL, type ReviewTarget } from "./review-gate.js";
 import { INPUTS_TIMEOUT_MS, readCiScreenshots, readCiSummary, readDiff, UNKNOWN_PATCH_ID, type CiSummary, type DiffInfo, type Screenshots } from "./review-inputs.js";
@@ -166,6 +167,8 @@ export async function reviewStep(deps: ReviewDeps): Promise<ReviewStepResult> {
   // The review-scoped token, minted before claiming and reused until it's REVIEW_TOKEN_REUSE_MS old (installation
   // tokens last an hour; a review can run for limits.perRunMinutes), then minted again.
   let minted: { client: GitHubClient; at: number } | undefined;
+  // From the token broker when GLOBALHOST_TOKEN_BROKER_URL is set (ADR-0022), else from the App key directly.
+  const broker = brokerUrl(env);
   const writer = async () => {
     if (minted && now() - minted.at < REVIEW_TOKEN_REUSE_MS) return minted.client;
     const at = now();
@@ -173,9 +176,12 @@ export async function reviewStep(deps: ReviewDeps): Promise<ReviewStepResult> {
     try {
       token = deps.reviewToken
         ? await deps.reviewToken(repo)
-        : await reviewInstallationToken(need(env, "GLOBALHOST_APP_ID"), await accessSecret(gcpToken, "github-app-key", deps.fetchImpl), repo, deps.fetchImpl);
+        : broker
+          ? await brokerInstallationToken({ url: broker, job: "review", expected: REVIEW_PERMISSIONS, env, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+          : await reviewInstallationToken(need(env, "GLOBALHOST_APP_ID"), await accessSecret(gcpToken, "github-app-key", deps.fetchImpl), repo, deps.fetchImpl);
     } catch (err) {
-      throw new Error(`can't mint the review App token for ${repo} (App key readable? App installed on the repo?): ${(err as Error).message}`, { cause: err });
+      const hint = broker ? "token broker deployed and listing this repo's review job?" : "App key readable? App installed on the repo?";
+      throw new Error(`can't mint the review App token for ${repo} (${hint}): ${(err as Error).message}`, { cause: err });
     }
     minted = { client: new GitHubClient(token, deps.fetchImpl), at };
     return minted.client;

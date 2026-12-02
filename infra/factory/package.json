@@ -11,12 +11,14 @@
   },
   "dependencies": {
     "@globalhost/preview-router": "workspace:*",
+    "@globalhost/token-broker": "workspace:*",
     "@pulumi/cloudflare": "6.22.1",
     "@pulumi/gcp": "10.1.1",
     "@pulumi/pulumi": "3.268.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@globalhost/dispatch": "workspace:*",
     "@google-cloud/functions-framework": "5.0.5",
     "yaml": "2.9.1"
   }

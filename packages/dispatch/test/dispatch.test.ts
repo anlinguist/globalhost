@@ -98,6 +98,54 @@ describe("dispatch step refusals", () => {
     expect(cloud.comments).toEqual([{ issue: 12, body: expect.stringContaining("paused") }]);
   });
 
+  it("writes with a broker token when GLOBALHOST_TOKEN_BROKER_URL is set, never reading the App key", async () => {
+    const cloud = new FakeCloud();
+    cloud.objects.set("globalhost-control/state.json", { body: '{"paused":true}', generation: 1 });
+    const broker = "https://broker.example.run.app";
+    cloud.raw.set("GET https://oidc.example/token?audience=globalhost-token-broker", () => Response.json({ value: "oidc" }));
+    cloud.raw.set(`POST ${broker}/token`, () =>
+      Response.json({ token: "broker-token", expires_at: "x", permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read" }, repository_id: "338675328", job: "dispatch" }),
+    );
+    const d = deps(cloud, {
+      ...env,
+      GLOBALHOST_TOKEN_BROKER_URL: broker,
+      GITHUB_REPOSITORY_ID: "338675328",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "bearer",
+    });
+    delete d.appToken;
+    expect(await dispatchStep(d)).toBeUndefined();
+    expect(cloud.comments).toEqual([{ issue: 12, body: expect.stringContaining("paused") }]);
+    const paths = cloud.calls.map((c) => c.path);
+    expect(paths).toContain(`${broker}/token`);
+    expect(paths.some((p) => p.includes("secretmanager") || p.includes("/access_tokens"))).toBe(false);
+  });
+
+  it("fails, without falling back to the App key, when the broker refuses the dispatch job", async () => {
+    const cloud = new FakeCloud();
+    cloud.objects.set("globalhost-control/state.json", { body: '{"paused":true}', generation: 1 });
+    const broker = "https://broker.example.run.app";
+    cloud.raw.set("GET https://oidc.example/token?audience=globalhost-token-broker", () => Response.json({ value: "oidc" }));
+    cloud.raw.set(`POST ${broker}/token`, () => Response.json({ error: "not_allowed" }, { status: 403 }));
+    // The key would be readable: the point is that it's never asked for.
+    cloud.raw.set("GET https://secretmanager.googleapis.com/v1/projects/globalhost-factory/secrets/github-app-key/versions/latest:access", () =>
+      Response.json({ payload: { data: "" } }),
+    );
+    const d = deps(cloud, {
+      ...env,
+      GLOBALHOST_APP_ID: "123",
+      GLOBALHOST_TOKEN_BROKER_URL: broker,
+      GITHUB_REPOSITORY_ID: "338675328",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "bearer",
+    });
+    delete d.appToken;
+    await expect(dispatchStep(d)).rejects.toThrow("token broker refused the dispatch job: HTTP 403");
+    const paths = cloud.calls.map((c) => c.path);
+    expect(paths.some((p) => p.includes("secretmanager") || p.includes("/access_tokens"))).toBe(false);
+    expect(cloud.comments).toEqual([]);
+  });
+
   it("fails closed on a corrupt kill switch", async () => {
     const cloud = new FakeCloud();
     cloud.objects.set("globalhost-control/state.json", { body: "{nope", generation: 1 });

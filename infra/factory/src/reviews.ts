@@ -112,7 +112,7 @@ export function createReviewer({ config, pool, control, runs, controlStateObject
       project,
       accountId: REVIEW_ACCOUNT_ID,
       displayName: "globalhost reviewer (product repos' globalhost-review.yml)",
-      description: "Review claims/ledgers and spend in globalhost-control, review archives in globalhost-runs, the App key.",
+      description: `Review claims/ledgers and spend in globalhost-control, review archives in globalhost-runs${config.removeDirectAppKeyAccess ? "; App tokens come from the token broker" : ", the App key"}.`,
     },
     afterApis,
   );

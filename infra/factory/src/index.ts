@@ -45,6 +45,8 @@ const config = parseFactoryConfig({
   ...(cfg.get("reviewEnvironment") ? { reviewEnvironment: cfg.get("reviewEnvironment") } : {}),
   previewActorIds: cfg.getObject("previewActorIds") ?? [],
   ...(cfg.get("accessGuardImage") ? { accessGuardImage: cfg.get("accessGuardImage") } : {}),
+  ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
+  removeDirectAppKeyAccess: cfg.getBoolean("removeDirectAppKeyAccess") ?? false,
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));
@@ -78,3 +80,5 @@ export const nightlyServiceAccount = out.nightlyServiceAccount;
 export const nightlyWorkloadIdentityProvider = out.nightlyWorkloadIdentityProvider;
 export const cleanupServiceAccount = out.cleanupServiceAccount;
 export const cleanupWorkloadIdentityProvider = out.cleanupWorkloadIdentityProvider;
+export const tokenBrokerUrl = out.tokenBrokerUrl;
+export const tokenBrokerServiceAccount = out.tokenBrokerServiceAccount;

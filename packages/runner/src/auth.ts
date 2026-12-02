@@ -61,14 +61,21 @@ export function googleImpersonatedIdentity(serviceAccountEmail: string, fetchImp
   };
 }
 
-/** Dispatcher runs: the GitHub Actions OIDC token of the job (needs `permissions: id-token: write`). */
-export function githubActionsIdentity(env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): IdentityTokenSource {
+/**
+ * Dispatcher runs: the GitHub Actions OIDC token of the job (needs `permissions: id-token: write`). The audience is
+ * Anthropic's unless given (the token broker's, for App installation tokens; ADR-0022).
+ */
+export function githubActionsIdentity(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  audience: string = ANTHROPIC_AUDIENCE,
+): IdentityTokenSource {
   return async () => {
     const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
     const bearer = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     if (!url || !bearer) throw new Error("no GitHub Actions OIDC token available (is id-token: write set?)");
     const target = new URL(url);
-    target.searchParams.set("audience", ANTHROPIC_AUDIENCE);
+    target.searchParams.set("audience", audience);
     const resp = await fetchImpl(target, { headers: { authorization: `Bearer ${bearer}` } });
     if (!resp.ok) throw new Error(`GitHub OIDC token request failed: HTTP ${resp.status}`);
     const body = (await resp.json()) as { value?: unknown };
