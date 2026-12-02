@@ -224,8 +224,9 @@ The owner wants to use the factory from a phone, through agents they already pay
 - P25-03 MCP write tools `file_idea`/`plan`/`build`/`steer`/`discard`, the public pause mirror, rate limits, and the ADR-0015 §7 taint rule for `performed_via_github_app`.
 
   AC: an owner label set through the server passes the trust gate; a run is refused while paused; the merge policy marks server-written text as tainted (tests).
+  - Record a real `labeled` event from `globalhost-owner` as a fixture and confirm the `performed_via_github_app` field before P2-04 relies on taint (`packages/dispatch/src/provenance.ts`).
 
-  **Status:** code in, not deployed (needs P25-02 deployed, then `pulumi up` for `globalhost-public`, `PAUSE_MIRROR_URL` set, and the pause mirror resumed by hand; `packages/mcp/README.md`). The merge policy itself is P2-04: runs record `provenance`, and `taintAllowsAutoMerge` in core refuses tainted chains.
+  **Status:** code in, not deployed (needs P25-02 deployed, then `pulumi up` for `globalhost-public`, `PAUSE_MIRROR_URL` set, and `globalhost resume` run once; `packages/mcp/README.md`). The merge policy itself is P2-04: runs record `provenance`, and `taintAllowsAutoMerge` in core refuses tainted chains.
 - P25-04 `ship` with out-of-band passkey confirmation and the ADR-0021 §6 checks.
 
   AC:

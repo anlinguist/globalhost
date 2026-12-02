@@ -214,7 +214,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     });
     await gh.request("POST", `/repos/${repo}/issues/${issue}/labels`, { labels: [LABELS.failed] });
   };
-  if (await control.paused()) return refuse(target, "the factory is paused (`globalhost resume` to continue). Nothing ran.");
+  if (await control.paused()) return refuse(target, "the factory is paused, so nothing ran. The owner restarts it with `globalhost resume` (run locally with gcloud access to the factory project), then re-applies the label or comments again.");
   const spent = await control.spentTodayUsd(repo);
   if (spent + config.limits.perRunUsd > config.limits.dailyUsd) {
     return refuse(target, `today's budget for this repo is used up ($${spent.toFixed(2)} of $${config.limits.dailyUsd}). Nothing ran; try again tomorrow or raise \`limits.dailyUsd\`.`);

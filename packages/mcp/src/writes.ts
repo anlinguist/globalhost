@@ -7,15 +7,17 @@
 //   1. strict input (zod, size limits, no control characters);
 //   2. the public pause mirror says `paused: false` (missing, unreadable or malformed counts as paused, §7);
 //   3. the owner's GitHub token is valid;
-//   4. the repo is a product: the App is installed on it (a user-to-server token sees nothing else) and its
-//      default branch has a readable factory.yaml;
-//   5. the target fits the tool: plan/build on open issues; steer/discard only on open factory issues or PRs;
+//   4. the repo is a product: it's in the owner's globalhost-owner installation repository list, and its
+//      default branch has a valid factory.yaml (reading the file alone isn't proof: public repos are readable);
+//   5. the target fits the tool: plan/build on open issues the owner or the bot opened, or that an owner put in the
+//      factory; steer/discard only on open factory issues or PRs; title and bodies defanged (no mentions or
+//      cross-repo references);
 //   6. the shared write budget (30 an hour, in the Durable Object, §8);
 //   7. exactly one GitHub write.
 // Results are fixed text with numbers only: nothing GitHub returns, and none of the input text, is echoed.
 import { z } from "zod";
 import { FACTORY_BRANCH, readFactoryYaml } from "./factory.js";
-import { GitHubReader, IssueSchema, PullSchema } from "./github.js";
+import { GitHubReader, IssueSchema, PullSchema, TokenExpiredError } from "./github.js";
 import type { Ctx } from "./oauth.js";
 
 export const WRITES_PER_HOUR = 30;
@@ -125,12 +127,79 @@ export async function assertNotPaused(ctx: Ctx): Promise<void> {
   if (paused) throw new WriteRefused("paused", "The factory is paused. Nothing was changed.");
 }
 
-/** The repo is installed for the App and has a valid factory.yaml on its default branch. */
+const NOT_A_PRODUCT = "That repo isn't a product: it isn't in the globalhost-owner App's installation, or it has no valid factory.yaml.";
+const Installations = z.object({ installations: z.array(z.object({ id: z.number().int() })) });
+const InstallationRepos = z.object({ total_count: z.number().int(), repositories: z.array(z.object({ full_name: z.string() })) });
+
+/**
+ * The repo is in the owner's globalhost-owner installation and has a valid factory.yaml. Reading factory.yaml
+ * alone isn't enough: a user-to-server token can also read public repos the App isn't installed on, so the repo
+ * must appear in the installation's repository list (user-to-server: only this App's installations).
+ */
 async function assertProduct(gh: GitHubReader, repo: string): Promise<void> {
-  const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
-  if (yaml === undefined || !readFactoryYaml(yaml)) {
-    throw new WriteRefused("not_a_product", "That repo isn't a product: the globalhost-owner App can't see it, or it has no valid factory.yaml.");
+  const want = repo.toLowerCase();
+  let installed = false;
+  const inst = await gh.get("/user/installations?per_page=100", Installations);
+  search: for (const i of inst.installations.slice(0, 3)) {
+    for (let page = 1; page <= 3; page++) {
+      const batch = await gh.get(`/user/installations/${i.id}/repositories?per_page=100&page=${page}`, InstallationRepos);
+      if (batch.repositories.some((r) => r.full_name.toLowerCase() === want)) {
+        installed = true;
+        break search;
+      }
+      if (batch.repositories.length < 100) break;
+    }
   }
+  if (!installed) throw new WriteRefused("not_installed", NOT_A_PRODUCT);
+  const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
+  if (yaml === undefined || !readFactoryYaml(yaml)) throw new WriteRefused("not_a_product", NOT_A_PRODUCT);
+}
+
+const ZWJ = String.fromCharCode(0x200d);
+
+/**
+ * Text the owner's GitHub account will post, made inert outward: no @mentions (users, teams, or `repo@sha`
+ * commit references), no cross-repo `owner/repo#N` references, and no github.com issue, PR or commit URLs, any
+ * of which would notify someone or backlink another repo as the owner. A zero-width joiner breaks each while
+ * keeping it readable. Same-repo `#N` references stay live.
+ */
+export function defang(text: string): string {
+  return text
+    .replace(/@(?=[A-Za-z0-9_-])/g, `@${ZWJ}`)
+    .replace(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(?=\d)/g, `$1#${ZWJ}`)
+    .replace(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(GH-)(?=\d)/gi, `$1$2${ZWJ}`)
+    .replace(/github\.com(?=\/)/gi, `github${ZWJ}.com`);
+}
+
+const EventsSchema = z.array(
+  z.object({ event: z.string(), actor: z.object({ id: z.number().int(), type: z.string() }).nullable(), label: z.object({ name: z.string() }).optional() }),
+);
+
+/**
+ * plan/build only on an issue the factory may act on: opened by the owner (by id, type User) or by the factory's
+ * bot, or carrying a factory label that an owner applied (read from the issue's events). A stranger's issue
+ * can't be fed to the planner or builder through this server.
+ */
+async function assertPlannable(ctx: Ctx, gh: GitHubReader, repo: string, issue: z.infer<typeof IssueSchema>): Promise<void> {
+  const u = issue.user;
+  if (u && u.type === "User" && u.id === ctx.cfg.ownerId) return;
+  if (u && u.type === "Bot" && u.login === ctx.cfg.botLogin) return;
+  const current = new Set(labelNames(issue.labels).filter((l) => FACTORY_ISSUE_LABELS.has(l)));
+  if (current.size > 0) {
+    for (let page = 1; page <= 3; page++) {
+      // Events that can't be read refuse, like missing ones.
+      const events = await gh.get(`/repos/${repo}/issues/${issue.number}/events?per_page=100&page=${page}`, EventsSchema).catch((err: unknown) => {
+        if (err instanceof TokenExpiredError) throw err;
+        return [];
+      });
+      const ownerLabelled = events.some(
+        (e) => e.event === "labeled" && e.label && current.has(e.label.name) && e.actor?.type === "User" && e.actor.id === ctx.cfg.ownerId,
+      );
+      if (ownerLabelled) return;
+      if (events.length < 100) break;
+    }
+  }
+  throw new WriteRefused("not_owner_issue", "That issue wasn't opened by the owner or the factory, and no owner has put it in the factory. Nothing was changed.");
 }
 
 const labelNames = (labels: z.infer<typeof IssueSchema>["labels"]) => labels.map((l) => (typeof l === "string" ? l : l.name));
@@ -173,7 +242,7 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
   switch (tool) {
     case "file_idea": {
       await spendWrite(ctx);
-      const created = await gh.send("POST", `/repos/${repo}/issues`, { title: args.title, body: (args.body as string | undefined) ?? "" }, Created);
+      const created = await gh.send("POST", `/repos/${repo}/issues`, { title: defang(args.title as string), body: defang((args.body as string | undefined) ?? "") }, Created);
       return `Opened issue ${repo}#${created.number} (https://github.com/${repo}/issues/${created.number}). No work starts until you ask for a plan. ${TAINT_NOTE}`;
     }
     case "plan":
@@ -181,6 +250,7 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
       const number = args.number as number;
       const issue = await openIssue(gh, repo, number);
       if (issue.pull_request) throw new WriteRefused("is_pr", `${repo}#${number} is a PR; ${tool} applies to issues.`);
+      await assertPlannable(ctx, gh, repo, issue);
       const label = tool === "plan" ? "factory:plan" : "factory:build";
       await spendWrite(ctx);
       await gh.send("POST", `/repos/${repo}/issues/${number}/labels`, { labels: [label] }, z.array(Ok));
@@ -190,7 +260,7 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
       const number = args.number as number;
       const kind = await assertFactoryItem(gh, repo, number, ctx.cfg.botLogin);
       await spendWrite(ctx);
-      await gh.send("POST", `/repos/${repo}/issues/${number}/comments`, { body: args.body }, Ok);
+      await gh.send("POST", `/repos/${repo}/issues/${number}/comments`, { body: defang(args.body as string) }, Ok);
       return `Commented on ${kind === "pr" ? "PR" : "issue"} ${repo}#${number}. ${TAINT_NOTE}`;
     }
     case "discard": {

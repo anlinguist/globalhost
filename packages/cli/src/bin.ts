@@ -4,6 +4,7 @@ import { assessCommand } from "./assess-command.js";
 import { cleanupCommand } from "./cleanup-command.js";
 import { dispatchCommand } from "./dispatch-command.js";
 import { metricsCommand } from "./metrics-command.js";
+import { pauseCommand } from "./pause-command.js";
 import { runCommand } from "./run-command.js";
 
 const argv = process.argv.slice(2);
@@ -22,6 +23,8 @@ if (argv[0] === "dispatch") {
   finish(await metricsCommand(argv, process.env, (t) => process.stdout.write(t), (t) => process.stderr.write(t)));
 } else if (argv[0] === "cleanup") {
   finish(await cleanupCommand(argv, process.env, (t) => process.stdout.write(t), (t) => process.stderr.write(t)));
+} else if (argv[0] === "pause" || argv[0] === "resume") {
+  finish(await pauseCommand(argv, { out: (t) => process.stdout.write(t), err: (t) => process.stderr.write(t) }));
 } else if (argv[0] === "assess") {
   finish(await assessCommand(argv, {
     out: (t) => process.stdout.write(t),

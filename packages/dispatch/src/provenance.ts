@@ -53,7 +53,14 @@ export async function runProvenance(gh: GitHubClient, input: ProvenanceInput): P
   return { viaOwnerApp: list.length > 0, sources: list };
 }
 
-/** The newest `labeled` event for `label` by an owner, or undefined if it can't be found or read. */
+/**
+ * The newest `labeled` event for `label` by an owner, or undefined if it can't be found or read.
+ *
+ * NOT YET VERIFIED LIVE: this relies on GitHub including `performed_via_github_app` on `labeled` issue events made
+ * with a user-to-server token. The docs imply it, but no real event has been seen. Before P2-04's merge policy
+ * relies on taint, record a real `labeled` event from `globalhost-owner` as a fixture and confirm the field
+ * (PLAN P25-03 acceptance). If it's absent, a label through the App would read as clean here.
+ */
 async function latestLabelEvent(gh: GitHubClient, repo: string, issue: number, label: string, ownerIds: readonly number[]): Promise<{ viaApp: boolean } | undefined> {
   let found: { viaApp: boolean } | undefined;
   try {

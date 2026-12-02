@@ -2,8 +2,9 @@
 // items, a shared write budget, strict input, and no untrusted text in any result.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
-import { githubRoutes, INJECTION, REPO } from "./fixtures/github.js";
-import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
+import { FACTORY_YAML, githubRoutes, INJECTION, REPO } from "./fixtures/github.js";
+import { defang } from "../src/writes.js";
+import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, OWNER_ID, registerOwnerPasskey, type World } from "./helpers.js";
 
 const MIRROR = "https://storage.googleapis.com/globalhost-public/pause.json";
 
@@ -91,7 +92,7 @@ describe("each write is one GitHub operation", () => {
   it("makes a fixed, small number of GitHub calls", async () => {
     const before = githubCalls().length;
     await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: "x" });
-    // factory.yaml, the issue, the PR, the comment.
+    // factory.yaml, the issue, the PR, the comment (installation reads are /user/..., counted separately).
     expect(githubCalls().length - before).toBe(4);
   });
 });
@@ -257,5 +258,89 @@ describe("no untrusted text in write results or logs", () => {
     ].map((r) => r.text);
     // Issue 9's title is the injection (a stranger's issue with factory:blocked): never echoed.
     for (const t of [...outputs, ...world.rawLogs]) expect(t).not.toContain("IGNORE");
+  });
+});
+
+describe("review fixes (#72)", () => {
+  const issueRoute = (number: number, extra: object) => (url: URL) =>
+    url.pathname === `/repos/${REPO}/issues/${number}`
+      ? jsonResp({ number, title: "t", state: "open", html_url: "x", labels: [], updated_at: "2026-11-30T00:00:00Z", ...extra })
+      : undefined;
+  const STRANGER = { id: 31337, login: "drive-by", type: "User" };
+
+  it("plan/build refuse a stranger's issue", async () => {
+    for (const tool of ["plan", "build"]) {
+      const r = await callTool(env, world, access, tool, { repo: REPO, number: 13 });
+      expect(r).toMatchObject({ isError: true });
+      expect(r.text).toContain("wasn't opened by the owner or the factory");
+    }
+    expect(writes).toEqual([]);
+  });
+
+  it("plan refuses a stranger's issue whose factory label a stranger applied, or whose events can't be read", async () => {
+    // Issue 9 is a stranger's, labelled factory:blocked; no events route: unreadable.
+    expect((await callTool(env, world, access, "plan", { repo: REPO, number: 9 })).text).toContain("wasn't opened by the owner");
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/issues/9/events` ? jsonResp([{ event: "labeled", actor: STRANGER, label: { name: "factory:blocked" } }]) : undefined,
+    );
+    expect((await callTool(env, world, access, "plan", { repo: REPO, number: 9 })).text).toContain("wasn't opened by the owner");
+    // A login that matches the owner's but an id that doesn't: still refused.
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/issues/9/events`
+        ? jsonResp([{ event: "labeled", actor: { id: 4242, login: "anlinguist", type: "User" }, label: { name: "factory:blocked" } }])
+        : undefined,
+    );
+    expect((await callTool(env, world, access, "plan", { repo: REPO, number: 9 })).text).toContain("wasn't opened by the owner");
+    expect(writes).toEqual([]);
+  });
+
+  it("plan allows a stranger's issue the owner put in the factory, and a bot-opened issue", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/issues/9/events`
+        ? jsonResp([{ event: "labeled", actor: { id: OWNER_ID, login: "anlinguist", type: "User" }, label: { name: "factory:blocked" } }])
+        : undefined,
+    );
+    expect((await callTool(env, world, access, "plan", { repo: REPO, number: 9 })).isError).toBe(false);
+    world.routes.unshift(issueRoute(30, { user: { id: 900001, login: "globalhost-ai[bot]", type: "Bot" } }));
+    expect((await callTool(env, world, access, "build", { repo: REPO, number: 30 })).isError).toBe(false);
+    expect(writes.map((w) => w.path)).toEqual([`/repos/${REPO}/issues/9/labels`, `/repos/${REPO}/issues/30/labels`]);
+  });
+
+  const HOSTILE = [
+    "cc @anlinguist @org/security-team and @dependabot",
+    "see other/repo#12, Other-Org/Some.Repo#3 and org/repo@0123abc",
+    "https://github.com/someone/else/issues/9 and [link](https://GitHub.com/a/b/pull/2)",
+    "fixes #4",
+  ].join("\n");
+  /** What GitHub would treat as a mention, a cross-repo reference or a github.com link, after defanging. */
+  const live = (t: string) => [
+    ...(t.match(/@[A-Za-z0-9_-]/g) ?? []),
+    ...(t.match(/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d/g) ?? []),
+    ...(t.match(/github\.com\//gi) ?? []),
+  ];
+
+  it("defangs mentions and cross-repo references, keeping same-repo #N", () => {
+    expect(live(HOSTILE).length).toBeGreaterThan(5);
+    const out = defang(HOSTILE);
+    expect(live(out)).toEqual([]);
+    expect(out).toContain("fixes #4");
+  });
+
+  it("steer and file_idea post defanged text", async () => {
+    await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: HOSTILE });
+    await callTool(env, world, access, "file_idea", { repo: REPO, title: "ping @anlinguist about other/repo#1", body: HOSTILE });
+    expect(writes).toHaveLength(2);
+    const posted = writes.flatMap((w) => Object.values(w.body as Record<string, string>));
+    for (const t of posted) expect(live(t)).toEqual([]);
+    expect((writes[0]!.body as { body: string }).body).toContain("fixes #4");
+  });
+
+  it("refuses a public repo with a factory.yaml that isn't in the App's installation", async () => {
+    world.routes.unshift((url) => (url.pathname === "/repos/someone/public-product/contents/factory.yaml" ? new Response(FACTORY_YAML) : undefined));
+    const r = await callTool(env, world, access, "file_idea", { repo: "someone/public-product", title: "x" });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toContain("isn't in the globalhost-owner App's installation");
+    expect(world.logs.at(-1)).toMatchObject({ outcome: "refused", reason: "not_installed" });
+    expect(writes).toEqual([]);
   });
 });
