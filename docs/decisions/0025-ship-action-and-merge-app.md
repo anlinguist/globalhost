@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-02
-- Amends: ADR-0021 §6 (`approved:ship` becomes `factory:ship`; how a ship made through the MCP server is bound to the passkey)
+- Amends: ADR-0021 §6 (`approved:ship` becomes `factory:ship`; how a ship made through the MCP server is bound to the passkey) and §3 (`globalhost-owner` gains Commit statuses: read)
 - Builds: ADR-0006 §4 (ship replaces merge queue), ADR-0015 §10 (the separate merge identity)
 - Relates to: ADR-0022 §1–2 (owner-merge check, token broker)
 
@@ -65,8 +65,7 @@ P2-04 builds the ship action, and P25-04 lets the owner ship from the phone. Thr
 
 - **Direct labels approve whatever the head is at label time.** With `require-attestation: "false"`, an owner's `factory:ship` applied on GitHub's UI binds to the head pushed before it, not to the commit the owner looked at: a push that lands between the owner's last look and the label is approved too. The default (`"true"`) removes this by requiring the passkey for every ship. Opt out only where `globalhost-owner` isn't installed, or after the live `performed_via_github_app` check, and accept this residual risk.
 - **Known limitation: re-triggering.** The ship workflow re-runs on `globalhost-ci` completing (`workflow_run`), a push to a labelled PR, a new label, or by hand. A check from another App (or a commit status) that finishes after the last of those doesn't re-trigger it, because `check_run`/`check_suite` events from Actions don't start workflows. Re-apply `factory:ship` or run the workflow by hand.
-
-- The MCP server's `ship` tool only returns a confirmation URL (P25-04). A prompt-injected model can produce a URL, but it can't complete a ship.
+- The MCP server's `ship` tool only returns a confirmation URL (P25-04). A prompt-injected model can produce a URL, but it can't complete a ship. To check commit statuses before offering a ship, the `globalhost-owner` App also needs **Commit statuses: read**, a read-only addition to ADR-0021 §3.
 - Merging this changes nothing live. Without `tokenBroker.mergeAppId` there's no merge secret or broker entry. Without `GLOBALHOST_TOKEN_BROKER_URL` the step exits. Without the workflow file nothing runs.
 - Cost: one more Secret Manager secret (about $0.06 a month per active version), created only once `mergeAppId` is set. Broker requests are in Cloud Run's free tier. Ship jobs use Actions minutes: free on public repos, and each run takes a minute or two plus any polling (up to 20 minutes).
 - Not verified live:

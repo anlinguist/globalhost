@@ -16,22 +16,22 @@
 //   7. exactly one GitHub write.
 // Results are fixed text with numbers only: nothing GitHub returns, and none of the input text, is echoed.
 import { z } from "zod";
-import { FACTORY_BRANCH, readFactoryYaml } from "./factory.js";
+import { FACTORY_BRANCH, readFactoryYaml, type ProductInfo } from "./factory.js";
 import { GitHubReader, IssueSchema, PullSchema, TokenExpiredError } from "./github.js";
 import type { Ctx } from "./oauth.js";
 
 export const WRITES_PER_HOUR = 30;
 
-const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+export const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 /** Printable text: no C0/C1 controls except tab and newline, no bidi overrides or zero-width characters. */
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CLEAN = /^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*$/u;
 
-const repoArg = z
+export const repoArg = z
   .string()
   .regex(REPO)
   .refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes(".."), "not a repository name");
-const numberArg = z.number().int().min(1).max(9_999_999_999);
+export const numberArg = z.number().int().min(1).max(9_999_999_999);
 const text = (min: number, max: number) => z.string().min(min).max(max).regex(CLEAN, "control or invisible characters aren't allowed");
 
 export const WRITE_ARGS = {
@@ -136,7 +136,7 @@ const InstallationRepos = z.object({ total_count: z.number().int(), repositories
  * alone isn't enough: a user-to-server token can also read public repos the App isn't installed on, so the repo
  * must appear in the installation's repository list (user-to-server: only this App's installations).
  */
-async function assertProduct(gh: GitHubReader, repo: string): Promise<void> {
+export async function assertProduct(gh: GitHubReader, repo: string): Promise<ProductInfo> {
   const want = repo.toLowerCase();
   let installed = false;
   const inst = await gh.get("/user/installations?per_page=100", Installations);
@@ -152,7 +152,9 @@ async function assertProduct(gh: GitHubReader, repo: string): Promise<void> {
   }
   if (!installed) throw new WriteRefused("not_installed", NOT_A_PRODUCT);
   const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
-  if (yaml === undefined || !readFactoryYaml(yaml)) throw new WriteRefused("not_a_product", NOT_A_PRODUCT);
+  const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
+  if (!info) throw new WriteRefused("not_a_product", NOT_A_PRODUCT);
+  return info;
 }
 
 const ZWJ = String.fromCharCode(0x200d);
@@ -225,7 +227,7 @@ async function assertFactoryItem(gh: GitHubReader, repo: string, number: number,
   return "issue";
 }
 
-async function spendWrite(ctx: Ctx): Promise<void> {
+export async function spendWrite(ctx: Ctx): Promise<void> {
   // One budget for every write tool, owner-wide. A Durable Object error throws, so this fails closed too.
   if (!(await ctx.state.rateLimit("writes:all", WRITES_PER_HOUR, 3600))) {
     throw new WriteRefused("rate_limited", `The write limit (${WRITES_PER_HOUR} an hour) is used up. Nothing was changed; try again later.`);

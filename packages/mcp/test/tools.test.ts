@@ -47,8 +47,8 @@ describe("tools/list", () => {
     }
   });
 
-  it("has no ship tool (P25-04) or any other unlisted tool", async () => {
-    for (const name of ["ship", "merge", "approve", "__proto__", "constructor"]) {
+  it("has no merge tool or any other unlisted tool (ship only returns a confirmation link, P25-04)", async () => {
+    for (const name of ["merge", "approve", "__proto__", "constructor", "toString"]) {
       const r = (await (await mcp(env, world, access, "tools/call", { name, arguments: {} })).json()) as { error?: { code: number } };
       expect(r.error?.code).toBe(-32602);
     }

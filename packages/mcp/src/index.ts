@@ -1,4 +1,4 @@
-// globalhost MCP server (ADR-0021): a Cloudflare Worker at mcp.globalhost.ai. Read-only slice (P25-02).
+// globalhost MCP server (ADR-0021): a Cloudflare Worker at mcp.globalhost.ai. Read tools (P25-02), writes (P25-03), ship (P25-04).
 //
 //   /.well-known/oauth-protected-resource[/mcp]  RFC 9728 metadata
 //   /.well-known/oauth-authorization-server      RFC 8414 metadata
@@ -6,6 +6,7 @@
 //   /setup, /setup/finish                        first (and only) passkey registration
 //   /signin                                      renew the GitHub user token
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
+//   /ship/<id>, /ship/confirm                    ship confirmation page and its passkey POST (P25-04)
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
 import { handleMcp } from "./mcp.js";
@@ -23,6 +24,7 @@ import {
   token,
   type Ctx,
 } from "./oauth.js";
+import { shipConfirm, shipPage } from "./ship.js";
 import { stateClient } from "./state.js";
 import { clientIp, defaultLog, type Deps } from "./util.js";
 import { isTrustedClient } from "./config.js";
@@ -154,7 +156,10 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       }
       return handleMcp(ctx, req);
     }
+    case "/ship/confirm":
+      return m === "POST" ? shipConfirm(ctx, req) : methodNotAllowed("POST");
     default:
+      if (path.startsWith("/ship/")) return m === "GET" ? shipPage(ctx, req, path.slice("/ship/".length)) : methodNotAllowed("GET");
       return notFound();
   }
 }

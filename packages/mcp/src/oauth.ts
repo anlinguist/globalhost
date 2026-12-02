@@ -38,6 +38,8 @@ const LIMITS = {
   callback: { limit: 20, windowS: 600 },
   consent: { limit: 20, windowS: 600 },
   signin: { limit: 20, windowS: 600 },
+  // Ship confirmation page and confirm (P25-04): every request, per IP.
+  ship: { limit: 20, windowS: 600 },
   // Failures only.
   token: { limit: 60, windowS: 600 },
   setup: { limit: 5, windowS: 3600 },
@@ -66,10 +68,10 @@ async function countFailure(ctx: Ctx, req: Request, name: LimitName): Promise<vo
   await ctx.state.rateLimit(`${name}:fail:${clientIp(req)}`, l.limit, l.windowS);
 }
 
-const tooMany = () => new Response("Too many requests", { status: 429, headers: { "retry-after": "600", "cache-control": "no-store" } });
+export const tooMany = (): Response => new Response("Too many requests", { status: 429, headers: { "retry-after": "600", "cache-control": "no-store" } });
 
 /** A same-origin POST from our own page; anything else (CSRF, a cross-site form) is refused. */
-function sameOrigin(ctx: Ctx, req: Request): boolean {
+export function sameOrigin(ctx: Ctx, req: Request): boolean {
   return req.headers.get("origin") === ctx.cfg.origin;
 }
 
@@ -250,7 +252,7 @@ async function showConsent(ctx: Ctx, flowId: string, browser: string): Promise<R
 
 // ---- /consent ----------------------------------------------------------------------------------------------
 
-const AssertionSchema = z.object({
+export const AssertionSchema = z.object({
   id: z.string().max(1500),
   rawId: z.string().max(1500),
   type: z.literal("public-key"),
@@ -270,7 +272,7 @@ const ConsentBody = z.union([
 ]);
 
 /** The challenge a WebAuthn response claims to answer, read from its clientDataJSON. */
-function challengeOf(clientDataJSON: string): string | undefined {
+export function challengeOf(clientDataJSON: string): string | undefined {
   try {
     const parsed = z.object({ challenge: z.string().max(200) }).safeParse(JSON.parse(new TextDecoder().decode(fromB64url(clientDataJSON))));
     return parsed.success ? parsed.data.challenge : undefined;

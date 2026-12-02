@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03). `ship` is P25-04.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), and `ship` (P25-04), which only returns a confirmation link that the owner completes with their passkey.
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -38,7 +38,7 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
   - Non-owner logins appear only inside a fence's `author` attribute. Outside, authors are "the owner", "the factory bot" or "not the owner".
   - The owner's text is sanitized and can't open or close a fence.
 - **Logs** are structured JSON with fixed fields (event, step, tool, repo, number, outcome, reason). They never carry tokens or tool text.
-- **MCP:** a small hand-rolled JSON-RPC handler on `POST /mcp` (`initialize`, `ping`, `tools/list`, `tools/call`), JSON responses, no SSE stream. Every tool is annotated `readOnlyHint: true`.
+- **MCP:** a small hand-rolled JSON-RPC handler on `POST /mcp` (`initialize`, `ping`, `tools/list`, `tools/call`), JSON responses, no SSE stream. Read tools are annotated `readOnlyHint: true`; write tools and `ship` are not.
 
 ### What the tools read
 
@@ -73,6 +73,41 @@ Results are fixed text with numbers only. No title, body or GitHub-returned text
 
 GitHub records `performed_via_github_app` on everything these tools write. The dispatcher reads it back and stamps `provenance` on the run, so the factory runs the work (the sender is the owner) but marks it tainted: it is never auto-merged (ADR-0015 §7).
 
+### Ship (P25-04, ADR-0021 §6, ADR-0025)
+
+`ship(repo, pr)` never ships. It runs the write guards (strict input, pause, sign-in, product), then checks the ADR-0021 §6 conditions, and returns a link to `/ship/<id>`. The link is a 32-byte random ID, works for 10 minutes and works once. The conditions:
+- an open, non-draft PR into the default branch;
+- from a same-repo `factory/issue-<n>` branch opened by `globalhost-ai[bot]`;
+- for an issue the owner or the bot opened, or one an owner started with a start label applied directly;
+- no conflict;
+- every check run and commit status on the head passed, and there is at least one;
+- the bot's review on that head has no escalations.
+
+`ship` is limited to 5 an hour. The tool makes no GitHub write.
+
+The page reads everything again, and refuses if the head moved since `ship` was called. It shows:
+- the PR title, sanitized, escaped and boxed as text the owner didn't write (never in the page title or a link);
+- the head SHA, the diffstat, the check count, the verdict and the preview hosts.
+
+Its passkey challenge is the SHA-256 of the repo, PR, head SHA, issue time and a nonce. It's stored in the Durable Object, bound to that confirmation, single-use and valid for 5 minutes.
+
+`POST /ship/confirm` (same origin only, 20 requests per 10 minutes per IP) then:
+1. takes the challenge, so a replayed, expired or other confirmation's challenge is refused;
+2. verifies the assertion with user verification required;
+3. checks every condition again, including that the head is still the one shown and that the factory isn't paused;
+4. uses up the link and one write from the shared budget;
+5. makes exactly two writes as the owner: a comment carrying the assertion (`<!-- globalhost:ship … -->`), then the `factory:ship` label.
+
+The ship action (`globalhost-ship.yml`, P2-04) verifies that assertion against the public key written in its workflow file and merges through the `globalhost-merge` App once checks pass. A prompt-injected model can at most produce a link. A stolen owner token can label, but it can't sign, and the ship action refuses a label made through this App without a valid attestation for that head.
+
+**A compromised Worker is not covered.** It serves the page and its script and chooses the challenge, so any passkey ceremony on this origin (a ship confirmation or the consent page) can be made to sign a different open, green, reviewed factory head, which it could then label within 15 minutes. ADR-0025 §4 records the fix as an open option for the owner: a separate RP ID on an immutable page that computes the challenge from what it displays.
+
+If `factory:ship` is already on the PR, confirming removes and re-adds it, so the ship action sees a fresh label event after the attestation. `ship` also requires the repo's factory CI checks (`SHIP_CI_CHECKS` in `wrangler.jsonc`, `{ "owner/repo": ["<check-run name>", …] }`; a repo not listed can't be shipped from here) and the ruleset's required contexts, from the App a rule names. Only an issue the owner or the factory bot opened counts as owner-originated here: no start label counts as proof the owner started a stranger's issue until `performed_via_github_app` is verified on label events. `MERGE_APP_SLUG` (default `globalhost-merge`) names the merge App, whose own check is ignored.
+
+The `status` tool prints the passkey's public key, as the JSON to paste into `globalhost-ship.yml` (`owner-passkeys`). It's a public value. Paste it by hand: the ship action must never fetch it from this server.
+
+Logs carry the fixed fields only (event `ship`, step `page`/`confirm`, repo, number, outcome, reason): never the title, a token or the assertion.
+
 ### Pause mirror
 
 `gs://globalhost-public/pause.json` (Pulumi, `infra/factory`) holds `{ "paused": <bool> }` and nothing else, with `Cache-Control: no-store`. Pulumi creates it **paused**, so write tools stay off until you resume by hand.
@@ -97,7 +132,7 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
    - Callback URL: `https://mcp.globalhost.ai/github/callback`
    - Turn on "Expire user authorization tokens". Leave "Request user authorization (OAuth) during installation" off, and leave device flow off.
    - Webhook: off.
-   - Repository permissions: **Issues: Read and write**, **Pull requests: Read and write**, **Checks: Read-only**, **Actions: Read-only**, **Contents: Read-only** (to read `factory.yaml`), **Metadata: Read-only**. Nothing else: **no Contents write**, no Workflows, Administration, Secrets or Environments.
+   - Repository permissions: **Issues: Read and write**, **Pull requests: Read and write**, **Checks: Read-only**, **Commit statuses: Read-only** (`ship` checks them, P25-04), **Actions: Read-only**, **Contents: Read-only** (to read `factory.yaml`), **Metadata: Read-only**. Nothing else: **no Contents write**, no Workflows, Administration, Secrets or Environments.
    - Account permissions: none.
    - "Where can this App be installed": only this account.
    - Install it on **selected repositories only**: the product repos, and `globalhost-ops` if you use the grant notice.
@@ -116,7 +151,8 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
    - `PAUSE_MIRROR_URL` is set to `https://storage.googleapis.com/globalhost-public/pause.json`. It works once `pulumi up` has created the bucket and you've run `globalhost resume` (see "Pause mirror").
 4. **Deploy:** from the repo root run `pnpm i && pnpm build`, then from `packages/mcp` run `npx wrangler@4.162.0 deploy`. The `custom_domain` route creates the `mcp.globalhost.ai` DNS record and certificate on the `globalhost.ai` zone. The preview router's `*.globalhost.ai/*` route must not catch this host (see `packages/preview-router/README.md`, "Other hosts on the zone"): a custom domain takes precedence over a wildcard route, but check it after deploying.
 5. **Register the passkey:** open `https://mcp.globalhost.ai/setup` on the phone, enter `SETUP_SECRET`, sign in with GitHub, and create the passkey. Registration then closes.
-6. **Add the connector** in Claude: Settings → Connectors → Add custom connector. URL: `https://mcp.globalhost.ai/mcp`. Under Advanced settings, set the OAuth Client ID to `claude-ai` and leave the secret blank. Then connect: GitHub sign-in, consent page, passkey.
+6. **For `ship`** (P25-04): right after registering the passkey at `/setup` (step 5), call `status` and copy the `owner-passkeys` value somewhere safe, before anything else uses the server. Check that its `id` matches the credential ID your authenticator lists for `mcp.globalhost.ai` (trust on first use: a key copied later could have been swapped by a compromised Worker). Once the ship action is set up in the product repo (`infra/factory/README.md`, "Merge App"), paste it into that repo's `globalhost-ship.yml` and merge that, and add the repo's factory CI check names to `SHIP_CI_CHECKS` in `wrangler.jsonc`. Until then, ships confirmed here are refused. Keep `require-attestation: "true"` there (the default) until a real label event made through `globalhost-owner` has shown `performed_via_github_app` (PLAN P25-03).
+7. **Add the connector** in Claude: Settings → Connectors → Add custom connector. URL: `https://mcp.globalhost.ai/mcp`. Under Advanced settings, set the OAuth Client ID to `claude-ai` and leave the secret blank. Then connect: GitHub sign-in, consent page, passkey.
 
 ## Revoke everything
 

@@ -257,6 +257,17 @@ The owner wants to use the factory from a phone, through agents they already pay
   AC:
   - adversarial fixtures for each condition: a stale head, a non-factory branch, an untrusted origin, a missing verdict, a pending check, paused;
   - one real merge on numu-know from the phone.
+
+  **Status:** code in, not deployed (2026-12-02; needs P25-02/P25-03 deployed and P2-04's owner rollout).
+  - `ship` only returns a confirmation link. The page and the passkey are bound to the repo, PR and head SHA, single-use and short-lived.
+  - After the passkey, the server comments with the assertion and adds `factory:ship` as the owner. The ship action verifies the assertion against the public key in its workflow file, which the `status` tool prints, and merges (ADR-0025).
+  - Adversarial tests (`packages/mcp/test/ship.test.ts`):
+    - every AC condition above;
+    - a replayed assertion, a challenge for another confirmation, a challenge the server didn't issue, an expired challenge and link;
+    - no user verification, another origin, a cross-site POST;
+    - a push between the page and the passkey;
+    - a hostile PR title on the page.
+  - The real merge from the phone is still to do: create `globalhost-merge`, run P2-04's rollout on numu-know, paste `owner-passkeys`, then ship one PR from Claude.
 - P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`. **Before `related`'s first run:** the private-session sweep is configured (P25-01) and a nightly has deleted a test private session.
 - P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
 
