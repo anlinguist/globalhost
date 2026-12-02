@@ -74,6 +74,50 @@ export const ReleaseObserverSchema = z
   .strict();
 export type ReleaseObserver = z.infer<typeof ReleaseObserverSchema>;
 
+/**
+ * A product released by the `gce-vm-pull` adapter (ADR-0022 §8-12, `src/vm-releases.ts`): its release bucket and KMS
+ * signing key in the prod project, the `<product>-release` identity that signs and publishes, the VM's read access, and
+ * a daily snapshot schedule for the VM's disk.
+ */
+export const VmReleaseSchema = z
+  .object({
+    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    /** Where the VM, the bucket and the key live. */
+    prodProject: projectId.refine((p) => !p.endsWith("-dev"), "a VM release targets the prod project"),
+    repo: DispatchRepoSchema,
+    /** The VM's region: the bucket and key ring live here (no egress charge for the VM's pulls), and the snapshots. */
+    region: z.string().regex(/^[a-z]+-[a-z]+[0-9]$/),
+    /** Defaults to `<prodProject>-<product>-releases`. */
+    bucket: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$/)
+      .optional(),
+    /**
+     * The VM's service account: it gets read-only access to the bucket. Its own account, not the default compute one,
+     * which usually holds Editor on the project.
+     */
+    vmServiceAccount: z
+      .email()
+      .refine((e) => !e.endsWith("-compute@developer.gserviceaccount.com"), "vmServiceAccount must not be the default compute service account"),
+    /** The VM's boot disk. When set, the snapshot schedule is attached to it; otherwise the owner attaches it. */
+    disk: z
+      .object({
+        name: z.string().regex(/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/),
+        zone: z.string().regex(/^[a-z]+-[a-z]+[0-9]-[a-z]$/),
+      })
+      .strict()
+      .optional(),
+    /** Daily snapshot start time (UTC, on the hour). */
+    snapshotStartTime: z
+      .string()
+      .regex(/^(?:[01][0-9]|2[0-3]):00$/)
+      .default("04:00"),
+  })
+  .strict()
+  .refine((v) => (v.bucket ?? `${v.prodProject}-${v.product}-releases`).length <= 63, "bucket name is longer than 63 characters; set `bucket`")
+  .refine((v) => v.disk === undefined || v.disk.zone.startsWith(`${v.region}-`), "disk.zone must be in `region`");
+export type VmRelease = z.infer<typeof VmReleaseSchema>;
+
 /** Not committed: identifiers are kept out of the public repo (`pulumi config set --secret cloudflare`). */
 export const CloudflareConfigSchema = z
   .object({
@@ -124,6 +168,7 @@ export const FactoryConfigSchema = z
     factoryRepoId: numericId,
     previews: z.array(PreviewProductSchema).default([]),
     releaseObservers: z.array(ReleaseObserverSchema).default([]),
+    vmReleases: z.array(VmReleaseSchema).default([]),
     /**
      * Product repos whose `globalhost-review.yml` may act as the review identity (PLAN P2-01, ADR-0018). Each must
      * also be in `dispatchRepos`, with the same name and default branch. `name` must be GitHub's canonical casing
@@ -192,6 +237,12 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
     if (r.triggers.length > 0 && (enabled.length !== 1 || enabled[0]!.branch !== `^${r.repo.defaultBranch}$`)) {
       throw new Error(`releaseObservers: ${r.product} needs exactly one enabled trigger, on ^${r.repo.defaultBranch}$`);
     }
+  }
+  // One provider and one service account per product, and per repo: a shared repo id would let one workflow's token
+  // reach two products' signing identities.
+  for (const field of ["product", "repo"] as const) {
+    const values = config.vmReleases.map((v) => (field === "repo" ? v.repo.id : v.product));
+    if (new Set(values).size !== values.length) throw new Error(`vmReleases: duplicate ${field}`);
   }
   const reviewIds = config.reviewRepos.map((r) => r.id);
   if (new Set(reviewIds).size !== reviewIds.length) throw new Error("reviewRepos: duplicate repo id");

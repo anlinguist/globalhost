@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@globalhost/adapter-cloud-build-trigger": "workspace:*",
+    "@globalhost/adapter-gce-vm-pull": "workspace:*",
     "@globalhost/core": "workspace:*",
     "@globalhost/roles": "workspace:*",
     "@globalhost/runner": "workspace:*",

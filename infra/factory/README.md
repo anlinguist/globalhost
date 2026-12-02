@@ -47,6 +47,19 @@ The prod triggers are managed here, so a hand edit in the console is drift. Pulu
 
 After `pulumi up`, set the product repo's variables `GLOBALHOST_RELEASE_WIF_PROVIDER` and `GLOBALHOST_RELEASE_SA` from `pulumi stack output releaseObservers`.
 
+### VM releases (ADR-0022 §8–12, `src/vm-releases.ts`, `packages/adapters/gce-vm-pull`)
+
+Per `vmReleases` entry (`product`, `prodProject`, `repo` with numeric `id`, `region`, `vmServiceAccount`, optional `disk` and `snapshotStartTime`):
+
+| Where | What | Access |
+|---|---|---|
+| factory project | WIF provider `<product>-vm-release`, service account `<product>-release` | provider condition: owner ID, repo ID, `push`, default branch, the default branch's `globalhost-release.yml` (`job_workflow_ref` + `workflow_ref`), environment `release`, GitHub-hosted. Binding through `attribute.vm_release/<repo id>`, which no other provider maps |
+| prod project | Cloud KMS API, key ring `<product>-release`, key `release-signing` (`ASYMMETRIC_SIGN`, `EC_SIGN_P256_SHA256`, software; both `protect`ed) | `cloudkms.signerVerifier` for `<product>-release`, on that key only |
+| prod project | bucket `<prodProject>-<product>-releases` (or `bucket`), in `region`; uniform access, public access prevented, no soft delete; objects under `releases/` deleted after 365 days | `<product>-release`: `objectCreator` conditioned on `releases/` and `genesis.json`, `objectAdmin` conditioned on `current.json`. The VM's service account (not the default compute one, which config refuses): `objectViewer` |
+| prod project | resource policy `<product>-daily-snapshots` (daily, kept 7 days, kept if the disk is deleted); attached to `disk` when set | — |
+
+After `pulumi up`, `pulumi stack output vmReleases` gives the product repo's `GLOBALHOST_VM_RELEASE_WIF_PROVIDER` and `GLOBALHOST_VM_RELEASE_SA`, the bucket and `signingKeyVersion` for the part's `factory.yaml` config, and `publicKeyPem` to install on the VM. The rest of the owner steps are in `packages/adapters/gce-vm-pull/README.md`. Cost: cents a month (that README, "Cost").
+
 ### Reviewer (PLAN P2-01, ADR-0018, `src/reviews.ts`)
 
 Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` entry).

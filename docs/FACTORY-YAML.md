@@ -142,6 +142,23 @@ Each target is `{ adapter, config }`:
 
 The set leaves out the rest of the Docker build context, or it would be every file. **So a `release-set` pass means nothing about build-time code until P2-01d**: a build tool's config or a script the build runs can change without tripping it. Those paths belong in `loadBearing` until the build and deploy are split.
 
+`gce-vm-pull` config (strict; ADR-0022 §8–12, `packages/adapters/gce-vm-pull/README.md`):
+
+| Key | Required | Rule |
+|---|---|---|
+| `healthUrl` | yes | `https://<host>/api/health`, with no query, fragment or credentials. The observer polls it until it reports the merged commit |
+| `bucket` | yes | the release bucket (`infra/factory` `vmReleases` output) |
+| `signingKey` | yes | a Cloud KMS key version: `projects/…/locations/…/keyRings/…/cryptoKeys/…/cryptoKeyVersions/<n>` |
+| `build.scripts` | no | npm script names run after `npm ci`, in order; default `[build]` |
+| `build.pack` | yes | relative paths packed with `package.json` and the runtime `node_modules`, e.g. `[dist]` |
+| `build.nodeVersion` | no | a major version, default `"24"` |
+| `entrypoint` | yes | the server's `.js`/`.mjs`/`.cjs` file inside the release |
+| `port` | yes | the app's loopback port, 1024–65535 |
+| `nodePath` | no | Node's absolute path on the VM, default `/usr/bin/node` |
+| `releaseInputs` | no | globs of anything else that runs with release credentials |
+
+Its release execution set is `.github/workflows/globalhost-release.yml` and `deploy/**`, plus `releaseInputs`. The build job holds no credentials and its output is signed as built, so build tooling isn't in the set.
+
 `cloudRun` is the deploy target the release observer checks: the service in `environments.prod.gcpProject` must serve the merged commit before a merge is reported as deployed (ADR-0019). Without `cloudRun` or `environments.prod`, a successful build is reported as "can't be verified" and the issue stays open. The trigger's build config must list its images under `images:`, so Cloud Build records what it pushed. The JSON Schema (`schemas/factory.schema.json`) leaves adapter config open: it is generated from core, which doesn't know adapters, so this table is the reference.
 
 ### 3.6 Repo paths and globs
@@ -335,7 +352,7 @@ Codes are stable, because `--json` consumers depend on them:
   - `0`: valid.
   - `1`: invalid, including a file over 64 KiB (`yaml_too_large`, decided from `fstat` without reading).
   - `2`: usage error, or the file is missing, unreadable or not a regular file.
-- **Registry:** the CLI builds it from the profile and adapter packages, so the CLI (not core) is where they are imported. `run(argv, deps)` takes the registry (and the file-system calls) as injectable dependencies, so `defaultDeps()` registers the profile and adapter packages (P1-03: `web-app`, `cloud-build-trigger`) and tests pass fakes.
+- **Registry:** the CLI builds it from the profile and adapter packages, so the CLI (not core) is where they are imported. `run(argv, deps)` takes the registry (and the file-system calls) as injectable dependencies, so `defaultDeps()` registers the profile and adapter packages (P1-03: `web-app`, `cloud-build-trigger`; P25-06: `gce-vm-pull`) and tests pass fakes.
 
 ## 8. Versioning
 

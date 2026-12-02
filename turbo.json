@@ -16,6 +16,10 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/schemas/**", "$TURBO_ROOT$/eslint.config.js"]
     },
+    "@globalhost/adapter-gce-vm-pull#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/templates/gce-vm-pull/**"]
+    },
     "@globalhost/profile-web-app#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/skills/web-app/**"]

@@ -15,12 +15,16 @@
 #                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
 #                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
 #                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
+#   vm-release-publish  the gce-vm-pull release workflow's publish job (ADR-0022 §8), after verify-owner-merge and the
+#                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
+#                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
+#                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge or ship)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship or vm-release-publish)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | vm-release-publish
     required: true
   owner-ids:
     description: "verify-owner-merge, ship: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
@@ -101,7 +105,7 @@ runs:
       working-directory: ${{ github.action_path }}/../..
       run: |
         corepack enable
-        pnpm install --frozen-lockfile --filter "@globalhost/cli..."
+        pnpm install --frozen-lockfile --ignore-scripts --filter "@globalhost/cli..."
         pnpm --filter "@globalhost/cli..." build
     - id: dispatch
       name: globalhost dispatch

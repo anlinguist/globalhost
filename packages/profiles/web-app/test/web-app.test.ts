@@ -244,7 +244,7 @@ describe("profile object", () => {
   it("matches the descriptor the validator needs", () => {
     expect(webApp.id).toBe("web-app");
     expect(webApp.preview).toMatchObject({ kinds: ["url", "screenshots"], outputs: ["url"], inputs: [] });
-    expect(webApp.release).toEqual({ defaultAdapter: "cloud-build-trigger", allowedAdapters: ["cloud-build-trigger"] });
+    expect(webApp.release).toEqual({ defaultAdapter: "cloud-build-trigger", allowedAdapters: ["cloud-build-trigger", "gce-vm-pull"] });
     expect(webApp.release.allowedAdapters).toContain(webApp.release.defaultAdapter);
     expect(webApp.environment).toEqual({ name: "globalhost-web-app", allowedHosts: [] });
     expect(webApp.skills).toEqual([{ name: "web-app", path: "skills/web-app" }]);

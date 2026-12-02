@@ -61,7 +61,7 @@ export const webApp: Profile<WebAppConfig, WebAppDetection> = {
   },
   release: {
     defaultAdapter: "cloud-build-trigger",
-    allowedAdapters: ["cloud-build-trigger"],
+    allowedAdapters: ["cloud-build-trigger", "gce-vm-pull"],
   },
   guardrails: {
     // Env files hold real values; agents never write them, at any depth in the part (skills/web-app). That includes

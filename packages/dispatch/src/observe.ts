@@ -2,6 +2,11 @@
 // part's `cloud-build-trigger` release for the merge commit, reports the outcome on the merged PR(s) and,
 // for factory PRs, on the issue, and closes the issue once the merged commit is confirmed live.
 //
+// A `gce-vm-pull` part (ADR-0022 §10) has no build to watch here: its release workflow already published the signed
+// release before this job runs, and the VM pulls it. The observer polls the app's public health endpoint over HTTPS
+// until it reports the merged commit, and calls the release failed after HEALTH_WAIT_MINUTES (15). It needs no GCP
+// identity for that.
+//
 // A successful build is not a deploy (ADR-0019): after the build succeeds the adapter's verifyLive() must say the
 // commit is what prod serves before anything says "Deployed" or closes an issue. Without a configured deploy target
 // the build is reported as unverified, never as deployed.
@@ -20,6 +25,12 @@ import {
   STATUS_MAP,
   createCloudBuildTriggerAdapter,
 } from "@globalhost/adapter-cloud-build-trigger";
+import {
+  ADAPTER_ID as GCE_VM_PULL,
+  HEALTH_WAIT_MINUTES,
+  HealthCheckError,
+  createGceVmPullAdapter,
+} from "@globalhost/adapter-gce-vm-pull";
 import {
   GCP_PROJECT_PATTERN,
   REGION_PATTERN,
@@ -64,6 +75,8 @@ export interface ObserveDeps {
   gcpToken?: AccessToken;
   /** Builds the adapter that observes a release target; default: the real `cloud-build-trigger` adapter. */
   adapterFactory?: (accessToken: AccessToken) => DeployAdapter;
+  /** Builds the adapter that watches a `gce-vm-pull` part's health endpoint; default: the real one. */
+  vmAdapterFactory?: () => DeployAdapter;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -98,6 +111,8 @@ export interface PartResult {
   httpStatus?: number;
   /** For "not-live": which check failed. */
   reason?: ReleaseNotLiveReason;
+  /** "health": a gce-vm-pull part, confirmed by the app's health endpoint rather than a build. */
+  kind?: "health";
 }
 
 export interface ObserveResult {
@@ -186,8 +201,25 @@ interface Target {
   lastVerify?: { reason: ReleaseNotLiveReason } | { httpStatus?: number };
 }
 
+/** A gce-vm-pull part's line: fixed text only, since the health endpoint's answer is never quoted. */
+function healthLine(r: PartResult, sha: string, p: string): string[] {
+  switch (r.outcome) {
+    case "succeeded":
+      return [`${p}Deployed to prod: the VM reports this commit ✅`];
+    case "not-live":
+      return [
+        `${p}❌ The VM didn't report ${sha.slice(0, 7)} within ${HEALTH_WAIT_MINUTES} min. If the release failed its health check there, the VM went back to the previous release and won't retry this one.`,
+      ];
+    case "verify-error":
+      return [`${p}⚠️ The app's health endpoint couldn't be read${r.httpStatus ? ` (HTTP ${r.httpStatus})` : ""}, so the deploy isn't confirmed.`];
+    default:
+      return [`${p}⏳ The VM hasn't reported ${sha.slice(0, 7)} yet.`];
+  }
+}
+
 export function statusLine(r: PartResult, sha: string, minutes: number, prefix: boolean): string[] {
   const p = prefix ? `**${r.label}:** ` : "";
+  if (r.kind === "health") return healthLine(r, sha, p);
   const id = r.buildId ? `\`${r.buildId}\`` : "(unknown id)";
   const url = consoleUrl(r.url);
   const link = (text: string) => (url ? [`[${text}](${url})`] : []);
@@ -250,6 +282,8 @@ async function upsertComment(gh: GitHubClient, repo: string, issue: number, sha:
 
 /** Permanent Cloud Build / Cloud Run errors end a target; anything else (429, 5xx, network) is retried until the deadline. */
 function classify(err: unknown): { permanent: boolean; httpStatus?: number } {
+  // The app may be restarting or rolling back; only the wait's deadline ends a health check.
+  if (err instanceof HealthCheckError) return { permanent: false, httpStatus: err.httpStatus };
   if (err instanceof CloudBuildApiError || err instanceof CloudRunApiError) return { permanent: PERMANENT_HTTP.has(err.httpStatus), httpStatus: err.httpStatus };
   if (err instanceof TypeError) return { permanent: false }; // fetch: network failure
   if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return { permanent: false }; // request timeout
@@ -283,8 +317,25 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   // Only prod: the deploy target is verified in the prod project, never another environment's.
   const env0 = config.environments.prod ?? { gcpProject: "", region: "" };
 
+  const makeVmAdapter = deps.vmAdapterFactory ?? (() => createGceVmPullAdapter({ fetch: deps.fetchImpl }));
   const targets: Target[] = [];
   for (const [part, p] of Object.entries(config.parts)) {
+    const vm = p.release.filter((t) => t.adapter === GCE_VM_PULL);
+    for (const [i, t] of vm.entries()) {
+      const label = vm.length > 1 ? `${part}[${i}]` : part;
+      const adapter = makeVmAdapter();
+      // Nothing to look up: the release was published before this job ran, so only liveness is left to check.
+      const handle = await adapter.release({ product: config.product, part, sha, environment: env0 }, t.config);
+      targets.push({
+        label,
+        part,
+        config: t.config,
+        adapter,
+        handle,
+        result: { label, outcome: "still-running", kind: "health" },
+        verifyUntil: now() + HEALTH_WAIT_MINUTES * 60_000,
+      });
+    }
     const cbt = p.release.filter((t) => t.adapter === CLOUD_BUILD_TRIGGER);
     for (const [i, t] of cbt.entries()) {
       const label = cbt.length > 1 ? `${part}[${i}]` : part;
@@ -296,13 +347,13 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
     }
   }
   if (targets.length === 0) {
-    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER}` });
+    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER} or ${GCE_VM_PULL}` });
     return { outcome: "no-release", parts: [], pulls: [], closedIssues: [] };
   }
 
   const finish = (t: Target, over: Partial<PartResult> & { outcome: PartOutcome }) => {
-    const { label, buildId, providerState, url } = t.result;
-    t.result = { label, buildId, providerState, url, ...over };
+    const { label, buildId, providerState, url, kind } = t.result;
+    t.result = { label, buildId, providerState, url, ...(kind ? { kind } : {}), ...over };
     ev("part", { part: t.label, outcome: t.result.outcome, build: buildId, state: providerState, reason: t.result.reason });
   };
 

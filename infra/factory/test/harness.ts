@@ -68,6 +68,9 @@ pulumi.runtime.setMocks(
     },
     call(args) {
       if (args.token === "gcp:organizations/getProject:getProject") return { number: PROJECT_NUMBER, projectId: String(args.inputs.projectId) };
+      if (args.token === "gcp:kms/getKMSCryptoKeyVersion:getKMSCryptoKeyVersion") {
+        return { ...args.inputs, name: `${String(args.inputs.cryptoKey)}/cryptoKeyVersions/${String(args.inputs.version)}`, publicKeys: [{ algorithm: "EC_SIGN_P256_SHA256", pem: "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n" }] };
+      }
       throw new Error(`unmocked call ${args.token}`);
     },
   },

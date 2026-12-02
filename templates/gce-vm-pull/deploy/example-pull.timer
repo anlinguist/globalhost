@@ -1,0 +1,11 @@
+# Checks for a new example release a minute after the last check finished (ADR-0022 §9).
+[Unit]
+Description=Check for a new example release every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

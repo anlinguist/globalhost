@@ -1,6 +1,19 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|vm-release-publish>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
-import { OwnerMergeError, dispatchStep, gateStep, observeStep, reviewGateStep, reviewStep, shipStep, verifyOwnerMergeStep, writeOutputs, writeReviewGateOutputs } from "@globalhost/dispatch";
+import { PublishApiError, PublishRefusal } from "@globalhost/adapter-gce-vm-pull";
+import {
+  OwnerMergeError,
+  dispatchStep,
+  gateStep,
+  observeStep,
+  reviewGateStep,
+  reviewStep,
+  shipStep,
+  verifyOwnerMergeStep,
+  vmReleasePublishStep,
+  writeOutputs,
+  writeReviewGateOutputs,
+} from "@globalhost/dispatch";
 import { PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.js";
 
 export async function dispatchCommand(argv: readonly string[], env: NodeJS.ProcessEnv, err: (t: string) => void): Promise<number> {
@@ -51,11 +64,22 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       log(`ship: ${out.length} PR(s) handled, ${out.filter((o) => o.action === "merged").length} merged`);
       return out.some((o) => o.code === "error") ? 1 : 0;
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship>");
+    if (argv[1] === "vm-release-publish" && argv.length === 2) {
+      // ADR-0022 §8: any refusal exits non-zero; nothing is uploaded after a refusal, and current.json moves last.
+      const out = await vmReleasePublishStep({ env, log });
+      log(`vm-release-publish: ${out.outcome} ${out.sha.slice(0, 12)} (seq ${out.seq})`);
+      return 0;
+    }
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|vm-release-publish>");
     return 2;
   } catch (e) {
     // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.
     if (argv[1] === "verify-owner-merge") log(e instanceof OwnerMergeError ? e.message : `verify-owner-merge: refused on an unexpected ${(e as Error).name}`);
+    // The signer's own errors are fixed text; anything else could quote a private repo's path.
+    else if (argv[1] === "vm-release-publish") {
+      const known = e instanceof PublishRefusal || e instanceof PublishApiError || (e instanceof Error && e.message.startsWith("vm-release-publish: "));
+      log(known ? (e as Error).message : `vm-release-publish: failed on an unexpected ${(e as Error).name}`);
+    }
     else log(`error: ${(e as Error).message}`);
     return 1;
   }

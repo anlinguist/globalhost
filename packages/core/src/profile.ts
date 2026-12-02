@@ -226,11 +226,12 @@ export type ReleaseNotLiveReason = (typeof RELEASE_NOT_LIVE_REASONS)[number];
 
 /**
  * Whether the release's commit is what prod serves now. A succeeded build is not a deploy: only `live` lets a caller
- * say "deployed". `unverifiable`: the adapter wasn't told what to check. `not-live` with `final: false` may change by
+ * say "deployed". `via` names the evidence: the serving image's digest or tag, or the running app's own health endpoint
+ * reporting the commit. `unverifiable`: the adapter wasn't told what to check. `not-live` with `final: false` may change by
  * waiting (a rollout in progress); with `final: true` it won't.
  */
 export type ReleaseLiveness =
-  | { state: "live"; via: "digest" | "tag" }
+  | { state: "live"; via: "digest" | "tag" | "health" }
   | { state: "not-live"; reason: ReleaseNotLiveReason; final: boolean }
   | { state: "unverifiable"; reason: "no-target" };
 
