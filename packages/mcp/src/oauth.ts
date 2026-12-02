@@ -38,7 +38,7 @@ const LIMITS = {
   callback: { limit: 20, windowS: 600 },
   consent: { limit: 20, windowS: 600 },
   signin: { limit: 20, windowS: 600 },
-  // Ship confirmation page and confirm (P25-04): every request, per IP.
+  // The ship page's confirm POST (P25-04, ADR-0025 §4): every request, per IP.
   ship: { limit: 20, windowS: 600 },
   // Failures only.
   token: { limit: 60, windowS: 600 },

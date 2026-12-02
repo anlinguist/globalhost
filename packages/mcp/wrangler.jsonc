@@ -24,6 +24,12 @@
     // Each product's factory CI check-run names, required on the head before `ship` offers a confirmation. A repo
     // not listed can't be shipped from here. Keep in step with `ci-checks` in that repo's globalhost-ship.yml.
     "SHIP_CI_CHECKS": "{}",
+    // The static ship page (ADR-0025 §4), published from the factory repo's main by GitHub Pages. Its host is the ship
+    // passkey's RP ID; /ship/confirm accepts a POST only from this origin.
+    "SHIP_ORIGIN": "https://ship.globalhost.ai",
+    // The ship passkey's public key, as https://ship.globalhost.ai/register prints it: the same JSON array as
+    // owner-passkeys in each globalhost-ship.yml. Empty: `ship` refuses. Public values, safe to commit.
+    "SHIP_PASSKEYS": "",
     // Pre-registered OAuth clients. No dynamic registration: a client or redirect URI not listed here is
     // refused before any sign-in. Claude's hosted apps (web, desktop, mobile) share this one callback.
     "MCP_CLIENTS": "{\"claude-ai\":{\"name\":\"Claude\",\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]}}",

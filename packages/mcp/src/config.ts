@@ -1,5 +1,6 @@
 // Worker configuration: plain vars from wrangler.jsonc and secrets set by the owner. Validated with zod on
 // every request (cheap), so a bad value fails closed with a 500 instead of half-working.
+import { parseOwnerPasskeys, type OwnerPasskey } from "@globalhost/core";
 import { z } from "zod";
 import { fromB64 } from "./util.js";
 
@@ -19,6 +20,10 @@ export interface Env {
   MERGE_APP_SLUG?: string;
   /** JSON `{ "owner/repo": ["check-run name", ...] }`: each repo's factory CI checks, which `ship` requires (P25-04). */
   SHIP_CI_CHECKS?: string;
+  /** The static ship page's origin (ADR-0025 §4); its host is the ship passkey's RP ID. Default https://ship.globalhost.ai. */
+  SHIP_ORIGIN?: string;
+  /** JSON array of the ship passkey's `{ id, jwk }`, as the ship page's /register prints it: the same value as owner-passkeys. */
+  SHIP_PASSKEYS?: string;
   MCP_CLIENTS?: string;
   PAUSE_MIRROR_URL?: string;
   GRANT_NOTIFY_ISSUE?: string;
@@ -71,6 +76,12 @@ export interface Config {
   mergeAppSlug: string;
   /** Lowercase `owner/repo` -> its factory CI check-run names. A repo not listed can't be shipped from here. */
   shipCiChecks: Map<string, string[]>;
+  /** The static ship page's origin; `/ship/confirm` accepts a POST only from it. */
+  shipOrigin: string;
+  /** Its host: the ship passkey's RP ID. Never this server's own, nor a domain this server could claim. */
+  shipRpId: string;
+  /** The ship passkey(s) public keys. Empty: `ship` refuses. */
+  shipPasskeys: OwnerPasskey[];
   clients: Map<string, ClientConfig>;
   pauseMirrorUrl: string | null;
   notifyIssue: { repo: string; number: number } | null;
@@ -106,6 +117,20 @@ export function loadConfig(env: Env): Config {
     shipCiChecks = new Map(Object.entries(parsed).map(([k, v]) => [k.toLowerCase(), v]));
   } catch {
     throw new ConfigError("SHIP_CI_CHECKS");
+  }
+
+  const shipOriginRaw = env.SHIP_ORIGIN || "https://ship.globalhost.ai";
+  const shipUrl = z.url({ protocol: /^https$/ }).safeParse(shipOriginRaw);
+  if (!shipUrl.success || new URL(shipUrl.data).origin !== shipOriginRaw) throw new ConfigError("SHIP_ORIGIN");
+  const shipRpId = new URL(shipOriginRaw).hostname;
+  // The ship ceremony must be on an RP ID this server can't use: not its own host, and not a parent domain of it
+  // (WebAuthn lets a page claim any registrable suffix of its host, ADR-0025 §4).
+  if (shipRpId === host || host.endsWith(`.${shipRpId}`)) throw new ConfigError("SHIP_ORIGIN");
+  let shipPasskeys: OwnerPasskey[];
+  try {
+    shipPasskeys = parseOwnerPasskeys(env.SHIP_PASSKEYS);
+  } catch {
+    throw new ConfigError("SHIP_PASSKEYS");
   }
 
   let rawClients: unknown;
@@ -174,6 +199,9 @@ export function loadConfig(env: Env): Config {
     botLogin,
     mergeAppSlug,
     shipCiChecks,
+    shipOrigin: shipOriginRaw,
+    shipRpId,
+    shipPasskeys,
     clients,
     pauseMirrorUrl,
     notifyIssue,

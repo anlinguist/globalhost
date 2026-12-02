@@ -1,44 +1,20 @@
 // Verifying the owner's passkey attestation for a ship made through the MCP server (ADR-0021 §6, ADR-0025).
 //
-// When the owner confirms a ship on the MCP server's page, the server posts the WebAuthn assertion in a comment on
-// the PR (core: renderShipAttestationMarker) and then applies `factory:ship` as the owner. A label made through a
-// GitHub App counts only if this verifies: the assertion was signed by a passkey whose public key is written in the
-// workflow file (never read from the MCP server), for the expected relying party and origin, with user verification,
-// over a challenge that commits to this repo, PR and head SHA. A stolen owner token or a compromised factory bot can
-// comment and label, but can't produce this signature. A compromised MCP Worker can get one: it serves the page and
-// chooses the challenge the owner's passkey signs (ADR-0025 §4 and its open option).
+// The owner confirms a ship on the static ship page (`ship.globalhost.ai`, published from this repo's main by GitHub
+// Pages). The page computes the challenge from the repo, PR and head SHA it displays, and the MCP server posts the
+// WebAuthn assertion in a comment on the PR (core: renderShipAttestationMarker), then applies `factory:ship` as the
+// owner. A label made through a GitHub App counts only if this verifies: the assertion was signed by a passkey whose
+// public key is written in the workflow file (never read from the MCP server), for the ship page's relying party and
+// origin, with user verification, over a challenge that commits to this repo, PR and head SHA. A stolen owner token, a
+// compromised factory bot or a compromised MCP Worker can comment and label, but can't get this signature for a head
+// the owner wasn't shown: the Worker doesn't serve the page and its own RP ID can't claim the ship page's (ADR-0025 §4).
 //
 // Node's crypto only; no new dependency. ES256 (P-256), EdDSA (Ed25519) and RS256 keys, as JWKs.
 import { createHash, createPublicKey, verify, type JsonWebKey, type KeyObject } from "node:crypto";
-import { shipChallenge, type ShipAttestation } from "@globalhost/core";
-import { z } from "zod";
+import { shipChallenge, type OwnerPasskey, type ShipAttestation } from "@globalhost/core";
 
-const B64URL = /^[A-Za-z0-9_-]+$/;
-
-const EcJwk = z.strictObject({ kty: z.literal("EC"), crv: z.literal("P-256"), x: z.string().regex(B64URL).max(64), y: z.string().regex(B64URL).max(64) });
-const OkpJwk = z.strictObject({ kty: z.literal("OKP"), crv: z.literal("Ed25519"), x: z.string().regex(B64URL).max(64) });
-const RsaJwk = z.strictObject({ kty: z.literal("RSA"), n: z.string().regex(B64URL).min(340).max(1400), e: z.string().regex(B64URL).max(16) });
-
-export const OwnerPasskeySchema = z.strictObject({
-  /** The credential ID, base64url, as WebAuthn reports it. */
-  id: z.string().regex(B64URL).min(16).max(1500),
-  jwk: z.union([EcJwk, OkpJwk, RsaJwk]),
-});
-export type OwnerPasskey = z.infer<typeof OwnerPasskeySchema>;
-
-/** `GLOBALHOST_OWNER_PASSKEYS`: a JSON array, written in the workflow file. Empty or unset means none. */
-export function parseOwnerPasskeys(raw: string | undefined): OwnerPasskey[] {
-  if (raw === undefined || raw.trim() === "") return [];
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    throw new Error("owner-passkeys is not JSON");
-  }
-  const parsed = z.array(OwnerPasskeySchema).max(5).safeParse(json);
-  if (!parsed.success) throw new Error("owner-passkeys must be a JSON array of { id, jwk } (EC P-256, Ed25519 or RSA public keys)");
-  return parsed.data;
-}
+// The schema lives in core so the MCP Worker (which can't load node:crypto) parses SHIP_PASSKEYS the same way.
+export { OwnerPasskeySchema, parseOwnerPasskeys, type OwnerPasskey } from "@globalhost/core";
 
 export type AttestationFailure =
   | "unknown-credential"
@@ -57,7 +33,7 @@ export interface VerifyOptions {
   repo: string;
   pr: number;
   sha: string;
-  /** The relying party ID the passkey is registered for (`mcp.globalhost.ai`). */
+  /** The relying party ID the passkey is registered for (`ship.globalhost.ai`); the origin is `https://` + it. */
   rpId: string;
   passkeys: readonly OwnerPasskey[];
 }

@@ -18,7 +18,6 @@ import {
   type Issue,
 } from "./github.js";
 import { ownerToken, type Ctx } from "./oauth.js";
-import { passkeyJwk } from "./passkey-jwk.js";
 import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
 
@@ -433,10 +432,14 @@ async function status(ctx: Ctx): Promise<ToolResult> {
     lines.push(`- ${name} (${g.clientId}): issued ${iso(g.createdAt)}, ${refreshState}`);
   }
   const passkeys = await ctx.state.listPasskeys();
-  lines.push(`Passkeys registered: ${passkeys.length}`);
-  // Public keys only: the owner copies this into globalhost-ship.yml (`owner-passkeys`) so the ship action can verify
-  // phone ships without trusting this server (ADR-0025).
-  const jwks = passkeys.map((p) => passkeyJwk(p)).filter((k) => k !== undefined);
-  if (jwks.length > 0) lines.push(`Passkey public key(s) for globalhost-ship.yml, owner-passkeys: '${JSON.stringify(jwks)}'`);
+  lines.push(`Consent passkeys registered (${ctx.cfg.rpId}, connecting clients only): ${passkeys.length}`);
+  // The ship passkey is registered on the static ship page, never here (ADR-0025 §4): only its credential IDs are shown,
+  // so the owner can compare them with the authenticator. Its public key is copied from the ship page, not from here.
+  const ship = ctx.cfg.shipPasskeys;
+  lines.push(
+    ship.length === 0
+      ? `Ship passkey: none configured (SHIP_PASSKEYS). Register one at ${ctx.cfg.shipOrigin}/register.`
+      : `Ship passkey(s) (${ctx.cfg.shipRpId}): ${ship.map((p) => p.id).join(", ")}`,
+  );
   return textResult(lines.join("\n"));
 }

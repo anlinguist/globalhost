@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Registers the owner's ship passkey for the RP ID ship.globalhost.ai (ADR-0025 §4). No server is involved: the
+     page shows the credential ID and public key for the owner to paste into globalhost-ship.yml (owner-passkeys) and
+     the MCP Worker's SHIP_PASSKEYS. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Ship passkey</title>
+<link rel="stylesheet" href="/ship.css">
+<script type="module" src="/ship.js"></script>
+</head>
+<body data-route="register">
+<main>
+<h1>Create the ship passkey</h1>
+<p>This passkey approves ships, and only on this site (<code>ship.globalhost.ai</code>). It's separate from the passkey for <code>mcp.globalhost.ai</code>, which only approves connecting Claude.</p>
+<p class="muted">Nothing is sent anywhere from this page. Ship confirmations from this site go only to: <code id="endpoints"></code></p>
+<p><button id="register" type="button">Create passkey</button></p>
+<p id="msg" role="status"></p>
+<div id="result" hidden>
+<p>Credential ID (check that your passkey manager lists this one for <code>ship.globalhost.ai</code>):</p>
+<p><code id="cred-id"></code></p>
+<p>Paste this, exactly, into <code>owner-passkeys</code> in each product repo's <code>globalhost-ship.yml</code>, and into <code>SHIP_PASSKEYS</code> in the MCP server's <code>wrangler.jsonc</code>. It's a public key: safe to commit.</p>
+<textarea id="jwk" readonly aria-label="Ship passkey public key"></textarea>
+</div>
+</main>
+</body>
+</html>

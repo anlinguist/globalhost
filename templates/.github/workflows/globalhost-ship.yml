@@ -2,8 +2,8 @@
 # ADR-0025). When an owner applies `factory:ship` to a factory PR, or CI finishes on one, this posts the required
 # `globalhost/merge-policy` check on the PR's head and merges it, pinned to that SHA, only if the owner's label is bound
 # to that head and every check passed. A push after the label invalidates it. A label made through the MCP server
-# (`performed_via_github_app`) counts only with the owner's passkey attestation for that head, checked against the
-# public key written below.
+# (`performed_via_github_app`) counts only with the owner's passkey attestation for that head, made on the static ship
+# page (https://ship.globalhost.ai) and checked against the public key written below.
 # Runs from the default branch only. No job checks out or runs product-repo code: the factory action is pinned by SHA.
 # Its GitHub token is the globalhost-merge App's, from the token broker for this job (job `merge`, environment
 # `globalhost-merge`). Until the repo variable GLOBALHOST_TOKEN_BROKER_URL is set the step does nothing.
@@ -61,9 +61,12 @@ jobs:
           # The owners' GitHub user IDs and the factory App's slug, written here (never vars or factory.yaml).
           owner-ids: "47403803"
           factory-app-slug: globalhost-ai
-          # The owner's passkey public key(s), from the MCP server's `status` tool. Empty: ships confirmed through the
-          # MCP server never count; only the owner's own factory:ship on GitHub does.
+          # The owner's ship passkey public key(s), as https://ship.globalhost.ai/register prints them. Empty: ships
+          # confirmed through the MCP server never count; only the owner's own factory:ship on GitHub does.
           owner-passkeys: ""
+          # The ship page's relying party ID; attestations are checked for the origin https://ship.globalhost.ai. Never
+          # the MCP Worker's RP ID (mcp.globalhost.ai): it serves its own pages and chooses their challenges.
+          passkey-rp-id: ship.globalhost.ai
           # The factory CI's check-run names (job names in globalhost-ci.yml), comma-separated: each must have
           # succeeded on the head, so a fast check that's already green can't merge a head whose CI hasn't run.
           ci-checks: verify

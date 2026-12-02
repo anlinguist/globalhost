@@ -39,13 +39,13 @@ inputs:
     required: false
     default: "globalhost-merge"
   owner-passkeys:
-    description: "ship: JSON array of the owner's passkey public keys ({ id, jwk }), from the MCP server's status tool. Empty: ships made through the MCP server never count"
+    description: "ship: JSON array of the owner's ship passkey public keys ({ id, jwk }), as https://ship.globalhost.ai/register prints them. Empty: ships made through the MCP server never count"
     required: false
     default: ""
   passkey-rp-id:
-    description: "ship: the passkeys' relying party ID"
+    description: "ship: the ship passkeys' relying party ID (the static ship page's host; the expected origin is https:// plus it). mcp.globalhost.ai and globalhost.ai are refused"
     required: false
-    default: "mcp.globalhost.ai"
+    default: "ship.globalhost.ai"
   pause-url:
     description: "ship: the public pause mirror (ADR-0021 §7); unreadable counts as paused"
     required: false

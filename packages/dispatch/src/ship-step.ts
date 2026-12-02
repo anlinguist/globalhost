@@ -46,7 +46,14 @@ import { parseOwnerIds } from "./verify-owner-merge.js";
 export const MERGE_PERMISSIONS = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" } as const;
 
 export const DEFAULT_PAUSE_URL = "https://storage.googleapis.com/globalhost-public/pause.json";
-export const DEFAULT_RP_ID = "mcp.globalhost.ai";
+/** The ship page's relying party ID (ADR-0025 §4): a static page on GitHub Pages, never the MCP Worker. */
+export const DEFAULT_RP_ID = "ship.globalhost.ai";
+/**
+ * RP IDs a ship passkey must never use: the MCP Worker's own (it serves pages and chooses challenges there), and the
+ * registrable domain, which the Worker and every preview host (`*.globalhost.ai`) may claim. Attestations made on the
+ * Worker's page before the ship page existed stay refused.
+ */
+export const REFUSED_RP_IDS: readonly string[] = ["mcp.globalhost.ai", "globalhost.ai"];
 export const DEFAULT_MERGE_APP_SLUG = "globalhost-merge";
 /** Polling while checks run: every 20 s, up to GLOBALHOST_SHIP_WAIT_MINUTES (default 20, at most 60). */
 export const POLL_INTERVAL_MS = 20_000;
@@ -104,6 +111,7 @@ function readConfig(env: Env): ShipConfig {
   if (!SLUG.test(mergeAppSlug) || mergeAppSlug === factorySlug) throw new Error("ship: merge-app-slug must be the merge App's slug, not the factory App's");
   const rpId = (env.GLOBALHOST_PASSKEY_RP_ID ?? "").trim() || DEFAULT_RP_ID;
   if (!/^[a-z0-9.-]{1,253}$/.test(rpId)) throw new Error("ship: passkey-rp-id is not a host name");
+  if (REFUSED_RP_IDS.includes(rpId)) throw new Error(`ship: passkey-rp-id must be the ship page's (${DEFAULT_RP_ID}), not one the MCP Worker or a preview host can claim`);
   const pauseUrl = (env.GLOBALHOST_PAUSE_URL ?? "").trim() || DEFAULT_PAUSE_URL;
   if (!pauseUrl.startsWith("https://")) throw new Error("ship: pause-url must be https");
   const method = (env.GLOBALHOST_MERGE_METHOD ?? "").trim() || "merge";

@@ -17,7 +17,8 @@ export const LABEL_S = Date.parse(LABEL_AT) / 1000;
 export const BROKER = "https://globalhost-token-broker-abc-uc.a.run.app";
 export const OIDC_URL = "https://pipelines.actions.githubusercontent.com/oidc/token?api-version=2.0";
 export const PAUSE_URL = "https://storage.googleapis.com/globalhost-public/pause.json";
-export const RP_ID = "mcp.globalhost.ai";
+/** The ship page's RP ID (ADR-0025 §4); the MCP Worker's own (`mcp.globalhost.ai`) is refused. */
+export const RP_ID = "ship.globalhost.ai";
 
 // ---- the software passkey --------------------------------------------------------------------------------------------
 

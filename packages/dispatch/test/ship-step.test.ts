@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
+import { DEFAULT_RP_ID, POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
 import {
   BOT,
   BROKER,
@@ -200,6 +200,15 @@ describe("ship: refusals (adversarial)", () => {
     }
   });
 
+  it("an attestation made on the MCP Worker's own page (RP ID and origin mcp.globalhost.ai), from before the ship page", async () => {
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "mcp.globalhost.ai", origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    // ...or for the registrable domain, which the Worker and every preview host could claim.
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "globalhost.ai", origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    // ...or with the ship page's RP ID but the Worker's origin, or the other way round.
+    await refused(viaMcp({}, await passkey.attest({}, { origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "mcp.globalhost.ai" })), "label-via-app-unverified", true);
+  });
+
   it("an attestation in a comment someone other than the owner wrote", async () => {
     const a = await passkey.attest({});
     await refused(viaMcp({ comments: [attestationComment(a, STRANGER)] }), "label-via-app-unverified", true);
@@ -348,6 +357,16 @@ describe("ship: configuration", () => {
     await expect(run(scenario(), { GLOBALHOST_SHIP_FACTORY_APP_SLUG: "" })).rejects.toThrow(/factory-app-slug/);
     await expect(run(scenario(), { GLOBALHOST_MERGE_APP_SLUG: "globalhost-ai" })).rejects.toThrow(/merge-app-slug/);
     await expect(run(scenario(), { GLOBALHOST_OWNER_PASSKEYS: "[{}]" })).rejects.toThrow(/owner-passkeys/);
+  });
+
+  it("verifies for the ship page's RP ID by default, and refuses the MCP Worker's RP ID or the registrable domain", async () => {
+    expect(DEFAULT_RP_ID).toBe("ship.globalhost.ai");
+    for (const rpId of ["mcp.globalhost.ai", "globalhost.ai"]) {
+      await expect(run(scenario(), { GLOBALHOST_PASSKEY_RP_ID: rpId })).rejects.toThrow(/passkey-rp-id must be the ship page's/);
+    }
+    // Set explicitly to the ship page's, as the template does, it verifies the same.
+    const r = await run(await viaMcp(), { GLOBALHOST_REQUIRE_ATTESTATION: "true", GLOBALHOST_PASSKEY_RP_ID: "ship.globalhost.ai" });
+    expect(r.merges).toHaveLength(1);
   });
 
   it("reads the event's PR first", async () => {

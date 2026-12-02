@@ -6,7 +6,7 @@
 //   /setup, /setup/finish                        first (and only) passkey registration
 //   /signin                                      renew the GitHub user token
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
-//   /ship/<id>, /ship/confirm                    ship confirmation page and its passkey POST (P25-04)
+//   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
 import { handleMcp } from "./mcp.js";
@@ -24,7 +24,7 @@ import {
   token,
   type Ctx,
 } from "./oauth.js";
-import { shipConfirm, shipPage } from "./ship.js";
+import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
 import { clientIp, defaultLog, type Deps } from "./util.js";
 import { isTrustedClient } from "./config.js";
@@ -157,9 +157,10 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       return handleMcp(ctx, req);
     }
     case "/ship/confirm":
-      return m === "POST" ? shipConfirm(ctx, req) : methodNotAllowed("POST");
+      // Cross-origin from the static ship page only (ADR-0025 §4); the ship page itself is never served here.
+      if (m === "OPTIONS") return shipPreflight(ctx, req);
+      return m === "POST" ? shipConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
     default:
-      if (path.startsWith("/ship/")) return m === "GET" ? shipPage(ctx, req, path.slice("/ship/".length)) : methodNotAllowed("GET");
       return notFound();
   }
 }

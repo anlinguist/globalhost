@@ -46,11 +46,15 @@ describe("globalhost-ship.yml template", () => {
   });
 
   it("uses inputs the action declares", () => {
-    for (const input of ["owner-ids", "factory-app-slug", "owner-passkeys", "ci-checks", "require-attestation"]) {
+    for (const input of ["owner-ids", "factory-app-slug", "owner-passkeys", "passkey-rp-id", "ci-checks", "require-attestation"]) {
       expect(action).toContain(`\n  ${input}:\n`);
       expect(workflow).toMatch(new RegExp(`\\n {10}${input}: `));
     }
     expect(workflow).toContain('require-attestation: "true"');
+    // The ship page's RP ID (ADR-0025 §4), written in the file and the action's default; never the MCP Worker's.
+    expect(workflow).toMatch(/\n {10}passkey-rp-id: ship\.globalhost\.ai\n/);
+    expect(action).toMatch(/passkey-rp-id:\n(?: {4}.*\n)* {4}default: "ship\.globalhost\.ai"/);
+    expect(workflow).not.toMatch(/passkey-rp-id: .*mcp\.globalhost\.ai/);
     expect(action).toMatch(/require-attestation:\n(?: {4}.*\n)* {4}default: "true"/);
     expect(action).toMatch(/gate \| run \| observe \| review-gate \| review \| verify-owner-merge \| ship/);
   });

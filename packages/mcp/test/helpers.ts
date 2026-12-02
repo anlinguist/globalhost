@@ -246,8 +246,14 @@ export class SoftPasskey {
     return this;
   }
 
-  private clientData(type: string, challenge: string, origin = this.origin): Uint8Array {
-    return new TextEncoder().encode(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+  private clientData(type: string, challenge: string, origin = this.origin, extra: { crossOrigin?: boolean; topOrigin?: string } = {}): Uint8Array {
+    return new TextEncoder().encode(JSON.stringify({ type, challenge, origin, crossOrigin: extra.crossOrigin ?? false, ...(extra.topOrigin ? { topOrigin: extra.topOrigin } : {}) }));
+  }
+
+  /** The public key as `{ id, jwk }`: what the ship page's /register prints for owner-passkeys and SHIP_PASSKEYS. */
+  async publicJwk(): Promise<{ id: string; jwk: { kty: "EC"; crv: "P-256"; x: string; y: string } }> {
+    const jwk = await crypto.subtle.exportKey("jwk", this.keys.publicKey);
+    return { id: this.id, jwk: { kty: "EC", crv: "P-256", x: jwk.x!, y: jwk.y! } };
   }
 
   async register(challenge: string, opts: { uv?: boolean } = {}) {
@@ -286,12 +292,12 @@ export class SoftPasskey {
     };
   }
 
-  async assert(challenge: string, opts: { uv?: boolean; origin?: string } = {}) {
+  async assert(challenge: string, opts: { uv?: boolean; origin?: string; crossOrigin?: boolean; topOrigin?: string } = {}) {
     this.counter++;
     const flags = 0x01 | (opts.uv === false ? 0 : 0x04);
     const c = this.counter;
     const authData = concat(sha256(new TextEncoder().encode(this.rpId)), new Uint8Array([flags, (c >>> 24) & 255, (c >>> 16) & 255, (c >>> 8) & 255, c & 255]));
-    const clientDataJSON = this.clientData("webauthn.get", challenge, opts.origin);
+    const clientDataJSON = this.clientData("webauthn.get", challenge, opts.origin, opts);
     const sig = new Uint8Array(
       await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.keys.privateKey, concat(authData, sha256(clientDataJSON))),
     );
