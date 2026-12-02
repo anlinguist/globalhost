@@ -44,7 +44,7 @@ export async function exchangeCode(
 ): Promise<{ token: string; expiresIn: number } | undefined> {
   const resp = await fetchImpl(`${WEB}/login/oauth/access_token`, {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": "globalhost-mcp" },
     body: new URLSearchParams({
       client_id: opts.clientId,
@@ -64,7 +64,7 @@ export async function exchangeCode(
 async function appDelete(fetchImpl: FetchLike, clientId: string, clientSecret: string, what: "token" | "grant", token: string): Promise<boolean> {
   const resp = await fetchImpl(`${API}/applications/${encodeURIComponent(clientId)}/${what}`, {
     method: "DELETE",
-    redirect: "error",
+    redirect: "manual",
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
@@ -196,7 +196,7 @@ export class GitHubReader {
     if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
     const resp = await this.fetchImpl(`${API}${path}`, {
       method: "GET",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         accept,
         authorization: `Bearer ${this.token}`,
@@ -214,7 +214,7 @@ export class GitHubReader {
     if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
     const resp = await this.fetchImpl(`${API}${path}`, {
       method,
-      redirect: "error",
+      redirect: "manual",
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${this.token}`,
@@ -238,7 +238,7 @@ export class GitHubReader {
 export async function postComment(fetchImpl: FetchLike, token: string, repo: string, number: number, body: string): Promise<boolean> {
   const resp = await fetchImpl(`${API}/repos/${repo}/issues/${number}/comments`, {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${token}`,

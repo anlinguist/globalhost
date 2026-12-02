@@ -116,7 +116,7 @@ export async function assertNotPaused(ctx: Ctx): Promise<void> {
   if (!url) throw new WriteRefused("pause_unknown", "Writes are off: the pause mirror isn't configured, so the server can't tell whether the factory is paused.");
   let paused: boolean;
   try {
-    const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "error", cache: "no-store", headers: { accept: "application/json" } });
+    const resp = await ctx.deps.fetch(url, { method: "GET", redirect: "manual", cache: "no-store", headers: { accept: "application/json" } });
     if (!resp.ok) throw new Error("status");
     const body = await resp.text();
     if (body.length > 1024) throw new Error("size");
