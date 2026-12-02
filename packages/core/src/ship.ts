@@ -8,8 +8,9 @@
 //     server), or can't say, or the repo requires it for every ship (`require-attestation`, the default), it counts
 //     only with a passkey attestation for this repo, PR and head SHA, made shortly before the label, after any removal
 //     of it, and recently. The attestation is checked against a public key written in the workflow file, so a stolen
-//     owner token or a compromised factory bot can't forge one. A compromised MCP Worker can: it serves the page and
-//     chooses the challenge the owner's passkey signs (ADR-0025 §4, open option);
+//     owner token or a compromised factory bot can't forge one. The ceremony runs on its own relying party ID
+//     (`ship.globalhost.ai`), an immutable static page that computes the challenge from what it shows, so a
+//     compromised MCP Worker can't choose what the owner's passkey signs (ADR-0025 §4);
 //   - and the rest of ADR-0021 §6: factory branch and author, an owner-originated issue, not a draft, no conflict,
 //     the factory not paused, every check on the head passed, and (for a ship made through the MCP server) a review
 //     verdict on the head with no escalations.
@@ -79,7 +80,42 @@ export function parseShipAttestations(body: string): ShipAttestation[] {
   return out;
 }
 
-/** The text whose SHA-256 is the WebAuthn challenge: the repo, PR and head SHA the owner confirmed, when, and a nonce. */
+// ---- the owner's ship passkey -------------------------------------------------------------------------------------
+
+const EcJwk = z.strictObject({ kty: z.literal("EC"), crv: z.literal("P-256"), x: z.string().regex(B64URL).max(64), y: z.string().regex(B64URL).max(64) });
+const OkpJwk = z.strictObject({ kty: z.literal("OKP"), crv: z.literal("Ed25519"), x: z.string().regex(B64URL).max(64) });
+const RsaJwk = z.strictObject({ kty: z.literal("RSA"), n: z.string().regex(B64URL).min(340).max(1400), e: z.string().regex(B64URL).max(16) });
+
+/**
+ * One ship passkey's public key, as the ship page's /register prints it: the ship action's `owner-passkeys` (written
+ * in its workflow file) and the MCP Worker's `SHIP_PASSKEYS` hold the same JSON array of these.
+ */
+export const OwnerPasskeySchema = z.strictObject({
+  /** The credential ID, base64url, as WebAuthn reports it. */
+  id: z.string().regex(B64URL).min(16).max(1500),
+  jwk: z.union([EcJwk, OkpJwk, RsaJwk]),
+});
+export type OwnerPasskey = z.infer<typeof OwnerPasskeySchema>;
+
+/** A JSON array of OwnerPasskeySchema (at most 5). Empty or unset means none; anything malformed throws. */
+export function parseOwnerPasskeys(raw: string | undefined): OwnerPasskey[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new Error("owner-passkeys is not JSON");
+  }
+  const parsed = z.array(OwnerPasskeySchema).max(5).safeParse(json);
+  if (!parsed.success) throw new Error("owner-passkeys must be a JSON array of { id, jwk } (EC P-256, Ed25519 or RSA public keys)");
+  return parsed.data;
+}
+
+/**
+ * The text whose SHA-256 is the WebAuthn challenge: the repo, PR and head SHA the owner confirmed, when, and a nonce.
+ * The ship page (`ship-page/ship-core.js`) computes the same thing in the browser from what it displays; a test holds
+ * the two equal.
+ */
 export function shipChallengeMessage(b: ShipBinding): string {
   return `globalhost-ship:v1\n${b.repo.toLowerCase()}\n${b.pr}\n${b.sha}\n${b.iat}\n${b.nonce}`;
 }

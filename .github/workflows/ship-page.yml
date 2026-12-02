@@ -1,0 +1,56 @@
+name: ship-page
+
+# Publishes ship-page/ to GitHub Pages at https://ship.globalhost.ai (ADR-0025 §4). That page is where the owner's
+# passkey approves a ship: it computes the WebAuthn challenge from the repo, PR and head SHA it shows, for the RP ID
+# ship.globalhost.ai. It changes only through a reviewed merge to main, never from the MCP Worker. Plain files: no
+# build step, no dependencies, nothing from the PR or the network goes into the artifact.
+# Owner setup (Pages source = GitHub Actions, the custom domain, DNS): packages/mcp/README.md, "Ship page".
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ship-page/**
+      - .github/workflows/ship-page.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ship-page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout
+      pages: read # configure-pages reads the site's settings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ship-page/
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # GitHub creates this environment with Pages; keep its deployment branches to main only.
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # deploy the artifact
+      id-token: write # deploy-pages proves the run to Pages with OIDC
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -17,7 +17,8 @@ export const LABEL_S = Date.parse(LABEL_AT) / 1000;
 export const BROKER = "https://globalhost-token-broker-abc-uc.a.run.app";
 export const OIDC_URL = "https://pipelines.actions.githubusercontent.com/oidc/token?api-version=2.0";
 export const PAUSE_URL = "https://storage.googleapis.com/globalhost-public/pause.json";
-export const RP_ID = "mcp.globalhost.ai";
+/** The ship page's RP ID (ADR-0025 §4); the MCP Worker's own (`mcp.globalhost.ai`) is refused. */
+export const RP_ID = "ship.globalhost.ai";
 
 // ---- the software passkey --------------------------------------------------------------------------------------------
 
@@ -39,11 +40,13 @@ export class SoftPasskey {
   /** An attestation for `binding`; `tamper` breaks one piece of it. */
   async attest(
     binding: { repo?: string; pr?: number; sha?: string; iat?: number; nonce?: string },
-    tamper: { origin?: string; type?: string; flags?: number; rpId?: string; challenge?: string; signWith?: KeyObject } = {},
+    tamper: { origin?: string; type?: string; flags?: number; rpId?: string; challenge?: string; signWith?: KeyObject; crossOrigin?: boolean; topOrigin?: string } = {},
   ): Promise<ShipAttestation> {
     const b = { repo: REPO, pr: 12, sha: HEAD, iat: LABEL_S - 30, nonce: randomBytes(24).toString("base64url"), ...binding };
     const challenge = tamper.challenge ?? (await shipChallenge(b));
-    const clientData = Buffer.from(JSON.stringify({ type: tamper.type ?? "webauthn.get", challenge, origin: tamper.origin ?? `https://${RP_ID}`, crossOrigin: false }));
+    const clientData = Buffer.from(
+      JSON.stringify({ type: tamper.type ?? "webauthn.get", challenge, origin: tamper.origin ?? `https://${RP_ID}`, crossOrigin: tamper.crossOrigin ?? false, ...(tamper.topOrigin ? { topOrigin: tamper.topOrigin } : {}) }),
+    );
     const authData = Buffer.concat([createHash("sha256").update(tamper.rpId ?? RP_ID).digest(), Buffer.from([tamper.flags ?? 0x05]), Buffer.from([0, 0, 0, 1])]);
     const signed = Buffer.concat([authData, createHash("sha256").update(clientData).digest()]);
     const signature = sign("sha256", signed, tamper.signWith ?? this.priv);

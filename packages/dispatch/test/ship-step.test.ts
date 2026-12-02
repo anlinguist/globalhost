@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
+import { DEFAULT_RP_ID, POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
 import {
   BOT,
   BROKER,
@@ -195,9 +195,27 @@ describe("ship: refusals (adversarial)", () => {
 
   it("an attestation signed by another key, with a wrong origin, RP or challenge, or without user verification", async () => {
     const other = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
-    for (const tamper of [{ signWith: other }, { origin: "https://evil.example" }, { rpId: "evil.example" }, { challenge: "x".repeat(43) }, { flags: 0x01 }, { type: "webauthn.create" }]) {
+    for (const tamper of [
+      { signWith: other },
+      { origin: "https://evil.example" },
+      { rpId: "evil.example" },
+      { challenge: "x".repeat(43) },
+      { flags: 0x01 },
+      { type: "webauthn.create" },
+      { crossOrigin: true },
+      { topOrigin: "https://evil.example" },
+    ]) {
       await refused(viaMcp({}, await passkey.attest({}, tamper)), "label-via-app-unverified", true);
     }
+  });
+
+  it("an attestation made on the MCP Worker's own page (RP ID and origin mcp.globalhost.ai), from before the ship page", async () => {
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "mcp.globalhost.ai", origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    // ...or for the registrable domain, which the Worker and every preview host could claim.
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "globalhost.ai", origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    // ...or with the ship page's RP ID but the Worker's origin, or the other way round.
+    await refused(viaMcp({}, await passkey.attest({}, { origin: "https://mcp.globalhost.ai" })), "label-via-app-unverified", true);
+    await refused(viaMcp({}, await passkey.attest({}, { rpId: "mcp.globalhost.ai" })), "label-via-app-unverified", true);
   });
 
   it("an attestation in a comment someone other than the owner wrote", async () => {
@@ -348,6 +366,23 @@ describe("ship: configuration", () => {
     await expect(run(scenario(), { GLOBALHOST_SHIP_FACTORY_APP_SLUG: "" })).rejects.toThrow(/factory-app-slug/);
     await expect(run(scenario(), { GLOBALHOST_MERGE_APP_SLUG: "globalhost-ai" })).rejects.toThrow(/merge-app-slug/);
     await expect(run(scenario(), { GLOBALHOST_OWNER_PASSKEYS: "[{}]" })).rejects.toThrow(/owner-passkeys/);
+  });
+
+  it("counts attestations only for the ship page's RP ID; another configured RP ID counts none but leaves direct ships working", async () => {
+    expect(DEFAULT_RP_ID).toBe("ship.globalhost.ai");
+    for (const rpId of ["mcp.globalhost.ai", "globalhost.ai", "evil.example"]) {
+      // A genuine attestation for that RP ID, with its matching origin: still refused.
+      const a = await passkey.attest({}, { rpId, origin: `https://${rpId}` });
+      const r = await run(await viaMcp({}, a), { GLOBALHOST_REQUIRE_ATTESTATION: "true", GLOBALHOST_PASSKEY_RP_ID: rpId });
+      expect(r.merges).toEqual([]);
+      expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "label-via-app-unverified" });
+      expect(r.lines.join("\n")).toContain("no passkey attestation will count");
+      // An owner's direct label still ships with require-attestation off.
+      expect((await run(scenario(), { GLOBALHOST_PASSKEY_RP_ID: rpId })).merges).toHaveLength(1);
+    }
+    // Set explicitly to the ship page's, as the template does, it verifies the same.
+    const r = await run(await viaMcp(), { GLOBALHOST_REQUIRE_ATTESTATION: "true", GLOBALHOST_PASSKEY_RP_ID: "ship.globalhost.ai" });
+    expect(r.merges).toHaveLength(1);
   });
 
   it("reads the event's PR first", async () => {

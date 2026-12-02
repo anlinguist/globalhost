@@ -34,6 +34,10 @@
         "$TURBO_ROOT$/packages/assess/test/fixtures/**"
       ]
     },
+    "@globalhost/mcp#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/ship-page/**", "$TURBO_ROOT$/.github/workflows/ship-page.yml"]
+    },
     "@globalhost/assess#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/profiles/web-app/test/fixtures/**"]

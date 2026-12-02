@@ -21,7 +21,7 @@ export const CODE_TTL_S = 60;
 export const FLOW_TTL_S = 600;
 export const CHALLENGE_TTL_S = 300;
 export const USED_CODE_TTL_S = 3600;
-/** A ship confirmation link lasts 10 minutes; its passkey challenge, CHALLENGE_TTL_S (5). */
+/** A ship link (the ship page's challenge inputs) lasts 10 minutes, the ship page's LINK_MAX_AGE_S. */
 export const SHIP_CONFIRM_TTL_S = 600;
 const MAX_RETIRED = 400;
 
@@ -108,22 +108,19 @@ interface Expiring<T> {
 
 type TokenIndex = { clientId: string; grantId: string };
 
-const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shipconf:", "shipchal:"];
+const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:"];
 
-/** A pending ship (ADR-0021 §6): what `ship` validated, waiting for the owner's passkey on the confirmation page. */
-export interface ShipConfirmation {
+/**
+ * A pending ship (ADR-0021 §6, ADR-0025 §4): what `ship` validated, and the issue time and nonce it put in the link to
+ * the ship page. The page computes the challenge from these; /ship/confirm accepts an assertion only for exactly them.
+ */
+export interface ShipLink {
   repo: string;
   pr: number;
   sha: string;
-}
-
-/** The challenge issued on a confirmation page, bound to that confirmation and to what it commits to. */
-export interface ShipChallengeRecord {
-  confirmation: string;
-  repo: string;
-  pr: number;
-  sha: string;
+  /** Seconds since epoch. */
   iat: number;
+  /** Random, base64url: the link's key here. */
   nonce: string;
 }
 
@@ -255,30 +252,18 @@ export class StateLogic {
 
   // ---- ship confirmations (P25-04) -----------------------------------------------------------------------
 
-  async createShipConfirmation(c: ShipConfirmation): Promise<string> {
+  async createShipLink(l: ShipLink): Promise<void> {
     await this.sweep();
-    const id = randomToken(24);
-    await this.putTemp<ShipConfirmation>(`shipconf:${id}`, c, SHIP_CONFIRM_TTL_S);
-    return id;
+    await this.putTemp<ShipLink>(`shiplink:${l.nonce}`, l, SHIP_CONFIRM_TTL_S);
   }
 
-  getShipConfirmation(id: string): Promise<ShipConfirmation | undefined> {
-    return this.getTemp<ShipConfirmation>(`shipconf:${id}`);
+  getShipLink(nonce: string): Promise<ShipLink | undefined> {
+    return this.getTemp<ShipLink>(`shiplink:${nonce}`);
   }
 
-  /** Single use: a confirmation approves at most one ship. */
-  takeShipConfirmation(id: string): Promise<ShipConfirmation | undefined> {
-    return this.takeTemp<ShipConfirmation>(`shipconf:${id}`);
-  }
-
-  async putShipChallenge(challenge: string, rec: ShipChallengeRecord): Promise<void> {
-    await this.putTemp(`shipchal:${challenge}`, rec, CHALLENGE_TTL_S);
-  }
-
-  /** Single use and bound to its confirmation: the record only the first time, before expiry, for that confirmation. */
-  async takeShipChallenge(challenge: string, confirmation: string): Promise<ShipChallengeRecord | undefined> {
-    const rec = await this.takeTemp<ShipChallengeRecord>(`shipchal:${challenge}`);
-    return rec !== undefined && rec.confirmation === confirmation ? rec : undefined;
+  /** Single use: a link approves at most one ship. */
+  takeShipLink(nonce: string): Promise<ShipLink | undefined> {
+    return this.takeTemp<ShipLink>(`shiplink:${nonce}`);
   }
 
   // ---- passkeys ------------------------------------------------------------------------------------------
@@ -491,11 +476,9 @@ const OPS = [
   "takeOAuthState",
   "putChallenge",
   "takeChallenge",
-  "createShipConfirmation",
-  "getShipConfirmation",
-  "takeShipConfirmation",
-  "putShipChallenge",
-  "takeShipChallenge",
+  "createShipLink",
+  "getShipLink",
+  "takeShipLink",
   "listPasskeys",
   "registrationOpen",
   "addFirstPasskey",

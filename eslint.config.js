@@ -29,6 +29,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // The static ship page (ADR-0025 §4): plain browser modules served as-is by GitHub Pages.
+    files: ["ship-page/**/*.js"],
+    languageOptions: { globals: globals.browser },
+  },
+  {
     files: ["packages/core/**"],
     // An inline eslint-disable could switch the boundary off; core gets no inline config at all.
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },

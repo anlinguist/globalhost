@@ -1,20 +1,23 @@
-// `ship` (P25-04, ADR-0021 §6, ADR-0025): the owner ships a factory PR from the phone, confirmed outside the chat.
+// `ship` (P25-04, ADR-0021 §6, ADR-0025 §4): the owner ships a factory PR from the phone, confirmed outside the chat.
 //
-// The tool never ships. It checks the ADR-0021 §6 conditions and returns a link to a confirmation page on this server.
-// The page shows the PR (its title fenced as untrusted text), the head SHA, the diffstat, checks and the review
-// verdict, and asks for the owner's passkey. The WebAuthn challenge commits to the repo, PR and head SHA, and is
-// single-use for 5 minutes. Only a verified assertion, after every condition is checked again, makes the server act,
-// as the owner:
+// The tool never ships. It checks the ADR-0021 §6 conditions and returns a link to the static ship page
+// (https://ship.globalhost.ai, published from the factory repo's main by GitHub Pages, never served by this Worker).
+// The link's fragment carries the repo, PR, head SHA, an issue time and a nonce. The page shows the repo, PR and full
+// head SHA, computes the WebAuthn challenge itself from exactly those (core shipChallengeMessage), and asks for the
+// owner's ship passkey, whose RP ID is the page's host. It then posts the assertion here, cross-origin. Only a
+// verified assertion from that origin, for that RP ID, against the configured ship public key, matching a pending
+// link (single-use, 10 minutes) whose head hasn't moved, after every condition is checked again, makes the server
+// act, as the owner:
 //   1. a comment carrying the assertion (core: renderShipAttestationMarker), which the ship action verifies against
-//      the passkey public key written in its workflow file;
+//      the same public key, written in its workflow file;
 //   2. the `factory:ship` label. The ship action (P2-04, the globalhost-merge App) does the merge.
-// So a prompt-injected model can at most produce a URL. A stolen owner token can label, but it can't sign, and the
-// ship action refuses a label made through this App without a valid attestation.
-//
-// What this does NOT stop is a compromised Worker: it serves this page and its script and chooses the challenge (and
-// its issue time), so any passkey ceremony the owner performs on this origin can be made to sign a different open,
-// green, reviewed factory head. ADR-0025 §4 records the fix as an open option: a separate RP ID on an immutable page
-// that computes the challenge from what it displays.
+// A prompt-injected model can at most produce a URL. A stolen owner token can label, but can't sign. A compromised
+// Worker can't choose what the passkey signs either: it doesn't serve the page, and its own RP ID
+// (mcp.globalhost.ai) can't claim ship.globalhost.ai. It can only send the owner a link for a head the page displays.
+// That's still an attack: with the owner token it can `steer` the factory into pushing a new reviewed head on the same
+// PR and send a link for that. The owner can't really read a SHA; the page's new-commit warning (public repos) and
+// GitHub's notifications are what's left (ADR-0025 §4, residual risks).
+// This server's own /setup passkey approves OAuth consent only and is never accepted here.
 import {
   issueOrigin,
   renderShipAttestationMarker,
@@ -23,21 +26,22 @@ import {
   summarizeChecks,
   type ShipAttestation,
 } from "@globalhost/core";
-import { sanitizeUntrusted } from "@globalhost/sanitize";
 import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { z } from "zod";
 import { FACTORY_BRANCH, latestReview, previewLinks, type ProductInfo } from "./factory.js";
 import { CheckRunsSchema, CombinedStatusSchema, GitHubError, GitHubReader, PullSchema, ReviewSchema, TokenExpiredError } from "./github.js";
-import { AssertionSchema, challengeOf, ownerToken, rateLimited, sameOrigin, tooMany, type Ctx } from "./oauth.js";
-import { errorPage, shipConfirmPage } from "./pages.js";
-import { CHALLENGE_TTL_S, SHIP_CONFIRM_TTL_S } from "./state.js";
+import { AssertionSchema, ownerToken, rateLimited, type Ctx } from "./oauth.js";
+import { jwkToCose } from "./ship-passkey.js";
+import { SHIP_CONFIRM_TTL_S, type ShipLink } from "./state.js";
 import { fromB64url, json, randomToken, readBody } from "./util.js";
 import { assertNotPaused, assertProduct, numberArg, REPO, repoArg, spendWrite, WriteRefused } from "./writes.js";
 
 /** ADR-0021 §8: `ship` is limited to 5 an hour, owner-wide. */
 export const SHIPS_PER_HOUR = 5;
 const SHA = /^[0-9a-f]{40}$/;
-const CONFIRMATION_ID = /^[A-Za-z0-9_-]{32}$/;
+const NONCE = /^[A-Za-z0-9_-]{22,64}$/;
+const LINK_REPO = /^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/;
+const CLOCK_SKEW_S = 60;
 const MAX_JSON = 32 * 1024;
 
 export const SHIP_ARGS = z.strictObject({ repo: repoArg, pr: numberArg });
@@ -46,7 +50,7 @@ export const SHIP_TOOL = {
   name: "ship",
   title: "Ship a factory PR",
   description:
-    "Ask to merge a factory PR. This only checks the PR and returns a confirmation link: nothing merges until the owner opens the link and confirms with their passkey. Then the ship action merges it once its checks pass.",
+    "Ask to merge a factory PR. This only checks the PR and returns a link to the ship page: nothing merges until the owner opens it, checks the repo, PR and head commit it shows, and confirms with their ship passkey. Then the ship action merges it once its checks pass.",
   inputSchema: {
     type: "object",
     properties: { repo: { type: "string", pattern: REPO.source, description: "owner/name of a product repo" }, pr: { type: "integer", minimum: 1 } },
@@ -56,7 +60,7 @@ export const SHIP_TOOL = {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 } as const;
 
-/** What the confirmation page shows. Only `title` is free text, and it's untrusted (the factory bot wrote it). */
+/** What `ship` validated. Only `title` is free text, and it's untrusted (the factory bot wrote it); it's never echoed. */
 export interface ShipView {
   repo: string;
   pr: number;
@@ -178,99 +182,130 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
   };
 }
 
-/** The tool: check, count against the ship limit, and hand back a confirmation link. No GitHub write. */
+/** The ship page link: the challenge inputs, in the fragment (a browser never sends it to a server). */
+export function shipLinkUrl(ctx: Ctx, link: ShipLink): string {
+  const q = new URLSearchParams({ v: "1", repo: link.repo.toLowerCase(), pr: String(link.pr), sha: link.sha, iat: String(link.iat), nonce: link.nonce });
+  // With one ship passkey the page can name it; with several it lets the authenticator offer a discoverable one.
+  if (ctx.cfg.shipPasskeys.length === 1) q.set("cred", ctx.cfg.shipPasskeys[0]!.id);
+  return `${ctx.cfg.shipOrigin}/#${q.toString()}`;
+}
+
+/** The tool: check, count against the ship limit, and hand back a link to the ship page. No GitHub write. */
 export async function runShip(ctx: Ctx, gh: GitHubReader, args: z.infer<typeof SHIP_ARGS>): Promise<string> {
+  if (ctx.cfg.shipPasskeys.length === 0) {
+    throw new WriteRefused("no_ship_passkey", `No ship passkey is configured on this server (SHIP_PASSKEYS). Register one at ${ctx.cfg.shipOrigin}/register first. Nothing was changed.`);
+  }
   const info = await assertProduct(gh, args.repo);
   const view = await shipChecks(ctx, gh, args.repo, args.pr, info);
   if (!(await ctx.state.rateLimit("ship:all", SHIPS_PER_HOUR, 3600))) {
     throw new WriteRefused("rate_limited", `The ship limit (${SHIPS_PER_HOUR} an hour) is used up. Nothing was changed; try again later.`);
   }
-  const id = await ctx.state.createShipConfirmation({ repo: args.repo, pr: args.pr, sha: view.sha });
+  const link: ShipLink = { repo: args.repo, pr: args.pr, sha: view.sha, iat: Math.floor(ctx.deps.now() / 1000), nonce: randomToken(24) };
+  await ctx.state.createShipLink(link);
   return [
     `Ready to ship ${args.repo}#${args.pr} at \`${view.sha.slice(0, 12)}\`, but nothing has happened yet.`,
-    `The owner must open ${ctx.cfg.origin}/ship/${id} and confirm with their passkey within ${SHIP_CONFIRM_TTL_S / 60} minutes.`,
-    "That page shows the PR and checks everything again. After it's confirmed, the ship action merges the PR once its checks pass. A push in the meantime cancels the ship.",
+    `The owner must open ${shipLinkUrl(ctx, link)} within ${SHIP_CONFIRM_TTL_S / 60} minutes, check that it shows ${args.repo.toLowerCase()} #${args.pr} at ${view.sha}, and confirm with the ship passkey.`,
+    "This server checks everything again before labelling the PR. After that, the ship action merges it once its checks pass. A push in the meantime cancels the ship.",
   ].join(" ");
 }
 
-// ---- the confirmation page and its POST ------------------------------------------------------------------------------
+// ---- the confirmation POST from the ship page --------------------------------------------------------------------------
 
-/** Why the page or the confirmation can't go ahead: fixed text, shown as a page or returned as a message. */
+/** Why the confirmation can't go ahead: fixed text, returned as a message. */
 interface Failure {
   failed: true;
   reason: string;
-  title: string;
   detail: string;
   status: number;
 }
 const isFailure = (x: unknown): x is Failure => typeof x === "object" && x !== null && (x as { failed?: unknown }).failed === true;
 
 async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => Promise<T>): Promise<T | Failure> {
-  const fail = (reason: string, title: string, detail: string, status: number): Failure => ({ failed: true, reason, title, detail, status });
+  const fail = (reason: string, detail: string, status: number): Failure => ({ failed: true, reason, detail, status });
   const tok = await ownerToken(ctx);
-  if (!tok.ok) return fail("signed_out", "Sign in again", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then reload this page.`, 401);
+  if (!tok.ok) return fail("signed_out", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
   try {
     return await fn(new GitHubReader(tok.token, ctx.deps.fetch));
   } catch (err) {
-    if (err instanceof WriteRefused) return fail(err.reason, "Can't ship this", err.userText, 409);
+    if (err instanceof WriteRefused) return fail(err.reason, err.userText, 409);
     if (err instanceof TokenExpiredError) {
       await ctx.state.deleteGitHubToken();
-      return fail("github_401", "Sign in again", `GitHub no longer accepts the server's sign-in. Open ${ctx.cfg.origin}/signin, then reload this page.`, 401);
+      return fail("github_401", `GitHub no longer accepts the server's sign-in. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
     }
-    if (err instanceof GitHubError) return fail("github", "GitHub error", `GitHub returned HTTP ${err.status}. Nothing was changed.`, 502);
-    return fail("internal", "Something failed", "The PR couldn't be read. Nothing was changed.", 502);
+    if (err instanceof GitHubError) return fail("github", `GitHub returned HTTP ${err.status}. Nothing was changed.`, 502);
+    return fail("internal", "The PR couldn't be read. Nothing was changed.", 502);
   }
 }
 
-export async function shipPage(ctx: Ctx, req: Request, id: string): Promise<Response> {
-  if (await rateLimited(ctx, req, "ship")) return tooMany();
-  const log = (outcome: "ok" | "refused" | "error", reason?: string, repo?: string, number?: number) => ctx.deps.log({ event: "ship", step: "page", repo, number, outcome, reason });
-  const conf = CONFIRMATION_ID.test(id) ? await ctx.state.getShipConfirmation(id) : undefined;
-  if (!conf) {
-    log("refused", "unknown_or_expired");
-    return errorPage("Link expired", "This ship link is unknown, already used or expired. Ask for ship again.", 404);
+/** CORS for the ship page's origin only, on every answer to it. Never credentials, never another origin. */
+function shipCors(ctx: Ctx, resp: Response): Response {
+  const r = new Response(resp.body, resp);
+  r.headers.set("access-control-allow-origin", ctx.cfg.shipOrigin);
+  r.headers.set("vary", "Origin");
+  return r;
+}
+
+/** The CORS preflight for `POST /ship/confirm`: only from the ship page's exact origin, only POST with content-type. */
+export function shipPreflight(ctx: Ctx, req: Request): Response {
+  const origin = req.headers.get("origin");
+  const method = req.headers.get("access-control-request-method");
+  const headers = (req.headers.get("access-control-request-headers") ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h !== "");
+  if (origin !== ctx.cfg.shipOrigin || method !== "POST" || headers.some((h) => h !== "content-type")) {
+    ctx.deps.log({ event: "ship", step: "preflight", outcome: "refused", reason: "cross_origin" });
+    return new Response(null, { status: 403, headers: { vary: "Origin", "cache-control": "no-store" } });
   }
-  try {
-    await assertNotPaused(ctx);
-  } catch (err) {
-    log("refused", err instanceof WriteRefused ? err.reason : "pause");
-    return errorPage("Factory paused", err instanceof WriteRefused ? err.userText : "The factory is paused.", 409);
-  }
-  const passkeys = await ctx.state.listPasskeys();
-  if (passkeys.length === 0) return errorPage("No passkey", "Register the owner's passkey at /setup first.", 409);
-  const view = await withGitHub(ctx, async (gh) => shipChecks(ctx, gh, conf.repo, conf.pr, await assertProduct(gh, conf.repo), conf.sha));
-  if (isFailure(view)) {
-    log("refused", view.reason, conf.repo, conf.pr);
-    return errorPage(view.title, view.detail, view.status);
-  }
-  const iat = Math.floor(ctx.deps.now() / 1000);
-  const nonce = randomToken(24);
-  const challenge = await shipChallenge({ repo: conf.repo.toLowerCase(), pr: conf.pr, sha: conf.sha, iat, nonce });
-  await ctx.state.putShipChallenge(challenge, { confirmation: id, repo: conf.repo, pr: conf.pr, sha: conf.sha, iat, nonce });
-  log("ok", undefined, conf.repo, conf.pr);
-  return shipConfirmPage({
-    confirmation: id,
-    view: { ...view, title: sanitizeUntrusted(view.title, { maxLength: 300 }) },
-    options: {
-      challenge,
-      rpId: ctx.cfg.rpId,
-      timeout: CHALLENGE_TTL_S * 1000,
-      allowCredentials: passkeys.map((p) => ({ id: p.id, type: "public-key", transports: p.transports })),
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "access-control-allow-origin": ctx.cfg.shipOrigin,
+      "access-control-allow-methods": "POST",
+      "access-control-allow-headers": "content-type",
+      "access-control-max-age": "600",
+      vary: "Origin",
+      "cache-control": "no-store",
     },
   });
 }
 
-const ConfirmBody = z.strictObject({ confirmation: z.string().regex(CONFIRMATION_ID), response: AssertionSchema });
+const ConfirmBody = z.strictObject({
+  repo: z.string().regex(LINK_REPO),
+  pr: z.number().int().min(1).max(9_999_999_999),
+  sha: z.string().regex(SHA),
+  iat: z.number().int().positive(),
+  nonce: z.string().regex(NONCE),
+  response: AssertionSchema,
+});
+
+const ClientData = z.object({
+  type: z.string(),
+  challenge: z.string().max(200),
+  origin: z.string().max(200),
+  crossOrigin: z.boolean().optional(),
+  topOrigin: z.unknown().optional(),
+});
+
+function clientDataOf(b64: string): z.infer<typeof ClientData> | undefined {
+  try {
+    return ClientData.safeParse(JSON.parse(new TextDecoder().decode(fromB64url(b64)))).data;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
-  if (await rateLimited(ctx, req, "ship")) return tooMany();
-  // Filled in once the challenge names the PR, so refusals after that are logged with it.
+  // Filled in once the link names the PR, so refusals after that are logged with it.
   const where: { repo?: string; number?: number } = {};
-  const refused = (reason: string, message: string, status = 400) => {
+  const refusedPlain = (reason: string, message: string, status: number) => {
     ctx.deps.log({ event: "ship", step: "confirm", ...where, outcome: "refused", reason });
     return json({ message }, status);
   };
-  if (!sameOrigin(ctx, req)) return refused("cross_origin", "Refused.", 403);
+  // Only the ship page's exact origin; anything else gets no CORS headers, so a page elsewhere can't read a reply.
+  if (req.headers.get("origin") !== ctx.cfg.shipOrigin) return refusedPlain("cross_origin", "Refused.", 403);
+  const refused = (reason: string, message: string, status = 400) => shipCors(ctx, refusedPlain(reason, message, status));
+  if (await rateLimited(ctx, req, "ship")) return shipCors(ctx, new Response("Too many requests", { status: 429, headers: { "retry-after": "600" } }));
   let raw: unknown;
   try {
     raw = JSON.parse((await readBody(req, MAX_JSON)) ?? "");
@@ -278,40 +313,47 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
     return refused("bad_body", "Refused.");
   }
   const body = ConfirmBody.safeParse(raw);
-  if (!body.success) return refused("bad_body", "A passkey response is required.");
-  const { confirmation, response } = body.data;
+  if (!body.success) return refused("bad_body", "A ship link's fields and a passkey response are required.");
+  const { response, ...b } = body.data;
+  if (ctx.cfg.shipPasskeys.length === 0) return refused("no_ship_passkey", "No ship passkey is configured on this server.", 409);
 
-  // Single use, bound to this confirmation, 5 minutes: a replayed, expired or other PR's challenge stops here.
-  const challenge = challengeOf(response.response.clientDataJSON);
-  const rec = challenge ? await ctx.state.takeShipChallenge(challenge, confirmation) : undefined;
-  if (!challenge || !rec) return refused("bad_challenge", "This confirmation expired or was already used. Reload the page.");
-  where.repo = rec.repo;
-  where.number = rec.pr;
-  const conf = await ctx.state.getShipConfirmation(confirmation);
-  if (!conf || conf.repo !== rec.repo || conf.pr !== rec.pr || conf.sha !== rec.sha) return refused("bad_confirmation", "This ship link is unknown, already used or expired. Ask for ship again.");
-  // The challenge must still commit to exactly what's recorded (defence in depth against a mixed-up record).
-  if ((await shipChallenge({ repo: rec.repo.toLowerCase(), pr: rec.pr, sha: rec.sha, iat: rec.iat, nonce: rec.nonce })) !== challenge) return refused("bad_challenge", "Refused.");
+  // The pending link: its fields must be exactly what the page signed over. Read here, taken (single use) only right
+  // before the writes, so a failed re-check can be retried within the 10 minutes.
+  const link = await ctx.state.getShipLink(b.nonce);
+  if (!link) return refused("unknown_link", "This ship link is unknown, already used or expired. Ask for ship again.");
+  where.repo = link.repo;
+  where.number = link.pr;
+  if (link.repo.toLowerCase() !== b.repo || link.pr !== b.pr || link.sha !== b.sha || link.iat !== b.iat || link.nonce !== b.nonce) {
+    return refused("link_mismatch", "This confirmation doesn't match the pending ship. Ask for ship again.");
+  }
+  const nowS = Math.floor(ctx.deps.now() / 1000);
+  if (nowS - link.iat > SHIP_CONFIRM_TTL_S || link.iat > nowS + CLOCK_SKEW_S) return refused("expired", "This ship link has expired. Ask for ship again.");
 
-  const passkey = (await ctx.state.listPasskeys()).find((p) => p.id === response.id);
-  if (!passkey) return refused("unknown_passkey", "That passkey isn't registered here.", 403);
+  // The challenge is the page's own computation over those fields; the assertion must answer exactly it, made on the
+  // ship page's origin and not inside another site's frame.
+  const challenge = await shipChallenge(b);
+  const cd = clientDataOf(response.response.clientDataJSON);
+  if (!cd || cd.type !== "webauthn.get" || cd.challenge !== challenge) return refused("bad_challenge", "The passkey response doesn't answer this ship's challenge.");
+  if (cd.origin !== ctx.cfg.shipOrigin || cd.crossOrigin === true || cd.topOrigin !== undefined) return refused("wrong_origin", "The passkey response wasn't made on the ship page.", 403);
+
+  const passkey = ctx.cfg.shipPasskeys.find((p) => p.id === response.id);
+  if (!passkey) return refused("unknown_passkey", "That isn't the configured ship passkey.", 403);
   let verified: boolean;
-  let newCounter = passkey.counter;
   try {
     const v = await verifyAuthenticationResponse({
       response,
       expectedChallenge: challenge,
-      expectedOrigin: ctx.cfg.origin,
-      expectedRPID: ctx.cfg.rpId,
+      expectedOrigin: ctx.cfg.shipOrigin,
+      expectedRPID: ctx.cfg.shipRpId,
       requireUserVerification: true,
-      credential: { id: passkey.id, publicKey: fromB64url(passkey.publicKey) as never, counter: passkey.counter },
+      // No stored counter: replay is stopped by the single-use link, and synced passkeys report 0.
+      credential: { id: passkey.id, publicKey: jwkToCose(passkey.jwk) as never, counter: 0 },
     });
     verified = v.verified;
-    newCounter = v.authenticationInfo.newCounter;
   } catch {
     verified = false;
   }
   if (!verified) return refused("passkey_failed", "The passkey check failed.", 403);
-  await ctx.state.updatePasskeyCounter(passkey.id, newCounter);
 
   // Everything again, at confirmation time (ADR-0021 §6), then exactly two writes as the owner.
   try {
@@ -320,16 +362,16 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
     return refused(err instanceof WriteRefused ? err.reason : "pause", err instanceof WriteRefused ? err.userText : "The factory is paused.", 409);
   }
   const result = await withGitHub(ctx, async (gh) => {
-    const view = await shipChecks(ctx, gh, rec.repo, rec.pr, await assertProduct(gh, rec.repo), rec.sha);
-    if (!(await ctx.state.takeShipConfirmation(confirmation))) throw new WriteRefused("bad_confirmation", "This ship link was already used. Nothing was changed.");
+    const view = await shipChecks(ctx, gh, link.repo, link.pr, await assertProduct(gh, link.repo), link.sha);
+    if (!(await ctx.state.takeShipLink(link.nonce))) throw new WriteRefused("unknown_link", "This ship link was already used. Nothing was changed.");
     await spendWrite(ctx);
     const attestation: ShipAttestation = {
       v: 1,
-      repo: rec.repo.toLowerCase(),
-      pr: rec.pr,
-      sha: rec.sha,
-      iat: rec.iat,
-      nonce: rec.nonce,
+      repo: b.repo,
+      pr: b.pr,
+      sha: b.sha,
+      iat: b.iat,
+      nonce: b.nonce,
       credentialId: response.id,
       authenticatorData: response.response.authenticatorData,
       clientDataJSON: response.response.clientDataJSON,
@@ -338,24 +380,24 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
     // The attestation first, so the label's event always has it to point to.
     await gh.send(
       "POST",
-      `/repos/${rec.repo}/issues/${rec.pr}/comments`,
-      { body: `globalhost: the owner confirmed shipping \`${rec.sha}\` with their passkey.\n\n${renderShipAttestationMarker(attestation)}` },
+      `/repos/${link.repo}/issues/${link.pr}/comments`,
+      { body: `globalhost: the owner confirmed shipping \`${link.sha}\` with their ship passkey.\n\n${renderShipAttestationMarker(attestation)}` },
       z.object({}).loose(),
     );
     // A fresh `labeled` event, after the attestation: if the label is already on (an earlier ship), take it off first, so
     // the ship action sees a label made within its window of this attestation.
-    const labels = await gh.get(`/repos/${rec.repo}/issues/${rec.pr}/labels?per_page=100`, z.array(z.object({ name: z.string() })));
+    const labels = await gh.get(`/repos/${link.repo}/issues/${link.pr}/labels?per_page=100`, z.array(z.object({ name: z.string() })));
     if (labels.some((l) => l.name === SHIP_LABEL)) {
       try {
-        await gh.send("DELETE", `/repos/${rec.repo}/issues/${rec.pr}/labels/${encodeURIComponent(SHIP_LABEL)}`, undefined, z.unknown());
+        await gh.send("DELETE", `/repos/${link.repo}/issues/${link.pr}/labels/${encodeURIComponent(SHIP_LABEL)}`, undefined, z.unknown());
       } catch (err) {
         if (!(err instanceof GitHubError && err.status === 404)) throw err;
       }
     }
-    await gh.send("POST", `/repos/${rec.repo}/issues/${rec.pr}/labels`, { labels: [SHIP_LABEL] }, z.array(z.object({}).loose()));
+    await gh.send("POST", `/repos/${link.repo}/issues/${link.pr}/labels`, { labels: [SHIP_LABEL] }, z.array(z.object({}).loose()));
     return view;
   });
   if (isFailure(result)) return refused(result.reason, result.detail, result.status);
   ctx.deps.log({ event: "ship", step: "confirm", ...where, outcome: "ok" });
-  return json({ message: `Confirmed. ${SHIP_LABEL} is on ${rec.repo}#${rec.pr} for \`${rec.sha.slice(0, 12)}\`; the ship action merges it once its checks pass.`, done: true });
+  return shipCors(ctx, json({ message: `Confirmed. ${SHIP_LABEL} is on ${link.repo}#${link.pr} for ${link.sha.slice(0, 12)}; the ship action merges it once its checks pass.`, done: true }));
 }

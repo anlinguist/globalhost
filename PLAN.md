@@ -207,7 +207,7 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
     - carrying an approval across a branch update by `patch-id` (P2-01c);
     - merge-App merges on private repos, which ADR-0022 §1's owner-merge check would refuse.
   - `require-attestation` is on by default, so every ship needs the passkey until a real label event made through `globalhost-owner` shows `performed_via_github_app` (P25-03 below); then the owner may opt out per repo.
-  - Review follow-ups (2026-12-02): the attestation stops a stolen owner token but not a compromised MCP Worker, which chooses the challenge. ADR-0025 §4 records the fix as an open option for the owner: a separate RP ID on an immutable page that computes the challenge from what it shows. Also in: the factory CI checks named in the workflow (`ci-checks`), App-pinned required contexts, removal cancelling a pending phone ship, a 15-minute age limit at merge, and a last label read before merging.
+  - Review follow-ups (2026-12-02): the attestation stopped a stolen owner token but not a compromised MCP Worker, which chose the challenge. Fixed the same day (the owner's decision, ADR-0025 §4): the ceremony runs on the static ship page at `ship.globalhost.ai` (`ship-page/`, GitHub Pages from `main`, its own RP ID), which computes the challenge from what it shows; the ship action counts attestations only for that RP ID. Review follow-ups on that: the page shows the head commit's time and message with a new-commit warning (public repos), a visible "couldn't check" warning (private repos), the button stays disabled until GitHub's check settles, and no factory App may hold `pages`. Also in: the factory CI checks named in the workflow (`ci-checks`), App-pinned required contexts, removal cancelling a pending phone ship, a 15-minute age limit at merge, and a last label read before merging.
 - P2-05 Full cost controls: daily/global budgets, per-repo concurrency, per-PR review budget, `globalhost budget`, kill switch cancels running jobs.
 - P2-02 Acceptance-tests-first enforcement: the builder's first commit must contain only tests that fail on base. The publisher verifies by running them on base.
 - P2-01 Reviewer (needs P2-05): one fresh read-only run per factory PR head returning function, security and performance verdicts (closed finding categories) from the diff, spec and CI artifacts; harness-validated and SHA-stamped, archived in GCS, posted as a GitHub review. Verifier on `changes` findings. Harness-set taint in `run.json`, outsiders' comments dropped, findings to the builder as structured fields only. Trust gate change so App events on App-authored `factory/*` PRs start a review (ARCHITECTURE §2.3). Revert-the-fix proof for new tests. Reviewer skills live in `skills/` and are the owner's main lever.
@@ -259,15 +259,16 @@ The owner wants to use the factory from a phone, through agents they already pay
   - one real merge on numu-know from the phone.
 
   **Status:** code in, not deployed (2026-12-02; needs P25-02/P25-03 deployed and P2-04's owner rollout).
-  - `ship` only returns a confirmation link. The page and the passkey are bound to the repo, PR and head SHA, single-use and short-lived.
-  - After the passkey, the server comments with the assertion and adds `factory:ship` as the owner. The ship action verifies the assertion against the public key in its workflow file, which the `status` tool prints, and merges (ADR-0025).
+  - `ship` only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4), whose fragment names the repo, PR, head SHA, issue time and nonce. The page shows them, computes the challenge from them and asks for the ship passkey (RP ID `ship.globalhost.ai`). The link is single-use and lasts 10 minutes.
+  - `/ship/confirm` takes the assertion only from the ship page's origin, for its RP ID and the key in `SHIP_PASSKEYS`, matching the pending link. Then the server comments with the assertion and adds `factory:ship` as the owner. The ship action verifies the assertion against the same public key in its workflow file (copied from the page's `/register`) and merges.
   - Adversarial tests (`packages/mcp/test/ship.test.ts`):
     - every AC condition above;
-    - a replayed assertion, a challenge for another confirmation, a challenge the server didn't issue, an expired challenge and link;
-    - no user verification, another origin, a cross-site POST;
-    - a push between the page and the passkey;
-    - a hostile PR title on the page.
-  - The real merge from the phone is still to do: create `globalhost-merge`, run P2-04's rollout on numu-know, paste `owner-passkeys`, then ship one PR from Claude.
+    - a replayed assertion, fields that differ from the pending link, a challenge other than the page's, an unknown nonce, an expired link (on the page and on the server);
+    - another `Origin` or preflight origin, a ceremony on another origin or in a cross-origin frame, no user verification, an assertion for the RP ID `mcp.globalhost.ai`, the server's own consent passkey;
+    - a push or a failed check between the link and the passkey.
+  - The ship page (`packages/mcp/test/ship-page.test.ts`): its challenge equals core's, strict link parsing, the baked-in endpoint, registration output that parses as `owner-passkeys`, a confirmation verified end to end by the ship action's verifier, its CSP and scripts, and the pinned, minimal Pages workflow.
+  - Enabling the ship page needs the owner: domain verification, the `ship` DNS record, Pages from GitHub Actions, the custom domain with HTTPS (`packages/mcp/README.md`, "Ship page"). Then register the ship passkey and paste it into `SHIP_PASSKEYS` and `owner-passkeys`.
+  - The real merge from the phone is still to do: create `globalhost-merge`, run P2-04's rollout on numu-know, enable the ship page and register the ship passkey, paste it into `owner-passkeys` and `SHIP_PASSKEYS`, then ship one PR from Claude.
 - P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`. **Before `related`'s first run:** the private-session sweep is configured (P25-01) and a nightly has deleted a test private session.
 - P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
 
