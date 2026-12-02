@@ -18,6 +18,8 @@ import {
   type Issue,
 } from "./github.js";
 import { ownerToken, type Ctx } from "./oauth.js";
+import { passkeyJwk } from "./passkey-jwk.js";
+import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
 
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
@@ -77,8 +79,8 @@ export const TOOLS = [
   },
 ] as const;
 
-/** Every tool the server lists: the reads, then the writes (P25-03). */
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS];
+/** Every tool the server lists: the reads, the writes (P25-03), then ship (P25-04). */
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL];
 
 export type ToolName = (typeof TOOLS)[number]["name"];
 
@@ -151,20 +153,21 @@ function resignIn(ctx: Ctx, why: "missing" | "expired"): ToolResult {
 }
 
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
-  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name)) throw new UnknownToolError();
-  const tool = name as ToolName | WriteTool;
-  const schema: z.ZodType = isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
+  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && name !== "ship") throw new UnknownToolError();
+  const tool = name as ToolName | WriteTool | "ship";
+  const writes = tool === "ship" || isWriteTool(tool);
+  const schema: z.ZodType = tool === "ship" ? SHIP_ARGS : isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
   const args = schema.safeParse(rawArgs ?? {});
   if (!args.success) {
     // Fixed text: the arguments themselves are never echoed.
     ctx.deps.log({ event: "tool", tool, outcome: "refused", reason: "bad_args" });
     return textResult(`Invalid arguments for ${tool}.`, true);
   }
-  const a = args.data as { repo?: string; number?: number };
+  const a = args.data as { repo?: string; number?: number; pr?: number };
   const log = (outcome: "ok" | "refused" | "error" | "expired" | "rate_limited", reason?: string, status?: number) =>
-    ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number, outcome, reason, status });
+    ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number ?? a.pr, outcome, reason, status });
 
-  if (isWriteTool(tool)) {
+  if (writes) {
     // The pause mirror first: no GitHub call at all while paused or unknown.
     try {
       await assertNotPaused(ctx);
@@ -191,6 +194,11 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   const gh = new GitHubReader(tok.token, ctx.deps.fetch);
   const out = new Out(ctx.cfg.ownerId, ctx.cfg.botLogin);
   try {
+    if (tool === "ship") {
+      const text = await runShip(ctx, gh, args.data as z.infer<typeof SHIP_ARGS>);
+      log("ok");
+      return textResult(text);
+    }
     if (isWriteTool(tool)) {
       const text = await runWrite(ctx, gh, tool, args.data as Record<string, unknown>);
       log("ok");
@@ -424,6 +432,11 @@ async function status(ctx: Ctx): Promise<ToolResult> {
     const refreshState = g.refreshExp <= now ? "refresh expired" : `refresh until ${iso(g.refreshExp)}`;
     lines.push(`- ${name} (${g.clientId}): issued ${iso(g.createdAt)}, ${refreshState}`);
   }
-  lines.push(`Passkeys registered: ${(await ctx.state.listPasskeys()).length}`);
+  const passkeys = await ctx.state.listPasskeys();
+  lines.push(`Passkeys registered: ${passkeys.length}`);
+  // Public keys only: the owner copies this into globalhost-ship.yml (`owner-passkeys`) so the ship action can verify
+  // phone ships without trusting this server (ADR-0025).
+  const jwks = passkeys.map((p) => passkeyJwk(p)).filter((k) => k !== undefined);
+  if (jwks.length > 0) lines.push(`Passkey public key(s) for globalhost-ship.yml, owner-passkeys: '${JSON.stringify(jwks)}'`);
   return textResult(lines.join("\n"));
 }

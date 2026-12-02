@@ -14,6 +14,7 @@ button,input{font:inherit;padding:10px 14px;border-radius:8px}
 button{border:0;background:var(--accent);color:#fff;cursor:pointer}
 button.secondary{background:transparent;color:var(--fg);border:1px solid var(--muted)}
 code{overflow-wrap:anywhere}
+.untrusted{margin:0;padding:10px 12px;border-left:4px solid var(--muted);white-space:pre-wrap}
 #msg{min-height:1.5em}
 `;
 
@@ -106,6 +107,64 @@ The grant is sent to <code>${escapeHtml(opts.redirectHost)}</code>.</p>
 ${loopbackWarning}
 <p class="muted">A new grant for this client revokes its previous one. Grants are listed by the <code>status</code> tool.</p>
 <p><button id="approve">Approve with passkey</button> <button id="deny" class="secondary">Deny</button></p>
+<p id="msg" role="status"></p>`,
+  });
+}
+
+const SHIP_SCRIPT = `${CLIENT_LIB}
+document.getElementById("confirm").addEventListener("click",async()=>{
+  msg("Waiting for your passkey…");
+  try{
+    const o=data.options;
+    const cred=await navigator.credentials.get({publicKey:{challenge:u2b(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:"required",
+      allowCredentials:o.allowCredentials.map(c=>({type:"public-key",id:u2b(c.id),transports:c.transports}))}});
+    const r=cred.response;
+    const resp=await fetch("/ship/confirm",{method:"POST",headers:{"content-type":"application/json"},credentials:"same-origin",body:JSON.stringify({confirmation:data.confirmation,response:{id:cred.id,rawId:b2u(cred.rawId),type:cred.type,clientExtensionResults:{},
+      authenticatorAttachment:cred.authenticatorAttachment||undefined,
+      response:{clientDataJSON:b2u(r.clientDataJSON),authenticatorData:b2u(r.authenticatorData),signature:b2u(r.signature),userHandle:r.userHandle?b2u(r.userHandle):undefined}}})});
+    const j=await resp.json().catch(()=>({}));
+    msg(j.message||("Refused ("+resp.status+")"));
+    if(j.done)document.getElementById("confirm").remove();
+  }catch(e){msg("Passkey check didn't complete: "+e.name)}
+});
+`;
+
+export interface ShipPageView {
+  repo: string;
+  pr: number;
+  sha: string;
+  /** Untrusted (the factory bot wrote it); already stripped of control and bidi characters. Escaped here. */
+  title: string;
+  additions: number | null;
+  deletions: number | null;
+  changedFiles: number | null;
+  verdict: "pass" | "changes";
+  checksPassed: number;
+  previews: string[];
+}
+
+/**
+ * The ship confirmation (P25-04). Everything shown is escaped; the PR title is boxed and labelled as text the owner
+ * didn't write, never used in the page title or a link. The repo, numbers, SHA and preview hosts passed strict patterns.
+ */
+export function shipConfirmPage(opts: { confirmation: string; view: ShipPageView; options: unknown }): Response {
+  const v = opts.view;
+  const n = (x: number | null) => (x === null ? "?" : String(x));
+  const previews = v.previews.length ? v.previews.map((p) => `<code>${escapeHtml(p)}</code>`).join(", ") : "none";
+  return page({
+    title: "Confirm ship",
+    data: { confirmation: opts.confirmation, options: opts.options },
+    script: SHIP_SCRIPT,
+    body: `<h1>Ship ${escapeHtml(v.repo)}#${v.pr}?</h1>
+<p class="warn">Confirm only if you just asked to ship this PR. Your passkey approves merging exactly this head; a push after this cancels it.</p>
+<p>PR title (written by the factory, shown as text):</p>
+<blockquote class="untrusted"><code>${escapeHtml(v.title)}</code></blockquote>
+<p>Head: <code>${escapeHtml(v.sha)}</code></p>
+<p>Changes: ${escapeHtml(n(v.changedFiles))} files, +${escapeHtml(n(v.additions))} −${escapeHtml(n(v.deletions))}</p>
+<p>Checks: all passed (${v.checksPassed}). Factory review on this head: <strong>${v.verdict === "pass" ? "pass" : "changes requested, no escalation"}</strong></p>
+<p>Preview: ${previews}</p>
+<p class="muted">After you confirm, the ship action merges the PR through the globalhost-merge App once its checks pass. Nothing merges from this page directly.</p>
+<p><button id="confirm">Confirm with passkey</button></p>
 <p id="msg" role="status"></p>`,
   });
 }

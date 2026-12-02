@@ -114,7 +114,12 @@ export const PullSchema = z.object({
   html_url: z.string(),
   user: UserSchema.nullable(),
   head: z.object({ ref: z.string(), sha: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
-  base: z.object({ ref: z.string() }),
+  base: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }).optional() }),
+  /** Only on the single-PR endpoint. */
+  mergeable_state: z.string().optional(),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  changed_files: z.number().int().nonnegative().optional(),
 });
 export type Pull = z.infer<typeof PullSchema>;
 
@@ -132,8 +137,18 @@ export type Review = z.infer<typeof ReviewSchema>;
 
 export const CheckRunsSchema = z.object({
   total_count: z.number().int(),
-  check_runs: z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })),
+  check_runs: z.array(
+    z.object({
+      id: z.number().int().optional(),
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      app: z.object({ slug: z.string().optional() }).nullable().optional(),
+    }),
+  ),
 });
+
+export const CombinedStatusSchema = z.object({ statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 
 export const RepoSchema = z.object({ full_name: z.string(), private: z.boolean(), html_url: z.string(), archived: z.boolean().optional() });
 export type Repo = z.infer<typeof RepoSchema>;
