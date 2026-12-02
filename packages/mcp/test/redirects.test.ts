@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { exchangeCode, GitHubError, GitHubReader, postComment, revokeToken } from "../src/github.js";
+import { noRedirectFetch } from "../src/index.js";
 import type { FetchLike } from "../src/util.js";
 
 const redirecting = (calls: RequestInit[]): FetchLike => async (_url, init) => {
@@ -35,5 +36,18 @@ describe("outbound fetches don't follow redirects", () => {
     expect(await revokeToken(redirecting(calls), "c", "s", "t")).toBe(false);
     expect(await postComment(redirecting(calls), "t", "o/r", 1, "hi")).toBe(false);
     expect(calls.every((c) => c.redirect === "manual")).toBe(true);
+  });
+
+  it("the production fetch forces manual even when a call site asks to follow or passes a Request", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const f = noRedirectFetch(async (_i, init) => {
+      seen.push(init);
+      return new Response(null, { status: 302 });
+    });
+    await f("https://api.github.com/user", { redirect: "follow", headers: { authorization: "Bearer t" } });
+    await f(new Request("https://api.github.com/user", { redirect: "follow" }));
+    await f("https://api.github.com/user");
+    expect(seen.map((i) => i?.redirect)).toEqual(["manual", "manual", "manual"]);
+    expect(new Headers(seen[0]?.headers).get("authorization")).toBe("Bearer t");
   });
 });

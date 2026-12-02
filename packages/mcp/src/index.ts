@@ -26,7 +26,8 @@ import {
 } from "./oauth.js";
 import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
-import { clientIp, defaultLog, type Deps } from "./util.js";
+import { errorPage } from "./pages.js";
+import { clientIp, defaultLog, json, type Deps, type FetchLike } from "./util.js";
 import { isTrustedClient } from "./config.js";
 
 /**
@@ -169,8 +170,37 @@ interface ExecutionContextLike {
   waitUntil(p: Promise<unknown>): void;
 }
 
+/**
+ * The outbound fetch: never follows a redirect, whatever the call site passed, so a token or the client secret is
+ * never replayed to a Location. Callers get the 3xx back and treat it as a failure. ("manual", not "error": Workers
+ * rejects "error" without a compatibility flag.)
+ */
+export function noRedirectFetch(base: FetchLike): FetchLike {
+  return (input, init) => base(input, { ...init, redirect: "manual" });
+}
+
+/**
+ * Any uncaught error becomes a fixed 500 (a page for browser GETs, JSON otherwise) instead of Cloudflare's 1101.
+ * The structured log carries only the error's class name. console.error keeps the message in Workers logs, exactly
+ * as an uncaught exception's would have been, so a failure is still diagnosable.
+ */
+export async function safeHandle(req: Request, env: Env, deps: Deps): Promise<Response> {
+  try {
+    return await handle(req, env, deps);
+  } catch (err) {
+    const name = err instanceof Error && /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : "unknown";
+    deps.log({ event: "unhandled", outcome: "error", reason: name });
+    console.error(err);
+    const path = new URL(req.url).pathname;
+    const browserPage = req.method === "GET" && !path.startsWith("/mcp") && !path.startsWith("/.well-known/");
+    return browserPage
+      ? errorPage("Something went wrong", "The server hit an unexpected error. Try again; if it keeps happening, tell Claude.", 500)
+      : json({ error: "server_error" }, 500);
+  }
+}
+
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
-    return handle(req, env, { fetch: (i, init) => fetch(i, init), now: Date.now, log: defaultLog, waitUntil: (p) => ctx.waitUntil(p) });
+    return safeHandle(req, env, { fetch: noRedirectFetch((i, init) => fetch(i, init)), now: Date.now, log: defaultLog, waitUntil: (p) => ctx.waitUntil(p) });
   },
 };
