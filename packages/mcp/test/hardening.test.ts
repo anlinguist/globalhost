@@ -336,3 +336,29 @@ describe("5. smaller fixes", () => {
     expect(world.calls.some((c) => c.method === "DELETE" && c.url.endsWith("/applications/Iv23liTESTCLIENT/grant") && c.body?.includes(GH_OTHER_TOKEN))).toBe(true);
   });
 });
+
+describe("6. form POSTs carry a real Origin", () => {
+  // Under Referrer-Policy no-referrer, browsers send `Origin: null` on a form POST (Fetch spec, "append a request
+  // Origin header"), and sameOrigin() refuses it. The pages must use a policy that keeps the Origin header.
+  it("pages use same-origin, in the header and the meta tag", async () => {
+    const { env } = makeEnv();
+    const world = makeWorld();
+    const res = await new Browser(env, world).request("/setup");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("referrer-policy")).toBe("same-origin");
+    const html = await res.text();
+    expect(html).toContain('<meta name="referrer" content="same-origin">');
+    expect(html).not.toContain("no-referrer");
+  });
+
+  it("a form POST with Origin: null is refused, so the policy above matters", async () => {
+    const { env } = makeEnv();
+    const world = makeWorld();
+    const res = await new Browser(env, world).request("/setup", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: "null" },
+      body: `secret=${encodeURIComponent(SETUP_SECRET)}`,
+    });
+    expect(res.status).toBe(403);
+  });
+});
