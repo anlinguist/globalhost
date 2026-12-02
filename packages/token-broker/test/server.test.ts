@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MintError, type MintOptions } from "../src/github.js";
 import type { LogFields, Severity } from "../src/log.js";
 import http from "node:http";
@@ -214,20 +214,22 @@ describe("token broker under abuse", () => {
   it("releases the slot when a client aborts mid-body, so aborted requests can't use up MAX_IN_FLIGHT", async () => {
     const s = await setup();
     for (let i = 0; i < MAX_IN_FLIGHT + 4; i++) await partialRequest(s, '{"jo', { abortAfterMs: 10 });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(s.logs.filter((l) => l.fields.reason === "aborted").length).toBe(MAX_IN_FLIGHT + 4);
+    // The server sees each abort asynchronously; poll rather than assume a fixed delay (slow CI runners).
+    await vi.waitFor(() => expect(s.logs.filter((l) => l.fields.reason === "aborted").length).toBe(MAX_IN_FLIGHT + 4), { timeout: 3000, interval: 20 });
     expect((await post(s, sign(key))).status).toBe(200);
   });
 
   it("503s past MAX_IN_FLIGHT concurrent mints, then serves again", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
+    let entered = 0;
     const s = await setup(async (o) => {
+      entered++;
       await gate;
       return { token: MINTED, expiresAt: "x", permissions: { ...o.permissions } };
     });
     const held = Array.from({ length: MAX_IN_FLIGHT }, () => post(s, sign(key)));
-    await new Promise((r) => setTimeout(r, 100));
+    await vi.waitFor(() => expect(entered).toBe(MAX_IN_FLIGHT), { timeout: 3000, interval: 20 });
     const busy = await post(s, sign(key));
     expect(busy.status).toBe(503);
     expect(busy.body).toEqual({ error: "busy" });
