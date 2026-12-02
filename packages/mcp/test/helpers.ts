@@ -2,7 +2,7 @@
 // No network: every outside call goes through the fake fetch, which fails the test on an unexpected URL.
 import { createHash, type webcrypto } from "node:crypto";
 import type { Env } from "../src/config.js";
-import { handle } from "../src/index.js";
+import { handle, unauthLimiter } from "../src/index.js";
 import { McpState, type StorageLike } from "../src/state.js";
 import { b64url, fromB64url, type Deps, type LogEntry } from "../src/util.js";
 
@@ -11,6 +11,7 @@ export const OWNER_ID = 47403803;
 export const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 // Obviously fake, low-entropy test values.
 export const ADMIN_SECRET = "test-admin-".padEnd(40, "x");
+export const SETUP_SECRET = "test-setup-".padEnd(40, "z");
 export const GH_CLIENT_SECRET = "test-gh-client-secret-".padEnd(40, "y");
 export const GH_USER_TOKEN = "ghu_TESTTOKENowner000000000000000000000";
 export const GH_OTHER_TOKEN = "ghu_TESTTOKENother000000000000000000000";
@@ -35,11 +36,21 @@ export class MemoryStorage implements StorageLike {
   }
 }
 
-export function makeEnv(overrides: Partial<Env> = {}): { env: Env; storage: MemoryStorage } {
+export function makeEnv(overrides: Partial<Env> = {}): { env: Env; storage: MemoryStorage; doCalls: { n: number } } {
+  unauthLimiter.reset();
   const storage = new MemoryStorage();
   const dobj = new McpState({ storage });
+  const doCalls = { n: 0 };
   const env: Env = {
-    STATE: { idFromName: (n) => n, get: () => ({ fetch: (req) => dobj.fetch(req) }) },
+    STATE: {
+      idFromName: (n) => n,
+      get: () => ({
+        fetch: (req) => {
+          doCalls.n++;
+          return dobj.fetch(req);
+        },
+      }),
+    },
     PUBLIC_ORIGIN: ORIGIN,
     RP_ID: "mcp.globalhost.ai",
     OWNER_GITHUB_ID: String(OWNER_ID),
@@ -51,9 +62,10 @@ export function makeEnv(overrides: Partial<Env> = {}): { env: Env; storage: Memo
     GITHUB_APP_CLIENT_SECRET: GH_CLIENT_SECRET,
     TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString("base64"),
     ADMIN_SECRET,
+    SETUP_SECRET,
     ...overrides,
   };
-  return { env, storage };
+  return { env, storage, doCalls };
 }
 
 // ---- fake outside world ------------------------------------------------------------------------------------
@@ -68,6 +80,8 @@ export interface World {
   routes: Route[];
   /** Which GitHub user the next code exchange signs in as. */
   signInAs: { id: number; login: string; token: string };
+  /** What GitHub answers to DELETE /applications/{client_id}/token|grant. */
+  revokeStatus: number;
 }
 
 export const jsonResp = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -80,6 +94,7 @@ export function makeWorld(): World {
     calls: [],
     routes: [],
     signInAs: { id: OWNER_ID, login: "anlinguist", token: GH_USER_TOKEN },
+    revokeStatus: 204,
     deps: undefined as unknown as Deps,
   };
   world.deps = {
@@ -102,7 +117,7 @@ export function makeWorld(): World {
         if (auth === `Bearer ${world.signInAs.token}`) return jsonResp({ id: world.signInAs.id, login: world.signInAs.login, type: "User" });
         return jsonResp({ message: "Bad credentials" }, 401);
       }
-      if (url.pathname.startsWith("/applications/") && init.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.pathname.startsWith("/applications/") && init.method === "DELETE") return new Response(null, { status: world.revokeStatus });
       for (const r of world.routes) {
         const resp = await r(url, init);
         if (resp) return resp;
@@ -293,10 +308,10 @@ export class SoftPasskey {
 // ---- end-to-end helpers ------------------------------------------------------------------------------------
 
 /** Runs the whole setup: secret, GitHub sign-in as the owner, passkey registration. */
-export async function registerOwnerPasskey(env: Env, world: World): Promise<SoftPasskey> {
+export async function registerOwnerPasskey(env: Env, world: World, secret = SETUP_SECRET): Promise<SoftPasskey> {
   const browser = new Browser(env, world);
   const key = await new SoftPasskey().init();
-  const start = await browser.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(ADMIN_SECRET)}` });
+  const start = await browser.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(secret)}` });
   const cb = await browser.request(`/github/callback?code=ok&state=${githubState(start)}`);
   const data = await pageData<{ flow: string; options: { challenge: string } }>(cb);
   const fin = await browser.postJson("/setup/finish", { flow: data.flow, response: await key.register(data.options.challenge) });
@@ -339,7 +354,7 @@ export async function connect(env: Env, world: World, key: SoftPasskey): Promise
   const body = (await c.json()) as { redirect?: string; message?: string };
   if (!body.redirect) throw new Error(`consent: ${c.status} ${body.message}`);
   const code = new URL(body.redirect).searchParams.get("code")!;
-  const t = await tokenRequest(env, world, { grant_type: "authorization_code", client_id: "claude-ai", code, redirect_uri: CLAUDE_CALLBACK, code_verifier: VERIFIER });
+  const t = await tokenRequest(env, world, { grant_type: "authorization_code", client_id: "claude-ai", code, redirect_uri: CLAUDE_CALLBACK, code_verifier: VERIFIER, resource: `${ORIGIN}/mcp` });
   if (t.status !== 200) throw new Error(`token: ${t.status} ${await t.text()}`);
   return (await t.json()) as { access_token: string; refresh_token: string; expires_in: number };
 }

@@ -24,7 +24,43 @@ import {
   type Ctx,
 } from "./oauth.js";
 import { stateClient } from "./state.js";
-import { defaultLog, type Deps } from "./util.js";
+import { clientIp, defaultLog, type Deps } from "./util.js";
+import { isTrustedClient } from "./config.js";
+
+/**
+ * Per-IP fixed-window counter in isolate memory (best effort: each isolate has its own). Bounded in size, so a
+ * flood of distinct IPs can't grow it without limit.
+ */
+export class MemoryLimiter {
+  private readonly hits = new Map<string, { window: number; count: number }>();
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+    private readonly maxKeys = 5000,
+  ) {}
+
+  exhausted(key: string, now: number): boolean {
+    const h = this.hits.get(key);
+    return !!h && h.window === Math.floor(now / this.windowMs) && h.count >= this.limit;
+  }
+
+  hit(key: string, now: number): void {
+    const window = Math.floor(now / this.windowMs);
+    const h = this.hits.get(key);
+    if (h && h.window === window) h.count++;
+    else {
+      if (this.hits.size >= this.maxKeys) this.hits.clear();
+      this.hits.set(key, { window, count: 1 });
+    }
+  }
+
+  reset(): void {
+    this.hits.clear();
+  }
+}
+
+/** Unauthenticated /mcp requests: 30 a minute per IP. */
+export const unauthLimiter = new MemoryLimiter(30, 60_000);
 
 export { McpState } from "./state.js";
 export type { Env } from "./config.js";
@@ -91,7 +127,23 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     case "/admin/reopen-registration":
       return m === "POST" ? admin(ctx, req, "reopen-registration") : methodNotAllowed("POST");
     case "/mcp": {
+      // MCP spec (transports, security warning): refuse a browser Origin that isn't allowlisted. Server-side
+      // clients such as Claude's backend send no Origin and are allowed.
+      const origin = req.headers.get("origin");
+      if (origin !== null && !cfg.allowedOrigins.has(origin)) {
+        deps.log({ event: "mcp", step: "origin", outcome: "refused" });
+        return new Response("Forbidden origin", { status: 403 });
+      }
+      // Failed auth is limited per IP in isolate memory, answered before the Durable Object is touched.
+      // Known client backends are exempt: every Claude user shares those IPs.
+      const ip = clientIp(req);
+      const trusted = isTrustedClient(cfg, ip);
+      if (!trusted && unauthLimiter.exhausted(ip, deps.now())) {
+        deps.log({ event: "mcp", step: "auth", outcome: "rate_limited" });
+        return new Response("Too many requests", { status: 429, headers: { "retry-after": "60" } });
+      }
       if (!(await bearerOk(ctx, req))) {
+        if (!trusted) unauthLimiter.hit(ip, deps.now());
         return new Response(JSON.stringify({ error: "invalid_token" }), {
           status: 401,
           headers: {

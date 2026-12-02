@@ -25,6 +25,14 @@ const repoArg = z
   .regex(REPO)
   .refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes(".."), "not a repository name");
 
+/** Labels the factory and owner use; other label names are fenced. */
+const FACTORY_LABEL = /^(?:factory|needs|approved):[a-z0-9-]{1,40}$/;
+/** Profiles in this repo (packages/profiles); any other value from factory.yaml is fenced. */
+const KNOWN_PROFILES: ReadonlySet<string> = new Set(["web-app", "chrome-extension", "service", "custom"]);
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const SHA = /^[0-9a-f]{40}$/;
+const time = (t: string) => (ISO_TIME.test(t) ? t : "unknown time");
+
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
 
 export const TOOLS = [
@@ -112,10 +120,11 @@ class Out {
     return fenceUntrusted({ source, text }, { maxLength });
   }
 
-  /** A short identifier GitHub restricts to safe characters anyway (labels, logins), made inert and bounded. */
-  inline(s: string, max = 60): string {
-    const clean = sanitizeUntrusted(s, { maxLength: max }).replace(/[\n\r`<>]/g, " ");
-    return `\`${clean}\``;
+  /** Who wrote something, without echoing a non-owner's chosen login outside a fence. */
+  who(user: { id: number; login: string; type: string } | null | undefined): string {
+    if (this.isOwner(user)) return "the owner";
+    if (user?.type === "Bot" && user.login === this.botLogin) return "the factory bot";
+    return "not the owner";
   }
 
   result(isError = false): ToolResult {
@@ -229,8 +238,10 @@ async function products(gh: GitHubReader, out: Out): Promise<void> {
       out.line(`- ${p.repo} (${vis}): factory.yaml present but not readable as a product`);
       continue;
     }
-    const parts = p.info.parts.map((x) => `${x.name} (${x.profile})`).join(", ");
+    // Product and part names already passed strict patterns (readFactoryYaml); profiles must be known ids.
+    const parts = p.info.parts.map((x) => `${x.name} (${KNOWN_PROFILES.has(x.profile) ? x.profile : "unrecognized profile, below"})`).join(", ");
     out.line(`- ${p.repo} (${vis}): product ${p.info.product}; parts: ${parts}`);
+    for (const x of p.info.parts.filter((x) => !KNOWN_PROFILES.has(x.profile))) out.line(out.untrusted("factory-yaml-profile", x.profile, 100));
   }
 }
 
@@ -278,11 +289,15 @@ async function item(gh: GitHubReader, out: Out, repo: string, number: number): P
   const isPr = !!issue.pull_request;
   const comments = await gh.get(`/repos/${repo}/issues/${number}/comments?per_page=100`, z.array(CommentSchema));
 
-  out.line(`${repo}#${number}: ${isPr ? "pull request" : "issue"}, ${issue.state}`);
-  out.line(`Author: ${issue.user ? out.inline(issue.user.login) : "unknown"}${out.isOwner(issue.user) ? " (the owner)" : " (not the owner)"}`);
-  out.line(`URL: ${issue.html_url}`);
+  const state = issue.state === "open" || issue.state === "closed" ? issue.state : "unknown state";
+  out.line(`${repo}#${number}: ${isPr ? "pull request" : "issue"}, ${state}`);
+  out.line(`Author: ${out.who(issue.user)}`);
+  out.line(`URL: https://github.com/${repo}/${isPr ? "pull" : "issues"}/${number}`);
   const labels = labelNames(issue);
-  out.line(`Labels: ${labels.length ? labels.map((l) => out.inline(l)).join(", ") : "none"}`);
+  const known = labels.filter((l) => FACTORY_LABEL.test(l));
+  const other = labels.filter((l) => !FACTORY_LABEL.test(l));
+  out.line(`Labels: ${known.length ? known.map((l) => `\`${l}\``).join(", ") : "none"}${other.length ? `; ${other.length} other label(s) below` : ""}`);
+  if (other.length) out.line(out.untrusted("labels", other.join("\n"), 1000));
   out.line("Title:");
   out.line(out.text(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300));
 
@@ -290,8 +305,11 @@ async function item(gh: GitHubReader, out: Out, repo: string, number: number): P
   if (isPr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);
     const sha = pr.head.sha;
-    const factoryIssue = FACTORY_BRANCH.exec(pr.head.ref);
-    out.line(`Head: ${out.inline(pr.head.ref, 120)} at \`${sha.slice(0, 12)}\`${pr.draft ? ", draft" : ""}${pr.merged ? ", merged" : ""}`);
+    if (!SHA.test(sha)) throw new z.ZodError([]);
+    // A branch name is chosen by whoever pushed it (a fork, for instance): plain only when it's a factory branch.
+    const factoryIssue = pr.head.repo?.full_name === repo ? FACTORY_BRANCH.exec(pr.head.ref) : null;
+    out.line(`Head: ${factoryIssue ? `\`${pr.head.ref}\`` : "a non-factory branch (name below)"} at \`${sha.slice(0, 12)}\`${pr.draft ? ", draft" : ""}${pr.merged ? ", merged" : ""}`);
+    if (!factoryIssue) out.line(out.untrusted("head-branch", `${pr.head.repo?.full_name ?? "unknown repo"}:${pr.head.ref}`, 300));
     if (pr.mergeable === false) out.line("Mergeable: no (conflict)");
 
     const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
@@ -325,7 +343,7 @@ async function item(gh: GitHubReader, out: Out, repo: string, number: number): P
   }
 
   const run = latestRunMarker(runComments, out.bot);
-  if (run) out.line(`Latest run: ${run.role}, run \`${run.run}\`, $${run.costUsd.toFixed(2)} session total (${run.at})`);
+  if (run) out.line(`Latest run: ${run.role}, run \`${run.run}\`, $${run.costUsd.toFixed(2)} session total (${time(run.at)})`);
 
   out.line();
   out.line("Body:");
@@ -335,7 +353,7 @@ async function item(gh: GitHubReader, out: Out, repo: string, number: number): P
     out.line();
     out.line(`Recent comments (${recent.length} of ${comments.length}${comments.length === 100 ? "+" : ""}):`);
     for (const c of recent) {
-      out.line(`- ${c.user ? out.inline(c.user.login) : "unknown"} at ${out.inline(c.created_at, 30)}${out.isOwner(c.user) ? " (the owner)" : ""}:`);
+      out.line(`- comment by ${out.who(c.user)} at ${time(c.created_at)}:`);
       out.line(out.text("comment", c.user, c.body ?? "", 2000));
     }
   }

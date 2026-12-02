@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ADMIN_SECRET,
+  SETUP_SECRET,
   authorizeUrl,
   Browser,
   CLAUDE_CALLBACK,
@@ -192,7 +193,7 @@ describe("passkey registration", () => {
     const r = await browser.request("/setup", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN },
-      body: `secret=${encodeURIComponent(ADMIN_SECRET)}`,
+      body: `secret=${encodeURIComponent(SETUP_SECRET)}`,
     });
     expect(r.status).toBe(403);
     await expect(registerOwnerPasskey(env, world)).rejects.toThrow();
@@ -205,7 +206,7 @@ describe("passkey registration", () => {
     const flows = [];
     for (const ip of ["203.0.113.1", "203.0.113.2"]) {
       const b = new Browser(env, world, ip);
-      const s = await b.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(ADMIN_SECRET)}` });
+      const s = await b.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(SETUP_SECRET)}` });
       const cb = await b.request(`/github/callback?code=ok&state=${githubState(s)}`);
       flows.push({ b, data: await pageData<{ flow: string; options: { challenge: string } }>(cb) });
     }
@@ -220,7 +221,7 @@ describe("passkey registration", () => {
     const { env } = makeEnv();
     const world = makeWorld();
     const b = new Browser(env, world);
-    const s = await b.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(ADMIN_SECRET)}` });
+    const s = await b.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(SETUP_SECRET)}` });
     const data = await pageData<{ flow: string; options: { challenge: string } }>(await b.request(`/github/callback?code=ok&state=${githubState(s)}`));
     const k = await new SoftPasskey().init();
     expect((await b.postJson("/setup/finish", { flow: data.flow, response: await k.register(data.options.challenge, { uv: false }) })).status).toBe(403);

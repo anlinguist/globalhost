@@ -61,19 +61,31 @@ export async function exchangeCode(
   return { token: parsed.data.access_token, expiresIn };
 }
 
-/** Revokes a user token through the App (used for a non-owner's token, which must not linger). */
-export async function revokeToken(fetchImpl: FetchLike, clientId: string, clientSecret: string, token: string): Promise<void> {
-  await fetchImpl(`${API}/applications/${encodeURIComponent(clientId)}/token`, {
+async function appDelete(fetchImpl: FetchLike, clientId: string, clientSecret: string, what: "token" | "grant", token: string): Promise<boolean> {
+  const resp = await fetchImpl(`${API}/applications/${encodeURIComponent(clientId)}/${what}`, {
     method: "DELETE",
     redirect: "error",
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
       "content-type": "application/json",
+      "x-github-api-version": "2022-11-28",
       "user-agent": "globalhost-mcp",
     },
     body: JSON.stringify({ access_token: token }),
   }).catch(() => undefined);
+  // 204: revoked. 404: GitHub no longer knows the token (already expired or revoked), which is the goal too.
+  return resp?.status === 204 || resp?.status === 404;
+}
+
+/** Revokes one user token at GitHub. True when GitHub confirms it's gone. */
+export function revokeToken(fetchImpl: FetchLike, clientId: string, clientSecret: string, token: string): Promise<boolean> {
+  return appDelete(fetchImpl, clientId, clientSecret, "token", token);
+}
+
+/** Deletes the user's whole authorization of the App (all its tokens), for a non-owner who signed in. */
+export function revokeGrant(fetchImpl: FetchLike, clientId: string, clientSecret: string, token: string): Promise<boolean> {
+  return appDelete(fetchImpl, clientId, clientSecret, "grant", token);
 }
 
 export const UserSchema = z.object({ id: z.number().int(), login: z.string(), type: z.string() });

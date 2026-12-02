@@ -8,7 +8,8 @@ import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthe
 import { z } from "zod";
 import type { ClientConfig, Config } from "./config.js";
 import { redirectAllowed } from "./config.js";
-import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeToken, TokenExpiredError } from "./github.js";
+import { isTrustedClient } from "./config.js";
+import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeGrant, revokeToken, TokenExpiredError } from "./github.js";
 import { consentPage, errorPage, registerPage, setupFormPage, signedInPage } from "./pages.js";
 import type { ChallengeKind, OAuthState, StateApi } from "./state.js";
 import { openToken, sealToken } from "./tokenbox.js";
@@ -27,25 +28,42 @@ const MAX_JSON = 32 * 1024;
 
 const flowCookie = (value: string) => `${FLOW_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`;
 
-/** Fixed-window limits per client IP, plus a global ceiling, on every OAuth endpoint (in-DO counters). */
+/**
+ * Rate limits are per client IP only, never global: a global ceiling would let a stranger with a few IPs lock
+ * the owner out. Browser endpoints count every request from an IP. The secret-checked endpoints (setup, admin)
+ * and /token count only failures, so a correct request from an unlocked IP always works. In-DO counters.
+ */
 const LIMITS = {
-  authorize: { perIp: 20, global: 100, windowS: 600 },
-  callback: { perIp: 20, global: 100, windowS: 600 },
-  consent: { perIp: 20, global: 100, windowS: 600 },
-  // Claude's token calls all come from Anthropic's egress range, so the per-IP limit is generous.
-  token: { perIp: 120, global: 300, windowS: 600 },
-  setup: { perIp: 5, global: 20, windowS: 3600 },
-  signin: { perIp: 20, global: 100, windowS: 600 },
-  admin: { perIp: 10, global: 30, windowS: 3600 },
+  authorize: { limit: 20, windowS: 600 },
+  callback: { limit: 20, windowS: 600 },
+  consent: { limit: 20, windowS: 600 },
+  signin: { limit: 20, windowS: 600 },
+  // Failures only.
+  token: { limit: 60, windowS: 600 },
+  setup: { limit: 5, windowS: 3600 },
+  admin: { limit: 5, windowS: 3600 },
 } as const;
 export type LimitName = keyof typeof LIMITS;
 
+/** Counts a request from this IP; true when the IP is over its limit. */
 export async function rateLimited(ctx: Ctx, req: Request, name: LimitName): Promise<boolean> {
   const l = LIMITS[name];
-  const ok =
-    (await ctx.state.rateLimit(`${name}:ip:${clientIp(req)}`, l.perIp, l.windowS)) && (await ctx.state.rateLimit(`${name}:all`, l.global, l.windowS));
+  const ok = await ctx.state.rateLimit(`${name}:ip:${clientIp(req)}`, l.limit, l.windowS);
   if (!ok) ctx.deps.log({ event: "oauth", step: name, outcome: "rate_limited" });
   return !ok;
+}
+
+/** True when this IP has used up its failures (doesn't count anything itself). */
+async function failuresExhausted(ctx: Ctx, req: Request, name: LimitName): Promise<boolean> {
+  const l = LIMITS[name];
+  const ok = await ctx.state.underLimit(`${name}:fail:${clientIp(req)}`, l.limit, l.windowS);
+  if (!ok) ctx.deps.log({ event: "oauth", step: name, outcome: "rate_limited" });
+  return !ok;
+}
+
+async function countFailure(ctx: Ctx, req: Request, name: LimitName): Promise<void> {
+  const l = LIMITS[name];
+  await ctx.state.rateLimit(`${name}:fail:${clientIp(req)}`, l.limit, l.windowS);
 }
 
 const tooMany = () => new Response("Too many requests", { status: 429, headers: { "retry-after": "600", "cache-control": "no-store" } });
@@ -91,9 +109,13 @@ export function authorizationServerMetadata(ctx: Ctx): Response {
   );
 }
 
-/** The resource indicator (RFC 8707), if sent, must name this server. */
-function resourceOk(ctx: Ctx, resource: string | null): boolean {
-  return resource === null || resource === `${ctx.cfg.origin}/mcp` || resource === ctx.cfg.origin || resource === `${ctx.cfg.origin}/`;
+/**
+ * The resource indicator (RFC 8707), canonicalized: null when absent, `<origin>/mcp` when it names this server,
+ * undefined when it names anything else. The code is bound to the canonical value.
+ */
+function canonicalResource(ctx: Ctx, resource: string | null): string | null | undefined {
+  if (resource === null) return null;
+  return resource === `${ctx.cfg.origin}/mcp` || resource === ctx.cfg.origin || resource === `${ctx.cfg.origin}/` ? `${ctx.cfg.origin}/mcp` : undefined;
 }
 
 // ---- /authorize --------------------------------------------------------------------------------------------
@@ -119,8 +141,8 @@ export async function authorize(ctx: Ctx, req: Request): Promise<Response> {
   if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge)) {
     return refuse(ctx, "pkce_required", "PKCE with S256 is required.");
   }
-  const resource = q.get("resource");
-  if (!resourceOk(ctx, resource)) return refuse(ctx, "invalid_target", "The resource parameter doesn't name this server.");
+  const resource = canonicalResource(ctx, q.get("resource"));
+  if (resource === undefined) return refuse(ctx, "invalid_target", "The resource parameter doesn't name this server.");
   const state = q.get("state");
   if (state !== null && state.length > 1000) return refuse(ctx, "invalid_request", "state is too long.");
   const scope = q.get("scope");
@@ -180,12 +202,17 @@ export async function githubCallback(ctx: Ctx, req: Request): Promise<Response> 
     return errorPage("Sign-in failed", "Couldn't read the GitHub account.", 502);
   }
   if (user.id !== ctx.cfg.ownerId || user.type !== "User") {
-    // Not the owner: revoke the token so it doesn't linger, store nothing, go no further.
-    await revokeToken(ctx.deps.fetch, ctx.cfg.githubClientId, ctx.cfg.githubClientSecret, exchanged.token);
-    ctx.deps.log({ event: "oauth", step: "callback", outcome: "refused", reason: "not_owner" });
+    // Not the owner: delete their whole authorization of the App (and so this token), store nothing, stop.
+    const gone =
+      (await revokeGrant(ctx.deps.fetch, ctx.cfg.githubClientId, ctx.cfg.githubClientSecret, exchanged.token)) ||
+      (await revokeToken(ctx.deps.fetch, ctx.cfg.githubClientId, ctx.cfg.githubClientSecret, exchanged.token));
+    ctx.deps.log({ event: "oauth", step: "callback", outcome: "refused", reason: gone ? "not_owner" : "not_owner_revoke_failed" });
     return errorPage("Not allowed", "This server only accepts its owner's GitHub account.", 403);
   }
   const exp = Math.floor(ctx.deps.now() / 1000) + exchanged.expiresIn;
+  // The token being replaced is revoked at GitHub first, so only one owner token is ever alive.
+  const replaced = await revokeStoredToken(ctx, exchanged.token);
+  if (replaced === "revoke_failed") ctx.deps.log({ event: "oauth", step: "callback", outcome: "error", reason: "old_token_revoke_failed" });
   await ctx.state.putGitHubToken(await sealToken(ctx.cfg.tokenKey, exchanged.token, exp, user.login));
   ctx.deps.log({ event: "oauth", step: "callback", outcome: "ok" });
 
@@ -336,8 +363,10 @@ function redirectWith(_ctx: Ctx, uri: string, params: Record<string, string | nu
 const tokenError = (error: string, description: string, status = 400) =>
   json({ error, error_description: description }, status, { pragma: "no-cache" });
 
+const TOKEN_SHAPE = /^gh[ar]_mcp_[A-Za-z0-9_-]{43}$/;
+const CODE_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
 export async function token(ctx: Ctx, req: Request): Promise<Response> {
-  if (await rateLimited(ctx, req, "token")) return tokenError("slow_down", "Too many requests.", 429);
   if (!(req.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded")) {
     return tokenError("invalid_request", "Use application/x-www-form-urlencoded.");
   }
@@ -348,45 +377,38 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
   const f = new URLSearchParams(text);
   const clientId = f.get("client_id") ?? "";
   const client = ctx.cfg.clients.get(clientId);
+  // Checked from config alone: an unknown client never touches the Durable Object or any counter.
   if (!client) return tokenError("invalid_client", "Unknown client.", 401);
-  const log = (outcome: "ok" | "refused", reason?: string) => ctx.deps.log({ event: "oauth", step: "token", outcome, reason });
-
   const grantType = f.get("grant_type");
+  if (grantType !== "authorization_code" && grantType !== "refresh_token") return tokenError("unsupported_grant_type", "Use authorization_code or refresh_token.");
+
+  // Only failures count, per IP. Known client backends (Claude's egress range) are never locked out: everyone's
+  // Claude shares those IPs, so a stranger could otherwise drive failures from there and block the owner.
+  const trusted = isTrustedClient(ctx.cfg, clientIp(req));
+  if (!trusted && (await failuresExhausted(ctx, req, "token"))) return tokenError("slow_down", "Too many failed requests.", 429);
+  const refused = async (reason: string, description: string, error = "invalid_grant") => {
+    ctx.deps.log({ event: "oauth", step: "token", outcome: "refused", reason });
+    if (!trusted) await countFailure(ctx, req, "token");
+    return tokenError(error, description);
+  };
+
   if (grantType === "authorization_code") {
     const code = f.get("code") ?? "";
-    const stored = code.length > 0 && code.length < 200 ? await ctx.state.takeCode(code) : undefined;
-    if (!stored || stored.clientId !== clientId) {
-      log("refused", "bad_code");
-      return tokenError("invalid_grant", "The code is invalid, expired or already used.");
-    }
-    if (f.get("redirect_uri") !== stored.redirectUri) {
-      log("refused", "redirect_mismatch");
-      return tokenError("invalid_grant", "redirect_uri doesn't match.");
-    }
-    const verifier = f.get("code_verifier") ?? "";
-    if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || (await sha256b64url(verifier)) !== stored.codeChallenge) {
-      log("refused", "pkce_failed");
-      return tokenError("invalid_grant", "PKCE verification failed.");
-    }
-    const resource = f.get("resource");
-    if (!resourceOk(ctx, resource)) return tokenError("invalid_target", "The resource doesn't name this server.");
-    const issued = await ctx.state.issueGrant(clientId);
-    log("ok", issued.replaced ? "grant_replaced" : "grant_new");
+    if (!CODE_SHAPE.test(code)) return refused("bad_code", "The code is invalid, expired or already used.");
+    const resource = canonicalResource(ctx, f.get("resource"));
+    if (resource === undefined) return refused("invalid_target", "The resource doesn't name this server.", "invalid_target");
+    const r = await ctx.state.redeemCode(code, { clientId, redirectUri: f.get("redirect_uri") ?? "", codeVerifier: f.get("code_verifier") ?? "", resource });
+    if (!r.ok) return refused(`code_${r.reason}`, "The code is invalid, expired, already used, or doesn't match this request.");
+    ctx.deps.log({ event: "oauth", step: "token", outcome: "ok", reason: r.tokens.replaced ? "grant_replaced" : "grant_new" });
     notifyNewGrant(ctx, client);
-    return tokenResponse(issued, stored.scope);
+    return tokenResponse(r.tokens, r.scope);
   }
-  if (grantType === "refresh_token") {
-    const rt = f.get("refresh_token") ?? "";
-    if (rt.length === 0 || rt.length > 200) return tokenError("invalid_grant", "Missing refresh token.");
-    const r = await ctx.state.refresh(clientId, rt);
-    if (!r.ok) {
-      log("refused", `refresh_${r.reason.replace(/\s+/g, "_")}`);
-      return tokenError("invalid_grant", "The refresh token is invalid, expired or revoked.");
-    }
-    log("ok", "refreshed");
-    return tokenResponse(r.tokens, SCOPE);
-  }
-  return tokenError("unsupported_grant_type", "Use authorization_code or refresh_token.");
+  const rt = f.get("refresh_token") ?? "";
+  if (!TOKEN_SHAPE.test(rt)) return refused("refresh_malformed", "The refresh token is invalid, expired or revoked.");
+  const r = await ctx.state.refresh(clientId, rt);
+  if (!r.ok) return refused(`refresh_${r.reason}`, "The refresh token is invalid, expired or revoked.");
+  ctx.deps.log({ event: "oauth", step: "token", outcome: "ok", reason: "refreshed" });
+  return tokenResponse(r.tokens, SCOPE);
 }
 
 function tokenResponse(t: { accessToken: string; refreshToken: string; expiresIn: number }, scope: string | null): Response {
@@ -397,21 +419,43 @@ function tokenResponse(t: { accessToken: string; refreshToken: string; expiresIn
   );
 }
 
-/** Each new grant comments on the configured ops issue, so GitHub notifies the owner (ADR-0021 §2). Fixed text. */
-function notifyNewGrant(ctx: Ctx, client: ClientConfig): void {
+/** Posts fixed text on the configured ops issue with the owner's token, so GitHub notifies the owner. */
+async function postNotice(ctx: Ctx, step: string, body: string): Promise<boolean> {
   const target = ctx.cfg.notifyIssue;
-  if (!target) return;
-  const work = (async () => {
+  if (!target) return false;
+  try {
     const sealed = await ctx.state.getGitHubToken();
-    if (!sealed || sealed.exp <= Math.floor(ctx.deps.now() / 1000)) return;
-    const tok = await openToken(ctx.cfg.tokenKey, sealed);
-    if (!tok) return;
-    const when = new Date(ctx.deps.now()).toISOString();
-    const body = `globalhost MCP: a new grant was issued to the client **${client.name}** (\`${client.id}\`) at ${when}. If you didn't just connect it, revoke all grants (packages/mcp README, "Revoke everything").`;
-    const ok = await postComment(ctx.deps.fetch, tok, target.repo, target.number, body);
-    ctx.deps.log({ event: "oauth", step: "grant_notice", outcome: ok ? "ok" : "error" });
-  })().catch(() => ctx.deps.log({ event: "oauth", step: "grant_notice", outcome: "error" }));
+    const tok = sealed && sealed.exp > Math.floor(ctx.deps.now() / 1000) ? await openToken(ctx.cfg.tokenKey, sealed) : undefined;
+    const ok = tok ? await postComment(ctx.deps.fetch, tok, target.repo, target.number, body) : false;
+    ctx.deps.log({ event: "oauth", step, outcome: ok ? "ok" : "error", reason: tok ? undefined : "no_github_token" });
+    return ok;
+  } catch {
+    ctx.deps.log({ event: "oauth", step, outcome: "error" });
+    return false;
+  }
+}
+
+/** Each new grant comments on the configured ops issue (ADR-0021 §2). Fixed text. */
+function notifyNewGrant(ctx: Ctx, client: ClientConfig): void {
+  if (!ctx.cfg.notifyIssue) return;
+  const when = new Date(ctx.deps.now()).toISOString();
+  const body = `globalhost MCP: a new grant was issued to the client **${client.name}** (\`${client.id}\`) at ${when}. If you didn't just connect it, revoke all grants (packages/mcp README, "Revoke everything").`;
+  const work = postNotice(ctx, "grant_notice", body);
   if (ctx.deps.waitUntil) ctx.deps.waitUntil(work);
+}
+
+/**
+ * Revokes the stored GitHub token at GitHub (unless it's `keep`, the token about to replace it).
+ * "none": nothing stored; "revoked": GitHub confirmed; "revoke_failed": GitHub didn't confirm.
+ */
+async function revokeStoredToken(ctx: Ctx, keep?: string): Promise<"none" | "revoked" | "revoke_failed"> {
+  const sealed = await ctx.state.getGitHubToken();
+  if (!sealed) return "none";
+  const tok = await openToken(ctx.cfg.tokenKey, sealed);
+  if (!tok) return "revoke_failed";
+  if (tok === keep) return "none";
+  // An expired token is already dead at GitHub; asking anyway is harmless and settles it.
+  return (await revokeToken(ctx.deps.fetch, ctx.cfg.githubClientId, ctx.cfg.githubClientSecret, tok)) ? "revoked" : "revoke_failed";
 }
 
 // ---- passkey setup -----------------------------------------------------------------------------------------
@@ -422,20 +466,27 @@ export async function setupForm(ctx: Ctx): Promise<Response> {
 }
 
 export async function setupStart(ctx: Ctx, req: Request): Promise<Response> {
-  if (await rateLimited(ctx, req, "setup")) return tooMany();
   if (!sameOrigin(ctx, req)) return errorPage("Refused", "Cross-origin request.", 403);
+  if (await failuresExhausted(ctx, req, "setup")) return tooMany();
   if (!(await ctx.state.registrationOpen())) {
     ctx.deps.log({ event: "setup", step: "start", outcome: "refused", reason: "closed" });
     return errorPage("Registration closed", "A passkey is already registered.", 403);
   }
   const text = await readBody(req, MAX_FORM);
   const secret = new URLSearchParams(text ?? "").get("secret") ?? "";
-  if (!(await constantTimeEqual(secret, ctx.cfg.adminSecret))) {
+  if (!(await constantTimeEqual(secret, ctx.cfg.setupSecret))) {
+    await countFailure(ctx, req, "setup");
     ctx.deps.log({ event: "setup", step: "start", outcome: "refused", reason: "bad_secret" });
     return errorPage("Refused", "Wrong setup secret.", 403);
   }
+  const secretHash = await sha256b64url(secret);
+  // One-time: the value that registered a passkey never opens registration again; set a new SETUP_SECRET.
+  if (await ctx.state.setupSecretUsed(secretHash)) {
+    ctx.deps.log({ event: "setup", step: "start", outcome: "refused", reason: "secret_used" });
+    return errorPage("Refused", "This setup secret was already used. Set a new SETUP_SECRET to register again.", 403);
+  }
   const browser = randomToken(24);
-  const flowId = await ctx.state.createSetup(browser);
+  const flowId = await ctx.state.createSetup(browser, secretHash);
   return startGitHubSignIn(ctx, "setup", flowId, browser);
 }
 
@@ -470,7 +521,7 @@ const AttestationSchema = z.object({
 });
 
 export async function setupFinish(ctx: Ctx, req: Request): Promise<Response> {
-  if (await rateLimited(ctx, req, "setup")) return tooMany();
+  if (await rateLimited(ctx, req, "consent")) return tooMany();
   const refused = (reason: string, message: string, status = 400) => {
     ctx.deps.log({ event: "setup", step: "finish", outcome: "refused", reason });
     return json({ message }, status);
@@ -513,7 +564,7 @@ export async function setupFinish(ctx: Ctx, req: Request): Promise<Response> {
     counter: info.credential.counter,
     transports: (resp.response.transports ?? []).filter((t) => /^[a-z-]{1,20}$/.test(t)),
     createdAt: Math.floor(ctx.deps.now() / 1000),
-  });
+  }, setup.secretHash);
   if (!added) return refused("closed", "Registration is closed.", 403);
   await ctx.state.takeSetup(body.data.flow);
   ctx.deps.log({ event: "setup", step: "finish", outcome: "ok" });
@@ -523,18 +574,31 @@ export async function setupFinish(ctx: Ctx, req: Request): Promise<Response> {
 // ---- admin -------------------------------------------------------------------------------------------------
 
 export async function admin(ctx: Ctx, req: Request, action: "revoke-all" | "reopen-registration"): Promise<Response> {
-  if (await rateLimited(ctx, req, "admin")) return tooMany();
+  // Only failed attempts count, per IP, and the count is checked only to refuse more guesses from that IP:
+  // nobody else's failures can stop the owner's correct secret.
+  if (await failuresExhausted(ctx, req, "admin")) return tooMany();
   const auth = req.headers.get("authorization") ?? "";
   const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   if (!(await constantTimeEqual(given, ctx.cfg.adminSecret))) {
+    await countFailure(ctx, req, "admin");
     ctx.deps.log({ event: "admin", step: action, outcome: "refused" });
     return json({ error: "unauthorized" }, 401);
   }
+  let noticePosted: boolean | null = null;
+  if (action === "reopen-registration") {
+    // Reopening registration is the one admin action that could hand the server to someone else, so it always
+    // tells the owner through GitHub (before the token is revoked below).
+    const when = new Date(ctx.deps.now()).toISOString();
+    noticePosted = ctx.cfg.notifyIssue
+      ? await postNotice(ctx, "reopen_notice", `globalhost MCP: passkey registration was reopened with the admin secret at ${when}. Every grant was revoked and the passkey deleted. If this wasn't you, rotate ADMIN_SECRET and SETUP_SECRET now.`)
+      : false;
+  }
+  const githubToken = await revokeStoredToken(ctx);
   const revoked = await ctx.state.revokeAll();
   let passkeysRemoved = 0;
   if (action === "reopen-registration") passkeysRemoved = await ctx.state.deletePasskeys();
-  ctx.deps.log({ event: "admin", step: action, outcome: "ok" });
-  return json({ grantsRevoked: revoked, githubTokenDeleted: true, passkeysRemoved });
+  ctx.deps.log({ event: "admin", step: action, outcome: githubToken === "revoke_failed" ? "error" : "ok", reason: `github_token_${githubToken}` });
+  return json({ grantsRevoked: revoked, githubToken, passkeysRemoved, ...(noticePosted === null ? {} : { noticePosted }) });
 }
 
 // ---- the stored GitHub token, for tools ----------------------------------------------------------------------

@@ -20,12 +20,23 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
 ```
 
 - **Clients** are pre-registered in `MCP_CLIENTS` (`wrangler.jsonc`). There's no registration endpoint and no client ID metadata documents, so a client or redirect URI that isn't listed is refused before anything else happens. The default lists Claude's hosted-app callback, `https://claude.ai/api/mcp/auth_callback` (from Anthropic's connector docs). Clients are public: PKCE, no secret.
-- **One live grant per client.** A new grant revokes the old one. Reusing a rotated refresh token revokes the grant (one copy was stolen). `status` lists live grants. When `GRANT_NOTIFY_ISSUE` is set, each new grant comments there with fixed text, so GitHub notifies the owner.
-- **Passkeys:** the first registration needs `ADMIN_SECRET` and then the owner's GitHub sign-in. Registration closes after one passkey. Challenges are single use, expire after 5 minutes, and are bound to their purpose and flow.
-- **The GitHub token** lasts at most 8 hours. When it has expired, tools return a link to `/signin`, which renews it through GitHub (owner only). Signing in there doesn't create a grant, so it needs no passkey.
+- **One live grant per client.** A new grant revokes the old one. Presenting any refresh token the grant has already rotated out revokes the grant, because some copy was stolen. Reusing an authorization code revokes the grant that code issued. A code is bound to the `resource` sent to `/authorize`: if `/token` sends one, it must match. `status` lists live grants. When `GRANT_NOTIFY_ISSUE` is set, each new grant comments there with fixed text, so GitHub notifies the owner.
+- **Passkeys:** the first registration needs `SETUP_SECRET` and then the owner's GitHub sign-in. Registration closes after one passkey. The Durable Object records the setup secret as used, so that value never opens registration again: replacing a passkey needs `/admin/reopen-registration` and a new `SETUP_SECRET`. Challenges are single use, expire after 5 minutes, and are bound to their purpose and flow.
+- **The GitHub token** lasts at most 8 hours. When it has expired, tools return a link to `/signin`, which renews it through GitHub (owner only). Signing in there doesn't create a grant, so it needs no passkey. A new sign-in revokes the token it replaces at GitHub, so only one owner token is ever alive. A non-owner's sign-in deletes their whole authorization of the App.
 - **State:** one SQLite-backed Durable Object (`McpState`) holds grants (token hashes only), pending flows, challenges, codes, the passkey, the sealed GitHub token and rate-limit counters.
-- **Rate limits:** fixed-window counters in the Durable Object, per client IP plus a global ceiling, on every OAuth, setup and admin endpoint. The Workers rate-limiting binding isn't used: the counters are enough for one owner and work on any plan.
-- **Untrusted text:** anything not written by the owner (matched by user id and type `User`, never login) is passed through `packages/sanitize` and fenced as `<untrusted …>`, and the result starts with the standing instruction. That covers the bot's PR text, other people's issues and comments, and check names. The owner's text is sanitized and can't open or close a fence.
+- **Rate limits** are per client IP only, never global, so a stranger can't lock the owner out:
+  - `/authorize`, `/github/callback`, `/consent` and `/signin` count every request: 20 per 10 minutes.
+  - `/setup` and the admin endpoints count only failed secrets: 5 an hour. A correct secret from an IP that isn't locked out always works.
+  - `/token` counts only failed requests: 60 per 10 minutes. An unknown `client_id` is refused from config without touching the Durable Object.
+  - Failed bearer auth on `/mcp` is limited to 30 a minute per IP, in isolate memory, before the Durable Object is touched.
+  - Addresses in `TRUSTED_CLIENT_CIDRS` (Anthropic's egress range by default) are never locked out by failure counts: every Claude user shares them, so a stranger could otherwise drive failures from there.
+  - The counters live in the Durable Object, apart from the `/mcp` one. The Workers rate-limiting binding isn't used.
+- **Origin:** `/mcp` refuses a browser `Origin` not in `MCP_ALLOWED_ORIGINS` (this server's own origin is always allowed). Requests without an `Origin`, such as Claude's backend, are allowed.
+- **Untrusted text:** anything not written by the owner (matched by user id and type `User`, never login) is passed through `packages/sanitize` and fenced as `<untrusted …>`, and the result starts with the standing instruction.
+  - That covers the bot's PR text, other people's issues and comments, check names, branch names other than a same-repo `factory/issue-<n>`, labels outside `factory:`/`needs:`/`approved:`, and `factory.yaml` profiles outside the known set.
+  - Nothing else from GitHub appears unfenced unless it passed a strict pattern: repo names, numbers, SHAs, timestamps, label names and the product and part names.
+  - Non-owner logins appear only inside a fence's `author` attribute. Outside, authors are "the owner", "the factory bot" or "not the owner".
+  - The owner's text is sanitized and can't open or close a fence.
 - **Logs** are structured JSON with fixed fields (event, step, tool, repo, number, outcome, reason). They never carry tokens or tool text.
 - **MCP:** a small hand-rolled JSON-RPC handler on `POST /mcp` (`initialize`, `ping`, `tools/list`, `tools/call`), JSON responses, no SSE stream. Every tool is annotated `readOnlyHint: true`.
 
@@ -58,13 +69,14 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
    npx wrangler@4.162.0 secret put GITHUB_APP_CLIENT_SECRET
    npx wrangler@4.162.0 secret put TOKEN_ENC_KEY     # 32 random bytes, base64: openssl rand -base64 32
    npx wrangler@4.162.0 secret put ADMIN_SECRET      # at least 32 characters: openssl rand -base64 33
+   npx wrangler@4.162.0 secret put SETUP_SECRET      # different from ADMIN_SECRET: openssl rand -base64 33
    ```
-   Keep `ADMIN_SECRET` in your password manager. It's needed for passkey setup and for revoking grants.
+   Keep `ADMIN_SECRET` in your password manager: it revokes grants. `SETUP_SECRET` works once, for the first passkey. To register a passkey again, set a new value first.
 3. **Optional config** in `wrangler.jsonc`:
    - `GRANT_NOTIFY_ISSUE`: a pinned issue in `globalhost-ops`, as `anlinguist/globalhost-ops#<n>`.
    - `PAUSE_MIRROR_URL`: the public pause object, once P25-03 creates it.
 4. **Deploy:** from the repo root run `pnpm i && pnpm build`, then from `packages/mcp` run `npx wrangler@4.162.0 deploy`. The `custom_domain` route creates the `mcp.globalhost.ai` DNS record and certificate on the `globalhost.ai` zone. The preview router's `*.globalhost.ai/*` route must not catch this host (see `packages/preview-router/README.md`, "Other hosts on the zone"): a custom domain takes precedence over a wildcard route, but check it after deploying.
-5. **Register the passkey:** open `https://mcp.globalhost.ai/setup` on the phone, enter `ADMIN_SECRET`, sign in with GitHub, and create the passkey. Registration then closes.
+5. **Register the passkey:** open `https://mcp.globalhost.ai/setup` on the phone, enter `SETUP_SECRET`, sign in with GitHub, and create the passkey. Registration then closes.
 6. **Add the connector** in Claude: Settings → Connectors → Add custom connector. URL: `https://mcp.globalhost.ai/mcp`. Under Advanced settings, set the OAuth Client ID to `claude-ai` and leave the secret blank. Then connect: GitHub sign-in, consent page, passkey.
 
 ## Revoke everything
@@ -73,7 +85,9 @@ All of this is outward-facing, so the owner does it. Nothing here is a secret va
 curl -X POST -H "Authorization: Bearer $ADMIN_SECRET" https://mcp.globalhost.ai/admin/revoke-all
 ```
 
-This revokes every grant and deletes the stored GitHub token. Also revoke the App's user authorization on GitHub (Settings → Applications → Authorized GitHub Apps) to kill the token at the source. `/admin/reopen-registration` does the same and also deletes the passkey, so a lost passkey can be replaced through `/setup`.
+This revokes every grant, revokes the stored GitHub token at GitHub, and deletes it. The response says what happened: `githubToken` is `revoked`, `revoke_failed` or `none`. On `revoke_failed`, revoke the App's authorization yourself (GitHub → Settings → Applications → Authorized GitHub Apps).
+
+`/admin/reopen-registration` does the same, deletes the passkey, and posts a fixed-text notice on `GRANT_NOTIFY_ISSUE` first (`noticePosted` in the response). Then set a new `SETUP_SECRET` and register at `/setup`.
 
 ## Develop
 

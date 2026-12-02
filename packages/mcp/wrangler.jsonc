@@ -25,7 +25,12 @@
     // The public pause mirror (ADR-0021 §7, built in P25-03). Empty: `status` reports pause as unknown.
     "PAUSE_MIRROR_URL": "",
     // "<owner>/<repo>#<n>": each new grant comments there so GitHub notifies the owner. Empty: no notice.
-    "GRANT_NOTIFY_ISSUE": ""
+    "GRANT_NOTIFY_ISSUE": "",
+    // Known MCP client backends, never locked out by failure-based limits (everyone's Claude shares them).
+    // Anthropic's published egress range, from the claude.com connector docs.
+    "TRUSTED_CLIENT_CIDRS": "160.79.104.0/21",
+    // Browser origins allowed to call /mcp (comma-separated). Requests without an Origin are always allowed.
+    "MCP_ALLOWED_ORIGINS": ""
   },
   "observability": { "enabled": true }
 }

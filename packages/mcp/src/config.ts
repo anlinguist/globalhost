@@ -18,12 +18,20 @@ export interface Env {
   MCP_CLIENTS?: string;
   PAUSE_MIRROR_URL?: string;
   GRANT_NOTIFY_ISSUE?: string;
+  /** Comma-separated CIDRs of known MCP client backends (default: Anthropic's egress range). */
+  TRUSTED_CLIENT_CIDRS?: string;
+  /** Comma-separated browser origins allowed to call /mcp. Requests without an Origin are always allowed. */
+  MCP_ALLOWED_ORIGINS?: string;
   // Secrets (wrangler secret put).
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_CLIENT_SECRET?: string;
   TOKEN_ENC_KEY?: string;
   ADMIN_SECRET?: string;
+  SETUP_SECRET?: string;
 }
+
+/** Anthropic's published outbound range (claude.com connector docs, "Network reference"). */
+export const DEFAULT_TRUSTED_CIDRS = "160.79.104.0/21";
 
 const CLIENT_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -63,6 +71,9 @@ export interface Config {
   githubClientSecret: string;
   tokenKey: Uint8Array;
   adminSecret: string;
+  setupSecret: string;
+  trustedCidrs: Array<{ base: number; mask: number }>;
+  allowedOrigins: Set<string>;
 }
 
 export class ConfigError extends Error {}
@@ -117,6 +128,26 @@ export function loadConfig(env: Env): Config {
   if (tokenKey.length !== 32) throw new ConfigError("TOKEN_ENC_KEY");
   const adminSecret = env.ADMIN_SECRET ?? "";
   if (adminSecret.length < 32) throw new ConfigError("ADMIN_SECRET");
+  const setupSecret = env.SETUP_SECRET ?? "";
+  if (setupSecret.length < 32 || setupSecret === adminSecret) throw new ConfigError("SETUP_SECRET");
+
+  const trustedCidrs: Config["trustedCidrs"] = [];
+  for (const c of (env.TRUSTED_CLIENT_CIDRS || DEFAULT_TRUSTED_CIDRS).split(",").map((x) => x.trim()).filter(Boolean)) {
+    const parsed = parseCidr(c);
+    if (!parsed) throw new ConfigError("TRUSTED_CLIENT_CIDRS");
+    trustedCidrs.push(parsed);
+  }
+  const allowedOrigins = new Set<string>([origin.data]);
+  for (const o of (env.MCP_ALLOWED_ORIGINS ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
+    let u: URL;
+    try {
+      u = new URL(o);
+    } catch {
+      throw new ConfigError("MCP_ALLOWED_ORIGINS");
+    }
+    if (u.protocol !== "https:" || u.origin !== o) throw new ConfigError("MCP_ALLOWED_ORIGINS");
+    allowedOrigins.add(o);
+  }
 
   return {
     origin: origin.data,
@@ -130,6 +161,9 @@ export function loadConfig(env: Env): Config {
     githubClientSecret,
     tokenKey,
     adminSecret,
+    setupSecret,
+    trustedCidrs,
+    allowedOrigins,
   };
 }
 
@@ -150,4 +184,28 @@ export function redirectAllowed(client: ClientConfig, uri: string): boolean {
     }
   }
   return false;
+}
+
+function ipv4ToInt(ip: string): number | undefined {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return undefined;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((p) => p > 255)) return undefined;
+  return ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0;
+}
+
+function parseCidr(c: string): { base: number; mask: number } | undefined {
+  const [ip, bits] = c.split("/");
+  const base = ipv4ToInt(ip ?? "");
+  const n = Number(bits);
+  if (base === undefined || !Number.isInteger(n) || n < 8 || n > 32) return undefined;
+  const mask = n === 32 ? 0xffffffff : (~((1 << (32 - n)) - 1)) >>> 0;
+  return { base: (base & mask) >>> 0, mask };
+}
+
+/** Whether an IPv4 address is in one of the trusted client ranges. IPv6 and unknown never are. */
+export function isTrustedClient(cfg: Pick<Config, "trustedCidrs">, ip: string): boolean {
+  const n = ipv4ToInt(ip);
+  if (n === undefined) return false;
+  return cfg.trustedCidrs.some((c) => ((n & c.mask) >>> 0) === c.base);
 }
