@@ -210,6 +210,11 @@ export const FactoryConfigSchema = z
      * `per-repo`: only the per-repo principals; the shared accounts are deleted. Needs removeDirectAppKeyAccess.
      */
     bucketPrincipals: z.enum(["service-account", "both", "per-repo"]).default("service-account"),
+    /**
+     * Temporary (ADR-0026 §2): the External Evaluation probe on the guests' policy (`src/share-eval-probe.ts`). The
+     * policy still admits the owner alone. Set false, and the probe's resources go, once its sign-in has been read.
+     */
+    shareEvalProbe: z.boolean().default(false),
     /** `<region>-docker.pkg.dev/...@sha256:<digest>`; preview services are created once it is set. */
     accessGuardImage: z
       .string()

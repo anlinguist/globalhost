@@ -51,6 +51,7 @@ const config = parseFactoryConfig({
   ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
   removeDirectAppKeyAccess: cfg.getBoolean("removeDirectAppKeyAccess") ?? false,
   ...(cfg.get("bucketPrincipals") ? { bucketPrincipals: cfg.get("bucketPrincipals") } : {}),
+  shareEvalProbe: cfg.getBoolean("shareEvalProbe") ?? false,
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));

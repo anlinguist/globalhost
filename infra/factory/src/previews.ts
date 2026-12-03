@@ -10,6 +10,7 @@
 import * as cloudflare from "@pulumi/cloudflare";
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
+import { createShareEvalProbe } from "./share-eval-probe.js";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
 
 /** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
@@ -294,11 +295,13 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     // alone, so nobody else can sign in (no strangers, no seats) until External Evaluation or the documented fallback
     // replaces it, and the router still refuses every -share host. The one-time PIN is the only login method here;
     // the account's existing one is named in config (Cloudflare allows one per account), and the owner application keeps its own.
+    const probe = config.shareEvalProbe ? createShareEvalProbe(c) : undefined;
     const guestGate = new cloudflare.ZeroTrustAccessPolicy("preview-guests-gate", {
       accountId: c.accountId,
       name: "globalhost previews: guests (stage 1, owner only)",
       decision: "allow",
       includes: c.ownerEmails.apply((emails) => emails.map((email) => ({ email: { email } }))),
+      ...(probe ? { requires: [{ externalEvaluation: { evaluateUrl: probe.evaluateUrl, keysUrl: probe.keysUrl } }] } : {}),
       sessionDuration: "24h",
     });
     const guestApp = new cloudflare.ZeroTrustAccessApplication("preview-guests", {
