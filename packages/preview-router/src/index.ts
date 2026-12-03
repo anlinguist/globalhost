@@ -681,7 +681,7 @@ const JWT = /^[A-Za-z0-9_-]{1,4000}\.[A-Za-z0-9_-]{1,12000}\.[A-Za-z0-9_-]{1,100
  */
 export async function verifyAccessJwt(
   token: string,
-  o: { team: string; aud?: string; checkIss?: boolean; now: number; fetchImpl: FetchLike },
+  o: { team: string; aud?: string; checkIss?: boolean | "if-present"; now: number; fetchImpl: FetchLike },
 ): Promise<Record<string, unknown> | null> {
   if (!JWT.test(token)) return null;
   const [h, p, s] = token.split(".") as [string, string, string];
@@ -707,7 +707,8 @@ export async function verifyAccessJwt(
   if (!good) return null;
   if (typeof claims.exp !== "number" || o.now >= claims.exp + CLOCK_SKEW_S) return null;
   if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > o.now + CLOCK_SKEW_S)) return null;
-  if (o.checkIss && claims.iss !== `https://${o.team}`) return null;
+  if (o.checkIss === true && claims.iss !== `https://${o.team}`) return null;
+  if (o.checkIss === "if-present" && claims.iss !== undefined && claims.iss !== `https://${o.team}`) return null;
   if (o.aud !== undefined) {
     const aud = claims.aud;
     const ok = typeof aud === "string" ? aud === o.aud : Array.isArray(aud) && aud.includes(o.aud);
@@ -886,7 +887,9 @@ async function handleEval(request: Request, env: Env, fetchImpl: FetchLike, now:
   const body = parseJson(text);
   const team = teamDomain(env);
   if (!isObject(body) || typeof body.token !== "string" || team === null) return plain(400, "Bad request.");
-  const claims = await verifyAccessJwt(body.token, { team, checkIss: true, now, fetchImpl });
+  // Access's External Evaluation token carries no `iss` (the stage-1 probe logged iat, exp, identity, nonce, aud and
+  // request_url only), so `iss` is checked only when present. The team's signature, the guest AUD and the share decide.
+  const claims = await verifyAccessJwt(body.token, { team, checkIss: "if-present", now, fetchImpl });
   if (claims === null || typeof claims.nonce !== "string") return plain(400, "Bad request.");
 
   let success = false;
