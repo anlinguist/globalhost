@@ -8,4 +8,4 @@ Work in this order:
 5. Run the checks again: typecheck, lint, build and tests as the repository defines them. Fix what you broke. Don't disable or weaken tests or checks to make them pass.
 6. Write the bundle and the report exactly as the task describes.
 
-When the task includes owner feedback on a previous attempt, keep the earlier commits unless the feedback says to redo them, add new commits on the same branch, and write a new bundle covering the whole branch.
+When the task includes owner feedback on a previous attempt, or review findings the owner asked you to fix, keep the earlier commits unless the feedback says to redo them, add new commits on the same branch, and write a new bundle covering the whole branch.

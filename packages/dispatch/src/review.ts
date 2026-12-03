@@ -44,7 +44,18 @@ import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken } from "./github.js";
 import { githubSnapshot, profileRunSettings, type RunSettings } from "./profile-settings.js";
 import { decideReview, REVIEW_LABEL, type ReviewTarget } from "./review-gate.js";
-import { INPUTS_TIMEOUT_MS, readCiScreenshots, readCiSummary, readDiff, UNKNOWN_PATCH_ID, type CiSummary, type DiffInfo, type Screenshots } from "./review-inputs.js";
+import {
+  INPUTS_TIMEOUT_MS,
+  readCiScreenshots,
+  readCiSummary,
+  readDiff,
+  readReviewSpec,
+  UNKNOWN_PATCH_ID,
+  type CiSummary,
+  type DiffInfo,
+  type ReviewSpecInputs,
+  type Screenshots,
+} from "./review-inputs.js";
 import { clearFindingsOutsideDiff, scanReviewInputs } from "./review-harness.js";
 import { postReview, renderReviewBody } from "./review-post.js";
 
@@ -303,6 +314,17 @@ interface InputsRecord {
   screenshotProblems: string[];
   /** The overall input deadline cut reading CI logs or screenshots short. */
   inputsDeadlineReached: boolean;
+  /**
+   * Which comments the reviewer got as spec besides the issue (ADR-0027), with the sha256 of the text it got (a
+   * comment can be edited later). `editedOut`: comments left out because a non-owner edited them last.
+   * `steeringIncomplete`: the PR had more comments than were read, so older steering may be missing.
+   */
+  spec: {
+    approvedPlan: { commentId: number; sha256: string } | null;
+    steering: { commentId: number; sha256: string }[];
+    editedOut: number[];
+    steeringIncomplete: boolean;
+  };
   taint: ReviewRecord["taint"];
   /** Findings whose file is outside the diff: the harness cleared file and line. */
   outsideDiff: { index: number; file: string }[];
@@ -330,6 +352,7 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   let settle = true;
   let primary: unknown;
   let taint: ReviewRecord["taint"] = { tainted: false, reasons: [] };
+  let spec: ReviewSpecInputs = { steering: [], steeringIncomplete: false, editedOut: [] };
 
   try {
     const reserved = await control.reserveReview(head, runId, { perRun: limits.reviewPerRunUsd, perPr: limits.reviewPerPrUsd, dailyUsd: limits.dailyUsd });
@@ -352,6 +375,12 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
         env.GITHUB_TOKEN,
       );
       diff = await readDiff(bundle.bareDir, bundle.mergeBaseSha, bundle.headSha);
+      // The rest of the spec (ADR-0027): the approved plan and the owner's steering on the PR. Without them the
+      // reviewer judges against the issue alone and reports scope the owner asked for as a mismatch.
+      spec = await readReviewSpec(reader, head.repo, target, c.ownerIds, c.botLogin);
+      if (spec.editedOut.length > 0) log(`review: ${spec.editedOut.length} spec comment(s) left out: last edited by someone other than an owner`);
+      if (spec.steeringIncomplete) log("review: the PR has more comments than are read; older steering may be missing");
+      if (spec.steering.some((s) => s.viaApp)) taint = { tainted: true, reasons: [...taint.reasons, "steering-via-owner-app"] };
       // One deadline across CI logs and the screenshot artifact; past it, the review goes ahead with what was read.
       const inputsSignal = AbortSignal.timeout(INPUTS_TIMEOUT_MS);
       ci = await readCiSummary(reader, head.repo, target.ciRunId, inputsSignal).catch((err: unknown) => {
@@ -369,6 +398,7 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
         diff,
         prTitle: target.pull.title,
         prBody: target.pull.body ?? "",
+        approvedPlan: spec.approvedPlan,
         ciSummary: ci?.text,
         screenshotLabels: shots.files.map((f) => f.label),
       });
@@ -394,6 +424,9 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
             issue: target.issue,
             prTitle: target.pull.title,
             prBody: target.pull.body ?? "",
+            ...(spec.approvedPlan ? { approvedPlan: spec.approvedPlan } : {}),
+            steering: spec.steering.map((s) => s.comment),
+            ...(spec.steeringIncomplete ? { steeringIncomplete: true } : {}),
             ciSummary: ci?.text,
             screenshots: shots.files,
             budgetUsd: limits.reviewPerRunUsd,
@@ -466,6 +499,12 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
       screenshots: (shots?.files ?? []).map((s) => ({ label: s.label })),
       screenshotProblems: shots?.problems ?? [],
       inputsDeadlineReached: ci?.deadlineReached === true || (shots?.problems ?? []).some((p) => p.startsWith("input deadline")),
+      spec: {
+        approvedPlan: spec.approvedPlanComment ? { commentId: spec.approvedPlanComment.id, sha256: spec.approvedPlanComment.sha256 } : null,
+        steering: spec.steering.map((s) => ({ commentId: s.id, sha256: s.sha256 })),
+        editedOut: spec.editedOut,
+        steeringIncomplete: spec.steeringIncomplete,
+      },
       taint,
       outsideDiff: [...outsideDiff].map((index) => ({ index, file: run!.output!.findings[index]!.file! })),
       timeoutMinutes,

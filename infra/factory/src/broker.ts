@@ -35,7 +35,8 @@ export function brokerLogExclusionFilter(): string {
 
 /** The installed dispatcher workflow (templates/.github/workflows/globalhost.yml): its `dispatch` job. */
 export const DISPATCH_WORKFLOW = ".github/workflows/globalhost.yml";
-export const DISPATCH_EVENTS = ["issues", "issue_comment"] as const;
+/** `pull_request_target`: an owner's `factory:fix-review` label on a factory PR (ADR-0027). */
+export const DISPATCH_EVENTS = ["issues", "issue_comment", "pull_request_target"] as const;
 /** The installed review workflow's `review` job. Both events run the default branch's file over PR data. */
 export const REVIEW_EVENTS = ["workflow_run", "pull_request_target"] as const;
 

@@ -7,7 +7,7 @@ import { z } from "zod";
 export const PROVENANCE_SOURCES = [
   /** The issue itself was opened through an App (e.g. `file_idea`). */
   "issue",
-  /** The start label (`factory:plan` / `factory:build`) was applied through an App. */
+  /** The start label (`factory:plan` / `factory:build`), or a fix round's `factory:fix-review`, was applied through an App. */
   "label",
   /** The steering comment was posted through an App. */
   "comment",

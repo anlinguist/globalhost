@@ -147,6 +147,19 @@ describe("bucketPrincipals: per-repo", () => {
     expect(rolesOn(resources, m, RUNS, "anlinguist/numu-know-evil/run/turn-1/run.json")).toEqual([]);
   });
 
+  it("lets a dispatcher read, not write, its own repo's review archives for fix rounds (ADR-0027), also when its name has capitals", async () => {
+    const mixed = { name: "Anlinguist/Mixed-Case", id: "900000002", defaultBranch: "main" };
+    const { resources } = await runFactory({ ...patch, dispatchRepos: [NUMU, mixed], reviewRepos: [NUMU, mixed] });
+    const review = (name: string) => `${name.toLowerCase()}/reviews/pr-7/${"a".repeat(40)}/run-1/review.json`;
+    // All-lowercase: already under its run prefix (unchanged condition).
+    expect(rolesOn(resources, dispatchOf(NUMU.id), RUNS, review(NUMU.name))).toContain("roles/storage.objectViewer");
+    // Mixed case: read only on the lowercased review prefix; no create there.
+    expect(rolesOn(resources, dispatchOf(mixed.id), RUNS, review(mixed.name))).toEqual(["roles/storage.objectViewer"]);
+    // Never another repo's reviews.
+    expect(rolesOn(resources, dispatchOf(mixed.id), RUNS, review(NUMU.name))).toEqual([]);
+    expect(rolesOn(resources, dispatchOf(NUMU.id), RUNS, review(mixed.name))).toEqual([]);
+  });
+
   it("gives each repo's reviewer exactly what the shared review identity has, on its own objects", async () => {
     const { resources } = await runFactory(patch);
     const m = reviewOf(NUMU.id);

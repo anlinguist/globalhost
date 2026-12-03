@@ -51,6 +51,8 @@ export const ReviewPullSchema = z.object({
   title: z.string(),
   body: z.string().nullable(),
   user: ActorSchema,
+  /** When the PR was opened: the reviewer's approved plan is the last one before it (ADR-0027). */
+  created_at: z.string(),
   head: z.object({ ref: z.string(), sha: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
   base: z.object({ ref: z.string(), sha: z.string(), repo: z.object({ full_name: z.string() }) }),
 });

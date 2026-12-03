@@ -10,6 +10,8 @@ export const PR = 7;
 export const ISSUE = 12;
 export const CI_RUN = 555;
 export const BRANCH = `factory/issue-${ISSUE}`;
+/** When the fixture PR was opened (after fakes COMMENT_AT). */
+export const PR_OPENED_AT = "2026-12-01T11:00:00Z";
 
 export interface PullOverrides {
   state?: string;
@@ -30,6 +32,7 @@ export function pull(o: PullOverrides = {}) {
     title: o.title ?? "Add the thing",
     body: o.body === undefined ? "Closes #12" : o.body,
     user: o.user ?? BOT,
+    created_at: PR_OPENED_AT,
     head: { ref: o.headRef ?? BRANCH, sha: o.headSha ?? HEAD, repo: o.headRepo === null ? null : { full_name: o.headRepo ?? REPO } },
     base: { ref: o.baseRef ?? "main", sha: BASE, repo: { full_name: o.baseRepo ?? REPO } },
   };

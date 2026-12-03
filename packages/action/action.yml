@@ -76,7 +76,7 @@ inputs:
     default: "false"
 outputs:
   action:
-    description: "gate: ignore | start | resume. review-gate: ignore | review | unlabel"
+    description: "gate: ignore | start | resume | fix-review. review-gate: ignore | review | unlabel"
     value: ${{ steps.dispatch.outputs.action }}
   role:
     description: "gate: planner | builder"
@@ -85,7 +85,7 @@ outputs:
     description: "gate: issue number"
     value: ${{ steps.dispatch.outputs.issue }}
   pr:
-    description: "gate: PR number (resume). review-gate: PR number (review, unlabel)"
+    description: "gate: PR number (resume, fix-review). review-gate: PR number (review, unlabel)"
     value: ${{ steps.dispatch.outputs.pr }}
   comment:
     description: "gate: steering comment id (resume)"

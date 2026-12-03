@@ -119,7 +119,28 @@ export {
   type LabelActor,
   type LabelEvent,
 } from "./guardrail-approval.js";
-export { gate, isMachineRecord, isOwnerActor, REPLAN_LABELS, START_LABELS, type GateDecision, type GateEvent, type StartLabel } from "./trust-gate.js";
+export {
+  FIX_REVIEW_LABEL,
+  gate,
+  isMachineRecord,
+  isOwnerActor,
+  isSteeringText,
+  ownerSteeringComments,
+  REPLAN_LABELS,
+  START_LABELS,
+  type GateDecision,
+  type GateEvent,
+  type StartLabel,
+} from "./trust-gate.js";
+export {
+  evaluateFixRound,
+  FIX_FINDING_ID,
+  FixFindingSchema,
+  FixRoundSchema,
+  type FixFinding,
+  type FixRound,
+  type FixRoundDecision,
+} from "./fix-review.js";
 export { PROVENANCE_SOURCES, RunProvenanceSchema, taintAllowsAutoMerge, type ProvenanceSource, type RunProvenance } from "./provenance.js";
 export {
   ESCALATING_SECURITY_CATEGORIES,

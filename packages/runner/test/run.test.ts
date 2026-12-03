@@ -278,6 +278,43 @@ describe("resumeRun", () => {
     expect(api.sent[1]).toContain("Also add a hover state.");
     expect(api.sent[1]).toContain("factory/issue-7");
   });
+
+  const round = {
+    reviewedSha: "a".repeat(40),
+    reviewRunId: "run-1",
+    findings: [{ id: "R2", area: "function" as const, category: "logic-bug" as const, code: "off-by-one", severity: "major" as const, file: "src/a.ts", line: 3 }],
+  };
+
+  it("runs a fix round on the review's structured findings only (ADR-0027)", async () => {
+    const api = new FakeApi();
+    builderSession(api);
+    const first = await startRun(spec(join(dir, "out1")), deps(api));
+    const second = await resumeRun({ sessionId: first.sessionId, fixReview: round, addBudgetUsd: 2, timeoutMinutes: 5, outDir: join(dir, "out2") }, deps(api));
+    expect(second.turn).toBe(2);
+    expect(api.sent[1]).toContain("## Review findings to fix");
+    expect(api.sent[1]).toContain('{"id":"R2","area":"function","category":"logic-bug","code":"off-by-one","severity":"major","file":"src/a.ts","line":3}');
+    expect(api.sent[1]).toContain("factory/issue-7");
+    expect(api.sent[1]).not.toContain("<untrusted");
+  });
+
+  it("refuses a fix round carrying a free-text field, before touching the session", async () => {
+    const api = new FakeApi();
+    builderSession(api);
+    const first = await startRun(spec(join(dir, "out1")), deps(api));
+    const smuggled = { ...round, findings: [{ ...round.findings[0]!, title: INJECTION }] };
+    await expect(resumeRun({ sessionId: first.sessionId, fixReview: smuggled, addBudgetUsd: 2, timeoutMinutes: 5, outDir: join(dir, "out2") }, deps(api))).rejects.toThrow();
+    expect(api.sent).toHaveLength(1);
+    expect(api.sessions.get(first.sessionId)!.budgetCents).not.toBeCloseTo(242);
+  });
+
+  it("needs exactly one of feedback and a fix round", async () => {
+    const api = new FakeApi();
+    builderSession(api);
+    const first = await startRun(spec(join(dir, "out1")), deps(api));
+    const base = { sessionId: first.sessionId, addBudgetUsd: 2, timeoutMinutes: 5, outDir: join(dir, "out2") };
+    await expect(resumeRun(base, deps(api))).rejects.toThrow(/exactly one/);
+    await expect(resumeRun({ ...base, feedback: "x", fixReview: round }, deps(api))).rejects.toThrow(/exactly one/);
+  });
 });
 
 describe("decideStatus", () => {

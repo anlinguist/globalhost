@@ -2,14 +2,17 @@
 // screenshots, and the PR diff for the deterministic scan. All of it is PR-controlled (CI runs PR code), so it
 // is capped and truncated here, before scanning and before the reviewer sees it, and passed on only as data.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpath, mkdtemp, writeFile } from "node:fs/promises";
 import { removeTemp } from "@globalhost/runner";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddedLine } from "@globalhost/core";
+import { ownerSteeringComments, type AddedLine } from "@globalhost/core";
+import type { SteeringComment } from "@globalhost/runner";
 import { maskSecrets, stripControlChars } from "@globalhost/sanitize";
 import { z } from "zod";
-import type { GitHubClient } from "./github.js";
+import { commentEdits, latestMarker, listComments, listNewestComments, type Comment, type CommentEdit, type GitHubClient } from "./github.js";
+import type { ReviewPull, ReviewTarget } from "./review-gate.js";
 import { readZip, type ZipLimits } from "./zip.js";
 
 // ---- CI summary ----
@@ -240,6 +243,96 @@ export async function readCiScreenshots(
     await removeTemp(dir);
     throw err;
   }
+}
+
+// ---- The rest of the spec: the approved plan and the owner's steering (ADR-0027) ----
+
+export interface SpecComment {
+  id: number;
+  /** sha256 of the text the reviewer got, so inputs.json says what it saw even if the comment changes later. */
+  sha256: string;
+}
+
+export interface ReviewSpecInputs {
+  /** The plan the build followed, marker stripped (agent-written; fenced and scanned). */
+  approvedPlan?: string;
+  approvedPlanComment?: SpecComment;
+  /** The owner's steering comments on the PR, oldest first. */
+  steering: (SpecComment & { viaApp: boolean; comment: SteeringComment })[];
+  /** The PR has more comments than were read (the newest are read): older steering may be missing. */
+  steeringIncomplete: boolean;
+  /** Comments left out because someone other than an owner edited them last, or that couldn't be checked. */
+  editedOut: number[];
+}
+
+const RUN_MARKER = /<!-- globalhost:run [^\n]* -->/g;
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const time = (t: string | undefined) => (t ? Date.parse(t) : Number.NaN);
+
+/**
+ * The comments whose text is the author's, or an owner's who edited it last. GitHub lets a write collaborator edit
+ * anyone's comment, and REST shows only the author, so a comment whose `updated_at` isn't its `created_at` is
+ * checked over GraphQL. Fails closed: a comment that can't be checked is left out.
+ */
+async function authorsOwnText<C extends Comment>(gh: GitHubClient, comments: readonly C[], ownerIds: readonly number[]): Promise<{ kept: C[]; editedOut: number[] }> {
+  const maybeEdited = comments.filter((c) => !c.created_at || c.updated_at !== c.created_at);
+  let edits = new Map<string, CommentEdit>();
+  const ids = maybeEdited.flatMap((c) => (c.node_id ? [c.node_id] : []));
+  if (ids.length > 0) edits = await commentEdits(gh, ids).catch(() => new Map<string, CommentEdit>());
+  const editedOut: number[] = [];
+  const kept = comments.filter((c) => {
+    if (!maybeEdited.includes(c)) return true;
+    const e = c.node_id ? edits.get(c.node_id) : undefined;
+    const ok = e !== undefined && (!e.edited || (e.editor?.type === "User" && e.editor.id !== null && ownerIds.includes(e.editor.id)));
+    if (!ok) editedOut.push(c.id);
+    return ok;
+  });
+  return { kept, editedOut };
+}
+
+/**
+ * Reads the spec beyond the issue (ADR-0027):
+ * - the plan the build followed: the factory bot's latest planner comment on the issue made before the PR was
+ *   opened. Builds and planner runs on an issue share its concurrency group, so that's the plan the dispatcher
+ *   passed the builder; a plan posted later (an owner's reply on the still-planned issue) was never approved.
+ * - the owner's steering comments on the PR (core ownerSteeringComments: an owner ID, type User, steering text),
+ *   from the newest 300 comments. The bot's own comments, non-owners' comments, quote replies and `[no-factory]`
+ *   comments never become spec.
+ * Either is left out when someone other than an owner edited it last.
+ */
+export async function readReviewSpec(
+  gh: GitHubClient,
+  repo: string,
+  target: Pick<ReviewTarget, "pr" | "issue"> & { pull: Pick<ReviewPull, "created_at"> },
+  ownerIds: readonly number[],
+  botLogin: string,
+): Promise<ReviewSpecInputs> {
+  const prComments = await listNewestComments(gh, repo, target.pr);
+  const owned = ownerSteeringComments(prComments.comments, ownerIds);
+
+  const opened = time(target.pull.created_at);
+  const before = (await listComments(gh, repo, target.issue)).filter((c) => time(c.created_at) < opened);
+  const plan = latestMarker(before, botLogin, "planner");
+
+  const checked = await authorsOwnText(gh, [...(plan ? [plan.comment] : []), ...owned], ownerIds);
+  const steering = owned
+    .filter((c) => checked.kept.includes(c))
+    .map((c) => {
+      const body = c.body ?? "";
+      return {
+        id: c.id,
+        sha256: sha256(body),
+        viaApp: !!c.performed_via_github_app,
+        comment: { author: { login: c.user.login, id: c.user.id, type: c.user.type }, createdAt: c.created_at ?? "", body },
+      };
+    });
+  const approvedPlan = plan && checked.kept.includes(plan.comment) ? plan.comment.body?.replace(RUN_MARKER, "").trim() : undefined;
+  return {
+    steering,
+    steeringIncomplete: prComments.truncated,
+    editedOut: checked.editedOut,
+    ...(approvedPlan ? { approvedPlan, approvedPlanComment: { id: plan!.comment.id, sha256: sha256(approvedPlan) } } : {}),
+  };
 }
 
 // ---- The diff, for the scan and the Finding.file check ----

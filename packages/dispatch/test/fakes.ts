@@ -9,6 +9,8 @@ export const OWNER = { login: "anlinguist", id: 47403803, type: "User" };
 export const STRANGER = { login: "mallory", id: 666, type: "User" };
 export const BOT = { login: "globalhost-ai[bot]", id: 9000, type: "Bot" };
 export const REPO = "anlinguist/demo";
+/** When a fake comment was made unless it says (before review-fixtures PR_OPENED_AT). */
+export const COMMENT_AT = "2026-12-01T10:00:00Z";
 
 const webApp: ProfileDescriptor = {
   id: "web-app",
@@ -42,7 +44,9 @@ export class FakeCloud {
   routes = new Map<string, unknown>();
   objects = new Map<string, { body: string; generation: number }>();
   /** Posted comments; `user` defaults to the App's bot (what the publisher posts as). */
-  comments: { issue: number; body: string; user?: typeof BOT }[] = [];
+  comments: { issue: number; body: string; user?: typeof BOT; created_at?: string; updated_at?: string }[] = [];
+  /** GraphQL `lastEditedAt` / `editor` by comment ID (1-based, per issue as listed); unlisted comments are unedited. */
+  commentEdits = new Map<number, { lastEditedAt: string; editor: { __typename: string; databaseId?: number } | null }>();
   labels = new Map<number, Set<string>>();
   pulls: { number: number; head: string; base: string; title: string; draft: boolean }[] = [];
   /** Non-JSON responses by `METHOD url-or-path` (downloads, redirects), checked before everything else. */
@@ -110,9 +114,27 @@ export class FakeCloud {
       return Response.json({ id: this.comments.length }, { status: 201 });
     }
     if (method === "GET" && (m = /\/issues\/(\d+)\/comments$/.exec(url.pathname))) {
-      return Response.json(
-        this.comments.filter((c) => c.issue === Number(m![1])).map((c, i) => ({ id: i + 1, body: c.body, user: c.user ?? BOT })),
-      );
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const per = Number(url.searchParams.get("per_page") ?? "30");
+      const all = this.comments.filter((c) => c.issue === Number(m![1])).map((c, i) => {
+        const at = c.created_at ?? COMMENT_AT;
+        return { id: i + 1, node_id: `IC_${i + 1}`, body: c.body, user: c.user ?? BOT, created_at: at, updated_at: c.updated_at ?? at };
+      });
+      return Response.json(all.slice((page - 1) * per, page * per));
+    }
+    if (method === "GET" && (m = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(url.pathname))) {
+      return Response.json({ number: Number(m[1]), title: "An issue", comments: this.comments.filter((c) => c.issue === Number(m![1])).length });
+    }
+    if (method === "POST" && url.pathname === "/graphql") {
+      const ids = (body as { variables: { ids: string[] } }).variables.ids;
+      return Response.json({
+        data: {
+          nodes: ids.map((id) => {
+            const e = this.commentEdits.get(Number(id.slice(3)));
+            return { id, lastEditedAt: e?.lastEditedAt ?? null, editor: e?.editor ?? null };
+          }),
+        },
+      });
     }
     if (method === "POST" && (m = /\/issues\/(\d+)\/labels$/.exec(url.pathname))) {
       const set = this.labels.get(Number(m[1])) ?? new Set();

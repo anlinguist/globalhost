@@ -110,7 +110,7 @@ describe("brokerAllowlist", () => {
             workflowRef: "anlinguist/numu-know/.github/workflows/globalhost.yml@refs/heads/main",
             jobWorkflowRef: "anlinguist/numu-know/.github/workflows/globalhost.yml@refs/heads/main",
             ref: "refs/heads/main",
-            events: ["issues", "issue_comment"],
+            events: ["issues", "issue_comment", "pull_request_target"],
             environment: "globalhost",
             permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read" },
             app: "factory",
