@@ -9,7 +9,8 @@
 //   - a lost answer (network error, timeout, 5xx, unreadable body), or a mark found at start-up after an eviction,
 //     drops the grant and asks the owner to reconnect, instead of presenting the same token again;
 //   - a 401 from /mcp drops the grant (it was revoked or replaced); it never triggers a refresh.
-// The grant also ends 8 hours after the owner connected (ADR-0024 §4), whatever the MCP server's own lifetime.
+// The grant also ends 8 hours after the owner connected (ADR-0024 §4). The MCP server enforces the same cap on its
+// side (the client's `max_grant_s`), so the grant can't be refreshed past it with a copy of these tokens either.
 import { z } from "zod";
 import type { Config } from "./config.js";
 import { b64url, constantTimeEqual, fromB64url, randomToken, sha256b64url, utf8, type FetchLike, type LogEntry, type WebKey } from "./util.js";
@@ -119,7 +120,8 @@ export async function openTokens(raw: Uint8Array, box: { iv: string; ct: string 
 const TokenResponse = z.object({
   access_token: z.string().regex(/^[\x21-\x7e]{20,500}$/),
   token_type: z.string().regex(/^bearer$/i),
-  expires_in: z.number().int().min(60).max(86_400),
+  // Can be short: the MCP server never issues an access token past the grant's cap.
+  expires_in: z.number().int().min(1).max(86_400),
   refresh_token: z.string().regex(/^[\x21-\x7e]{20,500}$/),
 });
 
@@ -218,6 +220,8 @@ export class GrantLogic {
       code_verifier: flow.verifier,
       resource: this.cfg.resource,
     });
+    // Taken before the exchange, so the app's 8 hours end no later than the server's (counted from its own exchange).
+    const connectedAt = this.sec();
     let parsed: z.infer<typeof TokenResponse> | undefined;
     try {
       const resp = await this.post("/token", form.toString(), { "content-type": "application/x-www-form-urlencoded", accept: "application/json" });
@@ -233,7 +237,7 @@ export class GrantLogic {
       return { ok: false, reason: "exchange" };
     }
     // A code is redeemed once: nothing here retries it, so a lost answer just means connecting again.
-    await this.withLock(() => this.store({ access: parsed.access_token, refresh: parsed.refresh_token }, parsed.expires_in, this.sec()));
+    await this.withLock(() => this.store({ access: parsed.access_token, refresh: parsed.refresh_token }, parsed.expires_in, connectedAt));
     this.deps.log({ event: "grant", step: "exchange", outcome: "ok" });
     return { ok: true };
   }
@@ -245,7 +249,7 @@ export class GrantLogic {
       v: 1,
       ...box,
       accessExp: now + expiresIn,
-      // The MCP server's refresh tokens last 7 days; the 8-hour cap below ends this grant long before.
+      // The MCP server caps the grant at the same 8 hours (max_grant_s), from a moment no earlier than connectedAt.
       refreshExp: connectedAt + MAX_GRANT_S,
       connectedAt,
       inFlight: false,
@@ -286,6 +290,8 @@ export class GrantLogic {
       const tokens = await openTokens(this.cfg.grantKey, g);
       if (!tokens) return this.drop("none");
       if (g.accessExp - now > REFRESH_MARGIN_S) return { ok: true, token: tokens.access };
+      // Near the cap the server's access token already runs to the end: a refresh would gain nothing, so use it up.
+      if (g.accessExp > now && g.accessExp >= g.refreshExp - REFRESH_MARGIN_S) return { ok: true, token: tokens.access };
       if (now >= g.refreshExp) return this.drop("expired");
       return this.refresh(g, tokens);
     });

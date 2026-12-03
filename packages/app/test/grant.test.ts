@@ -2,7 +2,7 @@
 // and wipes the owner's GitHub sign-in, so the app must present each refresh token at most once, whatever happens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_GRANT_S, REFRESH_MARGIN_S } from "../src/worker/grant.js";
-import { SAME_ORIGIN, connect, jsonResp, makeHarness, ownerClaims, rpcText, tokenBody, type Harness } from "./helpers.js";
+import { MCP, SAME_ORIGIN, connect, jsonResp, makeHarness, ownerClaims, rpcText, tokenBody, type Harness } from "./helpers.js";
 
 let h: Harness;
 let t0: number;
@@ -26,6 +26,12 @@ async function tool(name = "inbox"): Promise<{ status: number; body: Record<stri
   return { status: r.status, body: (await r.json()) as Record<string, unknown> };
 }
 
+/** Fails the test unless the grant was marked in flight (and persisted) before the refresh request went out. */
+function assertMarked(): void {
+  const g = h.storage.map.get("grant") as { inFlight?: boolean } | undefined;
+  if (g?.inFlight !== true) throw new Error("a refresh went out before the grant was marked in flight");
+}
+
 /** A fake MCP that rotates refresh tokens like packages/mcp and fails the test on any reuse. */
 function rotatingMcp(): { refreshes: string[] } {
   const live = { refresh: String(tokenBody(1).refresh_token), access: String(tokenBody(1).access_token), n: 1 };
@@ -36,6 +42,7 @@ function rotatingMcp(): { refreshes: string[] } {
       const f = new URLSearchParams(String(init.body));
       const rt = f.get("refresh_token")!;
       refreshes.push(rt);
+      assertMarked();
       if (used.has(rt)) throw new Error("a rotated-out refresh token was presented again");
       if (rt !== live.refresh) return jsonResp({ error: "invalid_grant" }, 400);
       used.add(rt);
@@ -84,9 +91,11 @@ describe("refresh", () => {
   ] as const) {
     it(`after ${name}, drops the grant instead of presenting the token again`, async () => {
       const presented: string[] = [];
+      const marked: boolean[] = [];
       h.setMcp((path, init) => {
         if (path === "/token") {
           presented.push(new URLSearchParams(String(init.body)).get("refresh_token")!);
+          marked.push((h.storage.map.get("grant") as { inFlight?: boolean } | undefined)?.inFlight === true);
           return answer();
         }
         return rpcText(String(init.body), "ok");
@@ -96,8 +105,70 @@ describe("refresh", () => {
       // Every later call asks to reconnect; none presents the token again.
       expect((await tool()).body).toMatchObject({ error: "not_connected", reason: "none" });
       expect(presented).toHaveLength(1);
+      // Marked before it went out, so an eviction during the request would also have dropped it.
+      expect(marked).toEqual([true]);
     });
   }
+
+  it("an eviction while the refresh is out leaves the mark behind, and the next start sends nothing", async () => {
+    let atRequest: unknown;
+    let tokenCalls = 0;
+    h.setMcp((path, init) => {
+      if (path === "/token") {
+        tokenCalls++;
+        // What storage holds while the request is out: all that survives if the object is evicted now.
+        atRequest = structuredClone(h.storage.map.get("grant"));
+        throw new Error("evicted");
+      }
+      return rpcText(String(init.body), "ok");
+    });
+    advance(3600);
+    await tool();
+    expect(tokenCalls).toBe(1);
+    // The eviction: the drop after the error never ran; storage is as it was when the request went out.
+    h.storage.map.set("grant", atRequest);
+    expect((await tool()).body).toMatchObject({ error: "not_connected", reason: "uncertain" });
+    expect(tokenCalls).toBe(1);
+    expect(h.storage.map.has("grant")).toBe(false);
+  });
+
+  it("near the cap, takes a short access token and uses it up instead of refreshing again", async () => {
+    const m = rotatingMcp();
+    // The server caps the access token at the grant's end: here 45 seconds after this refresh.
+    advance(MAX_GRANT_S - 45);
+    h.setMcp((path, init) => {
+      if (path === "/token") {
+        m.refreshes.push(new URLSearchParams(String(init.body)).get("refresh_token")!);
+        assertMarked();
+        return jsonResp(tokenBody(2, 45));
+      }
+      return rpcText(String(init.body), "ok");
+    });
+    expect((await tool()).status).toBe(200);
+    advance(20);
+    expect((await tool()).status).toBe(200);
+    advance(20);
+    expect((await tool()).status).toBe(200);
+    expect(m.refreshes).toHaveLength(1);
+    advance(5);
+    expect((await tool()).body).toMatchObject({ error: "not_connected", reason: "expired" });
+  });
+
+  it("counts its 8 hours from before the code exchange, so they end no later than the server's", async () => {
+    await h.fetch("/api/disconnect", { method: "POST", headers: SAME_ORIGIN, body: "{}" });
+    const r = await h.fetch("/api/connect", { method: "POST", headers: SAME_ORIGIN, body: "{}" });
+    const cookie = /__Host-ghost-flow=([^;]+)/.exec(r.headers.get("set-cookie")!)![1]!;
+    const state = new URL(((await r.json()) as { authorizeUrl: string }).authorizeUrl).searchParams.get("state")!;
+    const before = Math.floor(Date.now() / 1000);
+    h.setMcp((path) => {
+      // The server records its exchange time while the request is out; the answer arrives later.
+      advance(5);
+      return path === "/token" ? jsonResp(tokenBody(1)) : new Response(null, { status: 500 });
+    });
+    const cb = await h.fetch(`/oauth/callback?code=${"c".repeat(43)}&state=${state}&iss=${encodeURIComponent(MCP)}`, { headers: { cookie: `__Host-ghost-flow=${cookie}` } });
+    expect(cb.status).toBe(303);
+    expect(await (await h.fetch("/api/session")).json()).toEqual({ connected: true, connectedAt: before, endsAt: before + MAX_GRANT_S });
+  });
 
   it("a definite refusal ends the grant", async () => {
     h.setMcp((path) => (path === "/token" ? jsonResp({ error: "invalid_grant", error_description: "x" }, 400) : new Response(null, { status: 500 })));

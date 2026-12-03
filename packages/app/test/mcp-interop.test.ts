@@ -9,7 +9,8 @@ import { handle as mcpHandle } from "../../mcp/src/index.js";
 import { McpState, type StorageLike as McpStorage } from "../../mcp/src/state.js";
 import type { Deps as McpDeps, LogEntry as McpLog } from "../../mcp/src/util.js";
 import { CALLBACK_PATH } from "../src/worker/config.js";
-import { MemoryStorage, SAME_ORIGIN, makeHarness, ownerClaims, type Harness } from "./helpers.js";
+import { MAX_GRANT_S, openTokens } from "../src/worker/grant.js";
+import { KEY_B64, MemoryStorage, SAME_ORIGIN, makeHarness, ownerClaims, type Harness } from "./helpers.js";
 
 /** A string var from a wrangler.jsonc, decoded as wrangler would. */
 function wranglerVar(path: string, name: string): string {
@@ -51,12 +52,15 @@ describe("the committed configuration", () => {
     const client = cfg.clients.get(clientId);
     expect(client).toBeDefined();
     expect(client!.redirect_uris).toEqual([`${appOrigin}${CALLBACK_PATH}`]);
+    // The server enforces the app's 8-hour cap itself (ADR-0027 §3), not only the app.
+    expect(client!.max_grant_s).toBe(MAX_GRANT_S);
     expect(redirectAllowed(client!, "https://app.globalhost.ai/oauth/callback")).toBe(true);
     for (const bad of ["https://app.globalhost.ai/oauth/callback/", "https://app.globalhost.ai/oauth/callback?x=1", "https://evil.globalhost.ai/oauth/callback", "http://app.globalhost.ai/oauth/callback"]) {
       expect(redirectAllowed(client!, bad), bad).toBe(false);
     }
     // Claude's connector is still there, unchanged.
     expect(cfg.clients.get("claude-ai")!.redirect_uris).toEqual(["https://claude.ai/api/mcp/auth_callback"]);
+    expect(cfg.clients.get("claude-ai")!.max_grant_s).toBeUndefined();
     expect(wranglerVar(APP_WRANGLER, "MCP_ORIGIN")).toBe(cfg.origin);
   });
 
@@ -153,6 +157,54 @@ describe("against the real MCP server", () => {
     const tokenOutcomes = mcpLogs.filter((l) => l.event === "oauth" && l.step === "token");
     expect(tokenOutcomes.filter((l) => l.reason === "refreshed")).toHaveLength(6);
     expect(tokenOutcomes.filter((l) => l.outcome !== "ok")).toEqual([]);
+  });
+
+  it("used all day, the app reaches its 8 hours without the server refusing a refresh, then asks to reconnect", async () => {
+    await connectForReal();
+    const t0 = Date.now();
+    for (let m = 50; m < MAX_GRANT_S / 60; m += 50) {
+      vi.setSystemTime(t0 + m * 60_000);
+      expect((await tool("status")).status, `minute ${m}`).toBe(200);
+    }
+    // The last stretch runs on an access token the server capped at the end; no refresh is wasted on it.
+    vi.setSystemTime(t0 + MAX_GRANT_S * 1000 - 30_000);
+    expect((await tool("status")).status).toBe(200);
+    vi.setSystemTime(t0 + MAX_GRANT_S * 1000);
+    expect((await tool("status")).body).toMatchObject({ error: "not_connected", reason: "expired" });
+    const tokenOutcomes = mcpLogs.filter((l) => l.event === "oauth" && l.step === "token");
+    expect(tokenOutcomes.filter((l) => l.outcome !== "ok")).toEqual([]);
+  });
+
+  it("a stolen copy of the app's tokens can't be refreshed past 8 hours from the exchange", async () => {
+    await connectForReal();
+    const t0 = Date.now();
+    const stored = h.storage.map.get("grant") as { iv: string; ct: string };
+    let rt = (await openTokens(new Uint8Array(Buffer.from(KEY_B64, "base64")), stored))!.refresh;
+    const refresh = async () => {
+      const r = await mcpHandle(
+        new Request(`${env.PUBLIC_ORIGIN}/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: rt, client_id: "ghost-app", resource: `${env.PUBLIC_ORIGIN}/mcp` }).toString(),
+        }),
+        env,
+        { now: () => Date.now(), log: (e) => mcpLogs.push(e), fetch: async () => new Response(null, { status: 204 }), waitUntil: () => undefined },
+      );
+      return { status: r.status, body: (await r.json()) as { refresh_token?: string; expires_in?: number } };
+    };
+    // The thief keeps the chain going (the app is idle, so it never presents a rotated-out token)...
+    for (let i = 1; i <= 9; i++) {
+      vi.setSystemTime(t0 + i * 50 * 60_000);
+      const r = await refresh();
+      expect(r.status, `refresh ${i}`).toBe(200);
+      expect(r.body.expires_in!).toBeLessThanOrEqual(MAX_GRANT_S - i * 50 * 60);
+      rt = r.body.refresh_token!;
+    }
+    // ...but not past the cap the server holds.
+    vi.setSystemTime(t0 + MAX_GRANT_S * 1000);
+    expect((await refresh()).status).toBe(400);
+    expect(mcpLogs.filter((l) => l.reason === "refresh_expired")).toHaveLength(1);
+    expect(await liveGrants()).toEqual([]);
   });
 
   it("a new grant for the client (another device connecting) makes this one reconnect, without a theft signal", async () => {

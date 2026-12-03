@@ -22,7 +22,7 @@ The tokens never reach the browser. One Durable Object keeps them, sealed with A
 - a lost answer drops the grant and asks the owner to reconnect, instead of retrying;
 - a 401 from `/mcp` drops the grant without refreshing.
 
-The grant ends 8 hours after connecting (ADR-0024 §4).
+The grant ends 8 hours after connecting (ADR-0024 §4). The MCP server enforces the same cap (`max_grant_s: 28800` on the `ghost-app` entry), so a copy of the tokens can't be refreshed past it, and a grant the app drops early lapses at the server by then.
 
 ## Files
 

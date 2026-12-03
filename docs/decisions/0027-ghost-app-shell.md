@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-03
-- Amends: ADR-0024 §3–4 (for the shell, the grant lives in the app's own Worker, not the Cloud Run backend), PLAN Phase 3 ("Cloudflare Pages + Worker")
+- Amends (once accepted): ADR-0024 §3–4 (for the shell, the grant lives in the app's own Worker, not the Cloud Run backend), PLAN Phase 3 ("Cloudflare Pages + Worker")
 - Builds: ADR-0021 (the MCP server and its client allowlist), ADR-0025 §4 and ADR-0026 §3 (the ship page confirms ships and shares), ADR-0016 (Access identities)
 
 ## Context
@@ -19,7 +19,7 @@ Three facts about the MCP server shape where the grant can live:
 
 1. **A Worker at `app.globalhost.ai` (`packages/app`) serves the PWA and proxies the MCP tools.** The browser talks only to its own origin (`connect-src 'self'`). The Worker calls the MCP Worker through a service binding. The browser never sees an MCP or GitHub token.
 
-2. **The app is a pre-registered OAuth client, `ghost-app`,** added to `MCP_CLIENTS` the way ADR-0021 §2 provides. Its only redirect URI is `https://app.globalhost.ai/oauth/callback`. Connecting uses the MCP server's own GitHub sign-in and consent passkey, on `mcp.globalhost.ai`. The app's side uses PKCE (S256), a single-use state bound to a `__Host-` cookie in the browser that started it, the RFC 9207 `iss` check, and the resource indicator `https://mcp.globalhost.ai/mcp`.
+2. **The app is a pre-registered OAuth client, `ghost-app`,** added to `MCP_CLIENTS` the way ADR-0021 §2 provides. Its only redirect URI is `https://app.globalhost.ai/oauth/callback`. Connecting uses the MCP server's own GitHub sign-in and consent passkey, on `mcp.globalhost.ai`. The app's side uses PKCE (S256), a single-use state bound to a `__Host-` cookie in the browser that started it, the RFC 9207 `iss` check, and the resource indicator `https://mcp.globalhost.ai/mcp`. Its entry carries `max_grant_s: 28800`, a new optional per-client field: the MCP server ends the grant 8 hours after the code exchange, whatever its refreshes, and issues no access or refresh token that runs past that. Clients without the field (Claude's connector) keep the 7-day rolling refresh.
 
 3. **Until the G.Host backend exists, one Durable Object in the app Worker holds the grant.** This replaces ADR-0024 §4's Secret Manager and KMS for the shell only.
    - The tokens are sealed with AES-256-GCM under the Worker secret `GRANT_ENC_KEY`, as the MCP Worker seals the GitHub tokens.
@@ -29,7 +29,7 @@ Three facts about the MCP server shape where the grant can live:
      - a lost or unreadable answer, or a mark found after an eviction, drops the grant: the owner reconnects rather than the app presenting the token again;
      - a 401 from `/mcp` drops the grant without refreshing;
      - the MCP server's own `slow_down` (sent before it reads the token) is the one retryable answer.
-   - **Lifetime:** the grant ends 8 hours after the consent, as ADR-0024 §4 says, though the MCP server's refresh tokens last 7 days.
+   - **Lifetime:** the grant ends 8 hours after the consent, as ADR-0024 §4 says. Both sides enforce it: the app drops the grant at 8 hours from just before its code exchange, and the MCP server refuses any refresh at or past 8 hours from that exchange (`max_grant_s`, item 2). A grant the app drops early (a lost answer, a disconnect) isn't revoked at the server, which has no revocation endpoint for one client; it is left unused there and lapses at its 8-hour cap, so it can't keep the owner's GitHub sign-in alive past that.
    - **Migration:** when the backend is built, it takes over the client ID and this Durable Object goes. The browser-facing API stays.
 
 4. **Cloudflare Access is the session.**
@@ -73,7 +73,8 @@ Three facts about the MCP server shape where the grant can live:
   - the app Worker's secrets (`GRANT_ENC_KEY`, `OWNER_EMAILS`);
   - the `app.<zone>` Access application.
 - **Connections:** the owner reconnects every 8 hours, and after any lost refresh answer, with one consent passkey (plus GitHub sign-in if the MCP server needs one). Connecting from a second device replaces the first device's grant, since there's one per client.
-- **Exposure while the shell is the client:** taking over the app Worker or its Durable Object gets an MCP grant for up to 8 hours. That allows the MCP tools, never a ship or share without the ship passkey. The Cloudflare account already reaches the MCP Worker's own state, which is worth more.
+- **Exposure while the shell is the client:** taking over the app Worker or its Durable Object (its storage plus `GRANT_ENC_KEY`) gets an MCP grant that lasts at most until 8 hours after the owner connected: the MCP server refuses refreshes past that, whoever presents them. That allows the MCP tools, never a ship or share without the ship passkey. The Cloudflare account already reaches the MCP Worker's own state, which is worth more.
+- **MCP server change:** the optional `max_grant_s` field in `MCP_CLIENTS` (item 2). It only shortens a client's grant; ADR-0021's other rules are unchanged.
 - **Cost:** $0 at this volume (Workers, one Durable Object, static assets).
 - **Owner setup:**
   - `ghostApp: on`;

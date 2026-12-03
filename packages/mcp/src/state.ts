@@ -83,6 +83,11 @@ export interface Grant {
   refreshExp: number;
   /** Every refresh token this grant has rotated out: presenting one again means theft, so the grant is revoked. */
   retired: string[];
+  /**
+   * When the grant ends whatever its refreshes (the client's `max_grant_s` after the code exchange). No token outlives
+   * it and a refresh at or past it ends the grant. Absent: no cap beyond the rolling refresh lifetime.
+   */
+  endsAt?: number;
 }
 
 export interface SealedBox {
@@ -421,7 +426,7 @@ export class StateLogic {
    */
   async redeemCode(
     code: string,
-    req: { clientId: string; redirectUri: string; codeVerifier: string; resource: string | null },
+    req: { clientId: string; redirectUri: string; codeVerifier: string; resource: string | null; maxGrantS?: number | null },
   ): Promise<{ ok: true; tokens: IssuedTokens; scope: string | null } | { ok: false; reason: string; droppedGitHub?: EncryptedToken }> {
     const hash = await sha256b64url(code);
     const stored = await this.takeTemp<CodeRecord>(`code:${hash}`);
@@ -447,7 +452,7 @@ export class StateLogic {
     if (!/^[A-Za-z0-9._~-]{43,128}$/.test(req.codeVerifier) || (await sha256b64url(req.codeVerifier)) !== stored.codeChallenge) return fail("pkce_failed");
     // An omitted resource means "the one authorized"; a given one must be exactly the one bound at /authorize.
     if (req.resource !== null && stored.resource !== req.resource) return fail("resource_mismatch");
-    const issued = await this.issueGrant(stored.clientId);
+    const issued = await this.issueGrant(stored.clientId, req.maxGrantS ?? null);
     await mark(issued.grantId);
     return { ok: true, tokens: issued, scope: stored.scope };
   }
@@ -476,19 +481,22 @@ export class StateLogic {
     return this.wipeGitHubToken(why);
   }
 
-  private async mint(clientId: string, grantId: string, createdAt: number, retired: string[]): Promise<{ grant: Grant; tokens: Omit<IssuedTokens, "replaced"> }> {
+  private async mint(clientId: string, grantId: string, createdAt: number, retired: string[], endsAt: number | undefined): Promise<{ grant: Grant; tokens: Omit<IssuedTokens, "replaced"> }> {
     const accessToken = `gha_mcp_${randomToken(32)}`;
     const refreshToken = `ghr_mcp_${randomToken(32)}`;
     const now = this.sec();
+    const cap = (t: number) => (endsAt === undefined ? t : Math.min(t, endsAt));
     const grant: Grant = {
       grantId,
       clientId,
       createdAt,
       accessHash: await sha256b64url(accessToken),
-      accessExp: now + ACCESS_TTL_S,
+      accessExp: cap(now + ACCESS_TTL_S),
       refreshHash: await sha256b64url(refreshToken),
-      refreshExp: now + REFRESH_TTL_S,
+      // Capped too: an orphaned grant (its client stopped refreshing) lapses at the cap, and onAlarm counts it dead then.
+      refreshExp: cap(now + REFRESH_TTL_S),
       retired,
+      ...(endsAt === undefined ? {} : { endsAt }),
     };
     const idx: TokenIndex = { clientId, grantId };
     await this.storage.put(`grant:${clientId}`, grant);
@@ -496,14 +504,15 @@ export class StateLogic {
     await this.storage.put(`rt:${grant.refreshHash}`, idx);
     // Checks, once this grant's refresh token has lapsed, whether any grant is still live (onAlarm).
     await this.storage.setAlarm?.((grant.refreshExp + 1) * 1000);
-    return { grant, tokens: { accessToken, refreshToken, expiresIn: ACCESS_TTL_S, grantId } };
+    return { grant, tokens: { accessToken, refreshToken, expiresIn: grant.accessExp - now, grantId } };
   }
 
-  /** One live grant per client: a new one revokes the old (ADR-0021 §2). */
-  async issueGrant(clientId: string): Promise<IssuedTokens> {
+  /** One live grant per client: a new one revokes the old (ADR-0021 §2). `maxGrantS` caps its whole life. */
+  async issueGrant(clientId: string, maxGrantS: number | null = null): Promise<IssuedTokens> {
     const old = await this.storage.get<Grant>(`grant:${clientId}`);
     if (old) await this.dropGrant(old);
-    const { tokens } = await this.mint(clientId, randomToken(12), this.sec(), []);
+    const now = this.sec();
+    const { tokens } = await this.mint(clientId, randomToken(12), now, [], maxGrantS === null ? undefined : now + maxGrantS);
     return { ...tokens, replaced: old !== undefined };
   }
 
@@ -526,7 +535,8 @@ export class StateLogic {
       return { ok: false, reason: "reused", ...(droppedGitHub ? { droppedGitHub } : {}) };
     }
     if (hash !== grant.refreshHash) return { ok: false, reason: "stale" };
-    if (grant.refreshExp <= this.sec()) {
+    // refreshExp never passes endsAt; checked on its own too, so a cap holds even if that ever changes.
+    if (grant.refreshExp <= this.sec() || (grant.endsAt !== undefined && grant.endsAt <= this.sec())) {
       const droppedGitHub = await this.endGrant(grant, "grant_expired");
       return { ok: false, reason: "expired", ...(droppedGitHub ? { droppedGitHub } : {}) };
     }
@@ -534,7 +544,7 @@ export class StateLogic {
     const retired = [...grant.retired, grant.refreshHash];
     // Bounded: at one refresh an hour a 7-day grant retires about 170; past the cap the oldest drop out.
     while (retired.length > MAX_RETIRED) await this.storage.delete(`rt:${retired.shift()!}`);
-    const { tokens } = await this.mint(clientId, grant.grantId, grant.createdAt, retired);
+    const { tokens } = await this.mint(clientId, grant.grantId, grant.createdAt, retired, grant.endsAt);
     return { ok: true, tokens: { ...tokens, replaced: false } };
   }
 
