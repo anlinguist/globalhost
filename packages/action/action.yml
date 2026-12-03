@@ -24,12 +24,16 @@
 #                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
 #                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
 #                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
+#   tests-first    globalhost-tests-first.yml (P2-02, ADR-0027): the acceptance-tests-first check on a factory PR. Runs PR
+#                  code, so give it no token, secret or environment: it reads the full-history checkout in
+#                  GITHUB_WORKSPACE, GLOBALHOST_PR_BASE_SHA / GLOBALHOST_PR_HEAD_SHA, and GLOBALHOST_PRODUCT_PATH (the
+#                  PATH the product's tests run with). Exits non-zero on any finding but a pass.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails or vm-release-publish)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish or tests-first)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | tests-first
     required: true
   owner-ids:
     description: "verify-owner-merge, ship, guardrails: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
@@ -79,6 +83,10 @@ inputs:
     description: "ship: require a review verdict on the head for every ship (always required for ships made through the MCP server)"
     required: false
     default: "false"
+  phase-minutes:
+    description: "tests-first: the time limit for each install or test command, in minutes (1-60)"
+    required: false
+    default: "15"
 outputs:
   action:
     description: "gate: ignore | start | resume | fix-review. review-gate: ignore | review | unlabel"
@@ -129,4 +137,5 @@ runs:
         GLOBALHOST_REQUIRE_VERDICT: ${{ inputs.require-verdict }}
         GLOBALHOST_REQUIRE_ATTESTATION: ${{ inputs.require-attestation }}
         GLOBALHOST_SHIP_CI_CHECKS: ${{ inputs.ci-checks }}
+        GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: ${{ inputs.phase-minutes }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

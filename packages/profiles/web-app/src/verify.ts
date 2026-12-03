@@ -1,4 +1,4 @@
-import type { PartCtx, VerifyStep } from "@globalhost/core";
+import type { PartCtx, TestsFirstSpec, VerifyStep } from "@globalhost/core";
 import type { WebAppConfig } from "./config.js";
 import type { PackageManager, WebAppDetection } from "./detect.js";
 
@@ -63,4 +63,29 @@ export function verifySteps(part: PartCtx<WebAppConfig, WebAppDetection>): Verif
     artifacts: ["playwright-report", "test-results", SCREENSHOT_DIR],
   });
   return steps;
+}
+
+/**
+ * Test files for the acceptance-tests-first check (P2-02, ADR-0027): what a builder's first commit may touch.
+ * Part-relative. Co-located `*.test.*` / `*.spec.*` files, `__tests__`, `__mocks__` and `__snapshots__` directories,
+ * and `test/`, `tests/` and `e2e/` directories at any depth (test fixtures belong inside one of these).
+ */
+export const WEB_APP_TEST_GLOBS = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/__tests__/**",
+  "**/__mocks__/**",
+  "**/__snapshots__/**",
+  "**/test/**",
+  "**/tests/**",
+  "**/e2e/**",
+] as const;
+
+/**
+ * The tests-first check runs the part's `test` script (the CI `test` step) after the usual install. A part without a
+ * `test` script has nothing to check. The Playwright smoke step isn't run: it needs a build and a server.
+ */
+export function webAppTestsFirst(part: PartCtx<WebAppConfig, WebAppDetection>): TestsFirstSpec | undefined {
+  if (!part.detection.scripts.test) return undefined;
+  return { testGlobs: [...WEB_APP_TEST_GLOBS], install: installCommand(part), test: runScript(part.detection.packageManager, "test") };
 }

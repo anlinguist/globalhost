@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FINDING_CATEGORIES, parseReviewOutput } from "@globalhost/core";
+import { FINDING_CATEGORIES, parseReviewOutput, TESTS_FIRST_CHECK } from "@globalhost/core";
 import { DEFAULT_MODEL, ISSUE_ROLE_IDS, REVIEW_OUTPUT_FILE, ROLE_IDS, definitionHash, roleDefinition } from "../src/index.js";
 
 describe("role definitions", () => {
@@ -43,6 +43,16 @@ describe("role definitions", () => {
     const pinned = roleDefinition("builder", undefined, [{ skillId: "skill_1", version: "1" }]);
     expect(definitionHash(a)).not.toBe(definitionHash(pinned));
     expect(definitionHash(pinned)).not.toBe(definitionHash(roleDefinition("builder", undefined, [{ skillId: "skill_1", version: "2" }])));
+  });
+});
+
+describe("builder role", () => {
+  it("puts only failing tests in the first commit, and names the check that verifies it (P2-02)", () => {
+    const s = roleDefinition("builder").system;
+    expect(s).toContain("**first commit**");
+    expect(s).toContain("That commit holds only test files");
+    expect(s).toContain(`\`${TESTS_FIRST_CHECK}\``);
+    expect(s).toMatch(/fail on the base commit under the repository's own test command/);
   });
 });
 

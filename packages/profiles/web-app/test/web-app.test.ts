@@ -1,10 +1,12 @@
 import * as fs from "node:fs";
-import { evaluatePathPolicy, GLOB_PATTERN, scopeGlobToPart, type PartCtx, type RepoSnapshot } from "@globalhost/core";
+import { evaluatePathPolicy, GLOB_PATTERN, scopeGlobToPart, testFilePart, type PartCtx, type RepoSnapshot } from "@globalhost/core";
 import { describe, expect, it } from "vitest";
 import {
   detectWebApp,
   verifySteps,
+  WEB_APP_TEST_GLOBS,
   webApp,
+  webAppTestsFirst,
   webAppToolchain,
   webAppConfigSchema,
   webAppGuidance,
@@ -204,6 +206,30 @@ describe("verify", () => {
 
   it("localSubset names only real step ids", () => {
     expect(webApp.verify.localSubset).toEqual(["install", "typecheck", "lint", "test", "build", "smoke"]);
+  });
+});
+
+describe("tests-first (P2-02)", () => {
+  it("runs the test script after the same install as CI, with valid part-relative test globs", async () => {
+    const d = await detectWebApp(repo({ "package.json": { dependencies: { next: "16" }, scripts: { test: "vitest run" } }, "pnpm-lock.yaml": "" }), ".");
+    const spec = webApp.testsFirst?.(part(d, { install: "pnpm install --frozen-lockfile --ignore-scripts" }));
+    expect(spec).toEqual({ testGlobs: [...WEB_APP_TEST_GLOBS], install: "pnpm install --frozen-lockfile --ignore-scripts", test: "pnpm run test" });
+    for (const g of spec!.testGlobs) expect(GLOB_PATTERN.test(g)).toBe(true);
+  });
+
+  it("leaves out a part with no test script (numu-know today)", async () => {
+    const d = await detectWebApp(snapshot(numuKnow), ".");
+    expect(webAppTestsFirst(part(d))).toBeUndefined();
+  });
+
+  it("counts common test layouts as tests, and source, config and lockfiles as not", () => {
+    const parts = [{ name: "web", path: "apps/web", testGlobs: WEB_APP_TEST_GLOBS }];
+    for (const p of ["src/cart.test.tsx", "app/page.spec.ts", "src/__tests__/x.ts", "src/__snapshots__/x.snap", "tests/fixtures/a.json", "e2e/home.spec.ts", "src/lib/test/helper.ts"]) {
+      expect(testFilePart(parts, `apps/web/${p}`)).toBe("web");
+    }
+    for (const p of ["src/cart.tsx", "package.json", "package-lock.json", "vitest.config.ts", "playwright.config.ts", "src/testing.ts", "src/contest/x.ts"]) {
+      expect(testFilePart(parts, `apps/web/${p}`)).toBeUndefined();
+    }
   });
 });
 

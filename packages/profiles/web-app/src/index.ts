@@ -6,7 +6,7 @@ import { webAppConfigSchema, type WebAppConfig } from "./config.js";
 import { detectWebApp, type WebAppDetection } from "./detect.js";
 import { visualBaseline } from "./guardrails.js";
 import { webAppGuidance } from "./guidance.js";
-import { verifySteps } from "./verify.js";
+import { verifySteps, webAppTestsFirst } from "./verify.js";
 
 export { webAppConfigSchema, type WebAppConfig } from "./config.js";
 export {
@@ -21,7 +21,7 @@ export {
 } from "./detect.js";
 export { VISUAL_BASELINE_GLOBS, visualBaseline } from "./guardrails.js";
 export { SESSION_OUTPUTS, webAppGuidance } from "./guidance.js";
-export { installCommand, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, verifySteps } from "./verify.js";
+export { installCommand, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, verifySteps, WEB_APP_TEST_GLOBS, webAppTestsFirst } from "./verify.js";
 
 /** Agent runs on web-app parts reach package registries only (ADR-0011 `limited` networking). */
 export const webAppEnvironment: EnvironmentSpec = { name: "globalhost-web-app", allowedHosts: [] };
@@ -52,6 +52,7 @@ export const webApp: Profile<WebAppConfig, WebAppDetection> = {
     steps: verifySteps,
     localSubset: ["install", "typecheck", "lint", "test", "build", "smoke"],
   },
+  testsFirst: webAppTestsFirst,
   preview: {
     kinds: ["url", "screenshots"],
     outputs: ["url"],

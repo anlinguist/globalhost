@@ -71,6 +71,7 @@ export {
   type RepoSnapshot,
   type SkillRef,
   type TemplateRef,
+  type TestsFirstSpec,
   type VerifyStep,
 } from "./profile.js";
 export {
@@ -340,3 +341,27 @@ export {
   type ShareVerdict,
   type VerifyShareOptions,
 } from "./share.js";
+export {
+  classifyFirstCommit,
+  judgeTestsFirst,
+  MAX_TESTS_FIRST_COMMITS,
+  MAX_TESTS_FIRST_PATHS,
+  renderTestsFirstReport,
+  testFilePart,
+  TESTS_FIRST_CHECK,
+  TESTS_FIRST_CODES,
+  TESTS_FIRST_MESSAGES,
+  TESTS_FIRST_PHASES,
+  testsFirstAnnotation,
+  testsFirstPassed,
+  type CommitChange,
+  type FirstCommit,
+  type FirstCommitClass,
+  type PartPhases,
+  type PhaseOutcome,
+  type TestsFirstCode,
+  type TestsFirstJudgement,
+  type TestsFirstPart,
+  type TestsFirstPhase,
+  type TestsFirstReport,
+} from "./tests-first.js";

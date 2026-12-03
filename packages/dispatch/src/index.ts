@@ -22,4 +22,5 @@ export * from "./zip.js";
 export * from "./verify-owner-merge.js";
 export * from "./ship-attestation.js";
 export * from "./ship-step.js";
+export * from "./tests-first-step.js";
 export * from "./vm-release.js";
