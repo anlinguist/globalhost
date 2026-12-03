@@ -59,6 +59,12 @@ function isTime(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+/** The token's `aud` as a list of strings (a string `aud` is one entry; non-strings are ignored). */
+export function claimAudiences(claims: Record<string, unknown>): string[] {
+  const aud = claims.aud;
+  return typeof aud === "string" ? [aud] : Array.isArray(aud) ? aud.filter((a): a is string => typeof a === "string") : [];
+}
+
 export async function verifyAccessJwt(token: string | undefined, opts: VerifyOptions): Promise<VerifyResult> {
   if (token === undefined || token === "") return { ok: false, reason: "missing_token" };
   if (token.length > MAX_TOKEN_LENGTH) return { ok: false, reason: "token_too_large" };
@@ -95,9 +101,7 @@ export async function verifyAccessJwt(token: string | undefined, opts: VerifyOpt
 
   if (claims.iss !== opts.issuer) return { ok: false, reason: "bad_issuer" };
 
-  const aud = claims.aud;
-  const auds = typeof aud === "string" ? [aud] : Array.isArray(aud) ? aud.filter((a): a is string => typeof a === "string") : [];
-  if (!auds.some((a) => opts.audiences.includes(a))) return { ok: false, reason: "bad_audience" };
+  if (!claimAudiences(claims).some((a) => opts.audiences.includes(a))) return { ok: false, reason: "bad_audience" };
 
   const now = (opts.now ?? (() => Date.now() / 1000))();
   if (!isTime(claims.exp)) return { ok: false, reason: "bad_payload" };
