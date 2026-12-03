@@ -59,6 +59,8 @@ jobs:
     if: needs.gate.outputs.action == 'start' || needs.gate.outputs.action == 'resume' || needs.gate.outputs.action == 'fix-review'
     # One run per issue or PR at a time; a second trigger waits rather than racing the first. On this job, not the
     # workflow, so the runs every other PR label or comment starts (gated out) never queue in, or displace from, the group.
+    # GitHub keeps one pending job per group: a newer one cancels it before it starts, so a factory:fix-review job pushed
+    # out that way leaves its label on with no comment (remove and re-apply it; ADR-0027 §3).
     concurrency:
       group: globalhost-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false

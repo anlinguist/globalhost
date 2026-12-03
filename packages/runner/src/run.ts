@@ -459,6 +459,8 @@ export interface ReviewSpec {
   approvedPlan?: string;
   /** The owner's steering comments on the PR, part of the spec (fenced; ADR-0027). Non-owners' are dropped by the prompt too. */
   steering?: readonly SteeringComment[];
+  /** The PR had more comments than the harness read (it reads the newest): older steering may be missing. */
+  steeringIncomplete?: boolean;
   /** PR title and description (builder-written; fenced). */
   prTitle?: string;
   prBody?: string;
@@ -737,6 +739,7 @@ async function reviewWithMounts(
           prTitle: spec.prTitle,
           approvedPlan: spec.approvedPlan,
           steering: spec.steering,
+          steeringIncomplete: spec.steeringIncomplete,
           prBody: spec.prBody,
           ciSummary: spec.ciSummary,
           screenshots: shots.mounts.map((s) => ({ name: s.name, label: s.label })),

@@ -232,6 +232,8 @@ export interface ReviewTaskContext {
    * the author against ownerIds and drops anything else.
    */
   steering?: readonly SteeringComment[];
+  /** The harness read only the PR's newest comments: older steering may be missing. */
+  steeringIncomplete?: boolean;
   /** PR title and description: written by the builder, so fenced. */
   prTitle?: string;
   prBody?: string;
@@ -318,6 +320,13 @@ export function buildReviewTaskMessage(ctx: ReviewTaskContext): string {
         "",
       );
     }
+  }
+
+  if (ctx.steeringIncomplete) {
+    out.push(
+      "(This PR has more comments than the harness reads; only the newest were read. Older steering may be missing, so before reporting scope as unrequested, consider that the owner may have asked for it in a comment not shown here.)",
+      "",
+    );
   }
 
   if (ctx.prTitle !== undefined || ctx.prBody !== undefined) {

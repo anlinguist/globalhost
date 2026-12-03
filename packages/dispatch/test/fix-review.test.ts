@@ -88,6 +88,7 @@ function setup(o: { pull?: Record<string, unknown>; events?: unknown[]; record?:
     title: "factory: list",
     body: INJECTION,
     user: BOT,
+    created_at: "2026-12-01T11:00:00Z",
     head: { ref: `factory/issue-${ISSUE}`, sha: HEAD, repo: { full_name: REPO } },
     base: { ref: "main", sha: BASE, repo: { full_name: REPO } },
     ...o.pull,

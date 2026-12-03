@@ -189,6 +189,9 @@ export const CommentSchema = z.object({
   body: z.string().nullable(),
   user: z.object({ login: z.string(), id: z.number().int(), type: z.string() }),
   created_at: z.string().optional(),
+  updated_at: z.string().optional(),
+  /** The GraphQL node ID, for asking who last edited the comment (commentEdits). */
+  node_id: z.string().optional(),
   /** Set when the comment was made with an App's user-to-server token (e.g. the globalhost-owner MCP server). */
   performed_via_github_app: z.object({ slug: z.string().optional() }).nullable().optional(),
 });
@@ -204,15 +207,77 @@ export const PullSchema = z.object({
 });
 export type Pull = z.infer<typeof PullSchema>;
 
-/** Lists an issue's (or PR's) comments, newest last, up to 300. */
+/** Pages of 100 that listComments and listNewestComments read (listNewestComments may read one more). */
+export const MAX_COMMENT_PAGES = 3;
+
+/** Lists an issue's (or PR's) comments, newest last: the oldest 300. */
 export async function listComments(gh: GitHubClient, repo: string, issue: number): Promise<Comment[]> {
   const all: Comment[] = [];
-  for (let page = 1; page <= 3; page++) {
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
     const batch = await gh.request("GET", `/repos/${repo}/issues/${issue}/comments?per_page=100&page=${page}`, undefined, z.array(CommentSchema));
     all.push(...batch);
     if (batch.length < 100) break;
   }
   return all;
+}
+
+/**
+ * Lists the newest comments of an issue (or PR), oldest first: at most MAX_COMMENT_PAGES pages of 100, read from the
+ * end. `truncated` says older comments exist that weren't read. The page count comes from the issue's `comments`
+ * count; a comment added meanwhile can land on the page after, which is read too while pages are full.
+ */
+export async function listNewestComments(gh: GitHubClient, repo: string, issue: number): Promise<{ comments: Comment[]; truncated: boolean }> {
+  const { comments: count } = await gh.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ comments: z.number().int().nonnegative() }));
+  const last = Math.max(1, Math.ceil(count / 100));
+  const first = Math.max(1, last - MAX_COMMENT_PAGES + 1);
+  const all: Comment[] = [];
+  for (let page = first; ; page++) {
+    const batch = await gh.request("GET", `/repos/${repo}/issues/${issue}/comments?per_page=100&page=${page}`, undefined, z.array(CommentSchema));
+    all.push(...batch);
+    // One page past the count, only when the last counted page is full (comments added since the count).
+    if (batch.length < 100 || page > last) break;
+  }
+  // A comment deleted meanwhile shifts pages, so one can come back twice.
+  const seen = new Set<number>();
+  const comments = all.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+  return { comments, truncated: first > 1 };
+}
+
+const EditsSchema = z.object({
+  data: z.object({
+    nodes: z.array(
+      z
+        .object({
+          id: z.string(),
+          lastEditedAt: z.string().nullable(),
+          editor: z.object({ __typename: z.string(), databaseId: z.number().int().nullable().optional() }).nullable(),
+        })
+        .nullable(),
+    ),
+  }),
+});
+export type CommentEdit = { edited: false } | { edited: true; editor: { type: string; id: number | null } | null };
+
+/**
+ * Who last edited each comment (GraphQL `lastEditedAt` and `editor`), by node ID. REST shows only the comment's
+ * author, and a write collaborator can edit anyone's comment. IDs GitHub doesn't return are absent from the map.
+ */
+export async function commentEdits(gh: GitHubClient, nodeIds: readonly string[]): Promise<Map<string, CommentEdit>> {
+  const out = new Map<string, CommentEdit>();
+  const query =
+    "query($ids:[ID!]!){nodes(ids:$ids){... on IssueComment{id lastEditedAt editor{__typename ... on User{databaseId}}}}}";
+  for (let i = 0; i < nodeIds.length; i += 100) {
+    const ids = nodeIds.slice(i, i + 100);
+    const res = await gh.request("POST", "/graphql", { query, variables: { ids } }, EditsSchema);
+    for (const n of res.data.nodes) {
+      if (!n || !ids.includes(n.id)) continue;
+      out.set(
+        n.id,
+        n.lastEditedAt === null ? { edited: false } : { edited: true, editor: n.editor ? { type: n.editor.__typename, id: n.editor.databaseId ?? null } : null },
+      );
+    }
+  }
+  return out;
 }
 
 // Hidden markers on the bot's own comments carry run metadata between workflow runs (no hidden state:

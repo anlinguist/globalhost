@@ -309,6 +309,14 @@ describe("buildReviewTaskMessage", () => {
       expect(m).not.toContain("comment 0 ");
       expect(m).toMatch(/older steering comment\(s\) left out/);
     });
+
+    it("says older steering may be missing when the harness read only the newest comments", () => {
+      expect(buildReviewTaskMessage(ctx({ steering: [steer("app-wide")] }))).not.toContain("Older steering may be missing");
+      const m = buildReviewTaskMessage(ctx({ steering: [steer("app-wide")], steeringIncomplete: true }));
+      expect(m).toContain("Older steering may be missing");
+      // Said even when none of the newest comments steer.
+      expect(buildReviewTaskMessage(ctx({ steeringIncomplete: true }))).toContain("Older steering may be missing");
+    });
   });
 });
 
