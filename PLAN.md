@@ -187,7 +187,7 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 - P2-03 Guardrails engine + `globalhost/guardrails` check; `approved:*` labels tied to head SHA; `dependency-change` (new, bumped, or re-resolved incl. transitive lockfile entries), `visual-baseline`, `loadBearing`. Adapters declare their release execution set.
   - **Status: slice 1 (pure engine) in; nothing runs it yet.** In: `evaluateGuardrails` and `guardrailInputsFor` (`packages/core/src/guardrails.ts`) with the ADR-0015 §8 trigger constants, `evaluateApproval` (`guardrail-approval.ts`), `DeployAdapter.releaseExecutionSet` with `cloud-build-trigger`'s, `dependency-change` (`packages/profiles/toolchains`) and `visual-baseline` (web-app). Slice 2 needs: a dispatch step that posts `globalhost/guardrails` from the engine's report, plus its workflow template and the numu-know install, in shadow mode and not required by the ruleset. That step supplies `git diff --raw -z` (paths and modes, which are required) between the merge base and head, file readers for both sides with a size limit, factory.yaml from the base branch, both Apps' bot IDs, and label events with a server-side last-push time, the head at each event and whether the list is complete (`eventsComplete`). **Slice 2 MUST run the lockfile parsing in a child process with `--max-old-space-size` and a hard kill timeout, and treat a crash or timeout as a trip.** That is the only real bound: synchronous in-process parsing can stall or exhaust the heap, no timeout or try/catch helps, and it must not ship in the posted check. Migrations, breaking API and extension permissions come with their profiles (P2-07, P2-08).
 - P2-04 "Ship" action (rebase → green → merge, per-repo lock) replacing merge queue (ADR-0006). Merges through the separate `globalhost-merge` App (owner creates it) from a pinned factory action that runs no product-repo code; the ruleset requires its `globalhost/merge-policy` check, which at this stage passes only on an owner's `factory:ship` bound to the head SHA (ADR-0015 §10).
-  - **Status: code in, not deployed (2026-12-02).** ADR-0025 settles three things:
+  - **Status: deployed on numu-know 2026-12-02** (merge App, broker merge job, `globalhost-ship.yml` with the passkey; no real ship yet). ADR-0025 settles three things:
     - the label is `factory:ship`, not ADR-0021's `approved:ship`;
     - the merge App's key sits behind the token broker (job `merge`, `app: merge`);
     - a ship made through the MCP server is bound to the owner's passkey by an attestation, which the ship action verifies against a public key written in the workflow file.
@@ -226,7 +226,7 @@ Ordered for ADR-0015: this phase gets a repo from "owner reviews every PR" to ag
 
 The owner wants to use the factory from a phone, through agents they already pay for, and to bring in the family tree site. These items run ahead of the rest of Phase 2. Safety items come first.
 
-- P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:**
+- P25-01 Private-repo prerequisites (ADR-0022 §1–4), **blocking any private-repo run:** ✅ (2026-12-03, except the two-repo AC test, which runs when `related` is onboarded)
   - the release-time check that a commit is an owner-merged PR (GitHub Pro waits until a private repo moves above L1). Built (2026-12-02): `step: verify-owner-merge`; the `gce-vm-pull` publish job runs it before signing in P25-06;
   - the token broker, with direct App-key access removed from the dispatcher and reviewer;
   - per-repository bucket principals;
@@ -234,12 +234,14 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   AC: a workflow in numu-know can't get a token for `related` or read its objects (adversarial test); a commit pushed straight to `related`'s `main` is never signed or deployed.
 
-  **Status (part b):** the token broker (`packages/token-broker`, `infra/factory/src/broker.ts`) and the dispatcher's and reviewer's broker clients are in, gated on the repo variable `GLOBALHOST_TOKEN_BROKER_URL`; removing their direct key access is the flag `removeDirectAppKeyAccess`. Per-repository bucket principals (`infra/factory/src/principals.ts`) are behind `bucketPrincipals` (`service-account` → `both` → `per-repo`). Not deployed: the owner rollouts are in `infra/factory/README.md` ("Token broker", then "Per-repository principals").
+  **Status (2026-12-03): done.** numu-know's builder and reviewer mint App tokens through the broker (numu-know #60; `minted dispatch` and `minted review` seen), reach the buckets as numu-know's own principal sets (`bucketPrincipals: per-repo`, #109/#110), and `removeDirectAppKeyAccess` is on: `github-app-key` is readable only by `globalhost-token-broker`; the shared `globalhost-gh-dispatch`/`globalhost-gh-review` accounts are deleted. The private-session sweep is configured (Anthropic rule `globalhost-cleanup`) and a manual `cleanup.yml` run signed in and deleted nothing (all repos public). The AC's adversarial two-repo test waits for a second repo (`related`); by construction a token is bound to the requesting repo's OIDC `repository_id` and every bucket grant to that repo's paths.
+
+  **Earlier status (part b):** the token broker (`packages/token-broker`, `infra/factory/src/broker.ts`) and the dispatcher's and reviewer's broker clients are in, gated on the repo variable `GLOBALHOST_TOKEN_BROKER_URL`; removing their direct key access is the flag `removeDirectAppKeyAccess`. Per-repository bucket principals (`infra/factory/src/principals.ts`) are behind `bucketPrincipals` (`service-account` → `both` → `per-repo`). Not deployed: the owner rollouts are in `infra/factory/README.md` ("Token broker", then "Per-repository principals").
 
   Follow-up (not in P25-01): build provenance for the factory images (an attestation on the `token-broker` and `access-guard` images, checked before a digest goes into Pulumi config), and a separate publisher identity per image workflow instead of the shared `sa:globalhost-image-publisher`.
 - P25-02 MCP server, read-only: `packages/mcp` Worker, the allowlisted OAuth clients, passkey consent, the `globalhost-owner` App (owner creates it), and `products`/`inbox`/`item`/`status` (ADR-0021).
 
-  **Status:** code in, not deployed (owner setup pending: create the `globalhost-owner` App, set the Worker secrets, deploy, register the passkey; checklist in `packages/mcp/README.md`). The fencing, second-account and redirect-URI ACs are covered by tests; the phone AC needs the deploy.
+  **Status:** ✅ live since 2026-12-02 (registered in Claude as GHost). Was: code in, not deployed. The fencing, second-account and redirect-URI ACs are covered by tests; the phone AC needs the deploy.
 
   AC:
   - from the Claude phone app, the owner sees numu-know's inbox;
@@ -251,14 +253,14 @@ The owner wants to use the factory from a phone, through agents they already pay
   AC: an owner label set through the server passes the trust gate; a run is refused while paused; the merge policy marks server-written text as tainted (tests).
   - Record a real `labeled` event from `globalhost-owner` as a fixture and confirm the `performed_via_github_app` field before P2-04 relies on taint (`packages/dispatch/src/provenance.ts`).
 
-  **Status:** code in, not deployed (needs P25-02 deployed, then `pulumi up` for `globalhost-public`, `PAUSE_MIRROR_URL` set, and `globalhost resume` run once; `packages/mcp/README.md`). The merge policy itself is P2-04: runs record `provenance`, and `taintAllowsAutoMerge` in core refuses tainted chains.
+  **Status:** ✅ live since 2026-12-02 (used from the phone for numu-know #57/#58). Since 2026-12-03 the server refreshes its GitHub token (ADR-0021 amendment, #106) and its own comments carry `[no-factory]` (#107). The merge policy itself is P2-04: runs record `provenance`, and `taintAllowsAutoMerge` in core refuses tainted chains.
 - P25-04 `ship` with out-of-band passkey confirmation and the ADR-0021 §6 checks.
 
   AC:
   - adversarial fixtures for each condition: a stale head, a non-factory branch, an untrusted origin, a missing verdict, a pending check, paused;
   - one real merge on numu-know from the phone.
 
-  **Status:** code in, not deployed (2026-12-02; needs P25-02/P25-03 deployed and P2-04's owner rollout).
+  **Status:** ✅ deployed 2026-12-02 (ship page, ship passkey, `globalhost-ship.yml` on numu-know); no real ship yet.
   - `ship` only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4), whose fragment names the repo, PR, head SHA, issue time and nonce. The page shows them, computes the challenge from them and asks for the ship passkey (RP ID `ship.globalhost.ai`). The link is single-use and lasts 10 minutes.
   - `/ship/confirm` takes the assertion only from the ship page's origin, for its RP ID and the key in `SHIP_PASSKEYS`, matching the pending link. Then the server comments with the assertion and adds `factory:ship` as the owner. The ship action verifies the assertion against the same public key in its workflow file (copied from the page's `/register`) and merges.
   - Adversarial tests (`packages/mcp/test/ship.test.ts`):
@@ -287,6 +289,8 @@ The owner wants to use the factory from a phone, through agents they already pay
   AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.
 
 - P25-08 Share one PR's preview with a guest from the phone (ADR-0026, owner 2026-12-03): a static guest Access application on `*-share.globalhost.ai`, share records signed with the ship passkey and checked by the router, a router-to-guard hop assertion, the `share_preview`/`revoke_share` tools, and an hourly cleanup that ends shares whose preview is gone and frees guests' Cloudflare seats.
+
+  **Status:** ✅ live 2026-12-03 (#90–#105): guest app and gate (#92–#94), guard and router guest paths (#95, #96), infra (#97–#103), share page and tools (#104), shares until the PR closes with a 30-day cap. First real shares made from the phone. Open: guests can't use Google sign-in yet (stage 4: add `-share` hosts to Firebase authorized domains); email sign-in works.
 
   AC: a guest sees only the shared PR's hosts until the expiry, a revoke or the PR's preview being removed, and their seat is freed afterwards without the owner; a share record without the owner's passkey, a guest JWT sent straight to a `*.run.app` URL, and a hop assertion replayed on another PR's revision are each refused (adversarial tests); the guest application's precedence over `*.globalhost.ai` is checked live before the rest is built.
 
