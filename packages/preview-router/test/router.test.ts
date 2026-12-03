@@ -84,9 +84,15 @@ describe("parseHost", () => {
     ["run.app", "pr-12---numu-know-web.run.app"],
     ["staging suffix", "numu-know-web-staging.globalhost.ai"],
     ["label over 63", `${"a".repeat(60)}-web-pr-1.globalhost.ai`],
-    // ADR-0026: guest hosts have no route until the guest path exists, and `-dev-share` never will.
-    ["guest host (ADR-0026 stage 1)", "numu-know-web-pr-12-share.globalhost.ai"],
+    // ADR-0026 §1: only `-pr-<n>-share` guest hosts exist; `-dev-share` and any other `-share` never route.
     ["dev guest host", "numu-know-web-dev-share.globalhost.ai"],
+    ["bare -share", "numu-know-web-share.globalhost.ai"],
+    ["-share with leading zero", "numu-know-web-pr-012-share.globalhost.ai"],
+    ["-share-share", "numu-know-web-pr-12-share-share.globalhost.ai"],
+    ["-shares", "numu-know-web-pr-12-shares.globalhost.ai"],
+    ["guest label over 63", `${"a".repeat(54)}-web-pr-1-share.globalhost.ai`],
+    ["guest extra level", "a.numu-know-web-pr-12-share.globalhost.ai"],
+    ["guest uppercase", "numu-know-web-pr-12-SHARE.globalhost.ai"],
   ])("rejects %s", (_name, host) => {
     expect(parseHost(host)).toBeNull();
   });
