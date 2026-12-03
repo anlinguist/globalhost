@@ -745,7 +745,7 @@ function hopSigningKey(env: Env): Promise<WebKey | null> {
 }
 
 /** `x-globalhost-share: v1.<b64url email>.<exp>.<b64url signature>`, or null without a usable hop key. */
-async function hopHeader(env: Env, originHost: string, email: string, now: number): Promise<string | null> {
+export async function hopHeader(env: Env, originHost: string, email: string, now: number): Promise<string | null> {
   const key = await hopSigningKey(env);
   if (key === null) return null;
   const exp = now + HOP_TTL_S;
