@@ -222,3 +222,17 @@ describe("subscription storage", () => {
     expect(subs()).toHaveLength(0);
   });
 });
+
+describe("rate-limit buckets (ADR-0031 §8)", () => {
+  it("the app's service-binding calls (no cf-connecting-ip) share one bucket of their own, sized for one owner", async () => {
+    // An edge client's failures never use up the app's bucket...
+    for (let i = 0; i < 20; i++) await device("/push/key", {}, { token: null, headers: { "cf-connecting-ip": "198.51.100.7" } });
+    expect((await device("/push/key", {}, { headers: { "cf-connecting-ip": "198.51.100.7" } })).status).toBe(429);
+    expect((await device("/push/key")).status).toBe(200);
+    // ...and the app's own calls are counted together, separately from any edge IP: 20 per 10 minutes in all.
+    for (let i = 0; i < 19; i++) expect((await device("/push/key")).status).toBe(200);
+    expect((await device("/push/key")).status).toBe(429);
+    expect([...storage.map.keys()].some((k) => k.startsWith("rl:push:ip:service-binding:"))).toBe(true);
+    expect((await device("/push/key", {}, { headers: { "cf-connecting-ip": "203.0.113.20" } })).status).toBe(200);
+  });
+});

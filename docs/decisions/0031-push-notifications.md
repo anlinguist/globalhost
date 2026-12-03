@@ -66,7 +66,7 @@ Three things have to stay true:
    - `POST /admin/push-clear` (Bearer `ADMIN_SECRET`) forgets every device, for a lost phone.
    - A notification is best effort: the sender never fails a step because of one, logs only the HTTP status, and doesn't retry. One 10-second deadline covers both the OIDC token request and the POST, so a hung endpoint can't hold the step.
 
-8. **Limits.** At most 60 notifications per repo per hour. Refused `/notify` calls are limited to 30 a minute per IP in isolate memory, before the JWKS or the Durable Object is touched. The `/push/*` calls are limited to 20 per 10 minutes per IP, and failed tokens count against the IP like other token failures.
+8. **Limits.** At most 60 notifications per repo per hour. Refused `/notify` calls are limited to 30 a minute per IP in isolate memory, before the JWKS or the Durable Object is touched. The `/push/*` calls are limited to 20 per 10 minutes per IP, and failed tokens count against the IP like other token failures. These calls come from the app's Worker over its service binding, whose requests carry only the headers it sets, so they have no `cf-connecting-ip` (Cloudflare's edge sets that header on every other request, and a client can't). They all share one bucket, `service-binding`, kept apart from every edge client's IP: an outsider's failures can't use up the app's limits, and the limits are sized for one owner's devices (the app asks for the key only when the Notifications screen opens). Not yet confirmed against a live service-binding request; if Cloudflare does add the header there, the bucket is per device IP instead, and each device gets its own.
 
 ## Consequences
 
