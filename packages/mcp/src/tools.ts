@@ -19,6 +19,7 @@ import {
 } from "./github.js";
 import { afterSignedOut, ownerReader, signInText, type ShownReason } from "./ghsession.js";
 import type { Ctx } from "./oauth.js";
+import { NEW_PRODUCT_ARGS, NEW_PRODUCT_TOOLS, runNewProduct, runStartProduct, START_PRODUCT_ARGS } from "./newproduct.js";
 import { REVOKE_ARGS, runRevokeShare, runSharePreview, SHARE_ARGS, SHARE_TOOLS, shareLines } from "./share.js";
 import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
@@ -80,11 +81,20 @@ export const TOOLS = [
   },
 ] as const;
 
-/** Every tool the server lists: the reads, the writes (P25-03), ship (P25-04), then share_preview and revoke_share (ADR-0026). */
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL, ...SHARE_TOOLS];
+/**
+ * Every tool the server lists: the reads, the writes (P25-03), ship (P25-04), share_preview and revoke_share
+ * (ADR-0026), then new_product and start_product (ADR-0023).
+ */
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL, ...SHARE_TOOLS, ...NEW_PRODUCT_TOOLS];
 
 /** The tools outside TOOLS and WRITE_ARGS, with their argument schemas. */
-const OTHER_ARGS = { ship: SHIP_ARGS, share_preview: SHARE_ARGS, revoke_share: REVOKE_ARGS } as const;
+const OTHER_ARGS = {
+  ship: SHIP_ARGS,
+  share_preview: SHARE_ARGS,
+  revoke_share: REVOKE_ARGS,
+  new_product: NEW_PRODUCT_ARGS,
+  start_product: START_PRODUCT_ARGS,
+} as const;
 type OtherTool = keyof typeof OTHER_ARGS;
 const isOtherTool = (name: string): name is OtherTool => Object.hasOwn(OTHER_ARGS, name);
 
@@ -164,7 +174,8 @@ function resignIn(ctx: Ctx, why: ShownReason): ToolResult {
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
   if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && !isOtherTool(name)) throw new UnknownToolError();
   const tool = name as ToolName | WriteTool | OtherTool;
-  const writes = isOtherTool(tool) || isWriteTool(tool);
+  // new_product only builds links: no GitHub call, no write, so neither the pause mirror nor a sign-in is needed.
+  const writes = (isOtherTool(tool) || isWriteTool(tool)) && tool !== "new_product";
   const schema: z.ZodType = isOtherTool(tool) ? OTHER_ARGS[tool] : isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
   const args = schema.safeParse(rawArgs ?? {});
   if (!args.success) {
@@ -195,6 +206,19 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
     log("ok");
     return r;
   }
+  if (tool === "new_product") {
+    try {
+      const text = runNewProduct(ctx, args.data as z.infer<typeof NEW_PRODUCT_ARGS>);
+      log("ok");
+      return textResult(text);
+    } catch (err) {
+      if (err instanceof WriteRefused) {
+        log("refused", err.reason);
+        return textResult(err.userText, true);
+      }
+      throw err;
+    }
+  }
 
   const tok = await ownerReader(ctx);
   // revoke_share removes access from KV and needs no GitHub sign-in; without one it just can't post its audit comment.
@@ -221,6 +245,11 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   try {
     if (tool === "ship") {
       const text = await runShip(ctx, gh, args.data as z.infer<typeof SHIP_ARGS>);
+      log("ok");
+      return textResult(text);
+    }
+    if (tool === "start_product") {
+      const text = await runStartProduct(ctx, gh, args.data as z.infer<typeof START_PRODUCT_ARGS>);
       log("ok");
       return textResult(text);
     }

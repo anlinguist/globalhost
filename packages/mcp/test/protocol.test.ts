@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { marker } from "@globalhost/dispatch";
 import { latestReview, latestRunMarker, previewLinks, readFactoryYaml } from "../src/factory.js";
 import { handle } from "../src/index.js";
+import { ALL_TOOLS } from "../src/tools.js";
 import { connect, makeEnv, makeWorld, mcp, ORIGIN, registerOwnerPasskey } from "./helpers.js";
 import { FACTORY_YAML, REVIEWS } from "./fixtures/github.js";
 
@@ -27,6 +28,30 @@ describe("streamable HTTP", () => {
     expect(r.result.instructions).toContain("<untrusted");
     const other = (await (await mcp(env, world, access, "initialize", { protocolVersion: "1999-01-01" })).json()) as { result: { protocolVersion: string } };
     expect(other.result.protocolVersion).toBe("2025-11-25");
+  });
+
+  it("names every tool in the instructions, each write tool in the write list, and says new_product creates nothing", async () => {
+    const { env, world, access } = await session();
+    const r = (await (await mcp(env, world, access, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json()) as {
+      result: { instructions: string };
+    };
+    const text = r.result.instructions.replace(/\s+/g, " ");
+    const list = (label: string) =>
+      new Set(
+        (new RegExp(`${label}: ([a-z_, ]+)\\.`).exec(text)?.[1] ?? "")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean),
+      );
+    const reads = list("Read tools");
+    const writes = list("Write tools act as the owner on GitHub");
+    for (const tool of ALL_TOOLS) {
+      const isWrite = tool.annotations.readOnlyHint === false;
+      expect(isWrite ? writes.has(tool.name) : reads.has(tool.name), `${tool.name} in the ${isWrite ? "write" : "read"} list`).toBe(true);
+      expect(isWrite ? reads.has(tool.name) : writes.has(tool.name), `${tool.name} only in one list`).toBe(false);
+    }
+    expect(reads.size + writes.size).toBe(ALL_TOOLS.length);
+    expect(text).toContain("never say a repo was created");
   });
 
   it("accepts notifications with 202, refuses batches, unknown methods and GET", async () => {

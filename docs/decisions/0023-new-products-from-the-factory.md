@@ -1,6 +1,6 @@
 # ADR-0023: Starting a new product from the factory
 
-- Status: proposed
+- Status: proposed; implementation notes 2026-12-03 (P25-07, below)
 - Date: 2026-12-01
 - Relates to: ADR-0021 (MCP surface), ADR-0022 (private products), SDLC.md ("Starting a new product")
 
@@ -29,3 +29,16 @@ Starting one creates a GitHub repo, which CLAUDE.md lists as outward-facing and 
 - Templates need upkeep: a pin bump updates each template repo. They are factory code, and changes reach them by PR.
 - A new repo costs nothing until its first run. Its dev resources are visible in a Pulumi PR before they exist.
 - Until this ships, new products start as they do now: a hand-made repo, then onboarding (ONBOARDING.md).
+
+## Implementation notes (2026-12-03, P25-07)
+
+These refine §2–3 without changing the decision:
+
+- **Two tools, not one.** `new_product` only builds the links and steps (no GitHub call, nothing created). The continuation in §3 is a separate write tool, `start_product(repo, spec)`, because the owner's taps on GitHub happen between the two calls. It acts only on a repo under the new-product account made from a `globalhost-template-<profile>` (GitHub's `template_repository`), in the `globalhost-owner` installation, whose `factory.yaml` names it, and that has no issues or PRs yet. Details: `packages/mcp/README.md`, "New products".
+- **The owner names the product in `factory.yaml`.** A template is copied as-is, and no factory identity can write contents, so the template's `factory.yaml` carries an invalid placeholder (`product: SET-ME-TO-THE-REPO-NAME`) and `new_product` links to its edit page. Nothing acts on the repo until it's named.
+- **The App install pages can't preselect the new repo** (GitHub needs its ID, which doesn't exist before the owner taps Create), so the owner adds it on each page.
+- **Per-repo factory setup remains an owner step off the phone:** `dispatchRepos`, the `globalhost` environment and the repo variables (`packages/dispatch/README.md`, "Product-repo setup"). Templates can't carry environments or variables, and the factory holds no administration credential to set them. Until something automates this (`globalhost install` doesn't exist yet), "created from the phone" covers the repo, its naming, installation and first issue, not that setup.
+- **Protection is an owner step too.** Rulesets and security settings aren't copied from a template repo, so a new repo's default branch starts unprotected. `new_product` asks for the ADR-0006 ruleset (PR, `verify`, no force-push, restricted pushes, owner-only bypass) plus secret scanning and push protection on a public repo; a free private repo doesn't enforce rulesets (ADR-0006).
+- **CI stays owner-only.** The template's `globalhost-ci.yml` is under `.github/**`, which agents never change, so the first build proposes its stack's CI steps in its PR description and the owner commits them.
+- **Hosted previews start off** in the template's `factory.yaml`, since they need the dev project from the §4 Pulumi change.
+- Templates live in `templates/new-product/<profile>/`, with the installed workflows held byte-identical to `templates/.github/workflows/` by a test; `web-app` is the first.

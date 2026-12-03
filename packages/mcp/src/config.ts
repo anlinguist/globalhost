@@ -32,6 +32,10 @@ export interface Env {
   BOT_LOGIN?: string;
   /** The merge App's slug: its own merge-policy check is ignored when `ship` reads checks. */
   MERGE_APP_SLUG?: string;
+  /** This server's own App's slug, for the install link `new_product` returns. Default globalhost-owner. */
+  OWNER_APP_SLUG?: string;
+  /** The account that holds the template repos and the new products made from them (ADR-0023). Default anlinguist. */
+  NEW_PRODUCT_OWNER?: string;
   /** JSON `{ "owner/repo": ["check-run name", ...] }`: each repo's factory CI checks, which `ship` requires (P25-04). */
   SHIP_CI_CHECKS?: string;
   /** The static ship page's origin (ADR-0025 §4); its host is the ship passkey's RP ID. Default https://ship.globalhost.ai. */
@@ -88,6 +92,10 @@ export interface Config {
   ownerId: number;
   botLogin: string;
   mergeAppSlug: string;
+  /** This server's App (`globalhost-owner`), for `new_product`'s install link. */
+  ownerAppSlug: string;
+  /** The account holding `globalhost-template-<profile>` and the products made from them. */
+  newProductOwner: string;
   /** Lowercase `owner/repo` -> its factory CI check-run names. A repo not listed can't be shipped from here. */
   shipCiChecks: Map<string, string[]>;
   /** The static ship page's origin; `/ship/confirm` accepts a POST only from it. */
@@ -148,6 +156,10 @@ export function loadConfig(env: Env): Config {
   if (!/^[A-Za-z0-9-]{1,39}\[bot\]$/.test(botLogin)) throw new ConfigError("BOT_LOGIN");
   const mergeAppSlug = env.MERGE_APP_SLUG || "globalhost-merge";
   if (!/^[a-z0-9][a-z0-9-]{0,38}$/.test(mergeAppSlug)) throw new ConfigError("MERGE_APP_SLUG");
+  const ownerAppSlug = env.OWNER_APP_SLUG || "globalhost-owner";
+  if (!/^[a-z0-9][a-z0-9-]{0,38}$/.test(ownerAppSlug)) throw new ConfigError("OWNER_APP_SLUG");
+  const newProductOwner = env.NEW_PRODUCT_OWNER || "anlinguist";
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(newProductOwner)) throw new ConfigError("NEW_PRODUCT_OWNER");
   let shipCiChecks: Map<string, string[]>;
   try {
     const parsed = z
@@ -255,6 +267,8 @@ export function loadConfig(env: Env): Config {
     ownerId,
     botLogin,
     mergeAppSlug,
+    ownerAppSlug,
+    newProductOwner,
     shipCiChecks,
     shipOrigin: shipOriginRaw,
     shipRpId,

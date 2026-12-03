@@ -40,7 +40,7 @@
 | 11 | **Learn** | merges, redirects, metrics | factory | skills/memory PRs from redirect patterns, evals on prompt/skill changes, autonomy promotion/demotion proposals | approve learning PRs |
 | 12 | **Retire** | issue `retire` | planner → you | data export, destroy stacks, store unlisting, archive repo with pointer README | approve |
 
-Starting a new product is stages 0–1 at the portfolio level: an issue in the factory repo → planner proposes name, stack, profiles, cost → you approve → the factory creates the repo from the template, installs, provisions dev → normal loop from there. Adopting an existing repo is ONBOARDING.md, which lands the repo at stage 0 with L0/L1.
+Starting a new product is stages 0–1 at the portfolio level (ADR-0023): you shape it in your own chat (name, visibility, profile, first-build spec) → `new_product` gives you GitHub's "Use this template" link → you create the repo, name it in `factory.yaml` and install the factory's Apps (the factory holds no administration credential) → dev resources are a Pulumi PR → `start_product` opens the first issue with `factory:plan` → normal loop from there. Adopting an existing repo is ONBOARDING.md, which lands the repo at stage 0 with L0/L1.
 
 ## Where each kind of change goes
 

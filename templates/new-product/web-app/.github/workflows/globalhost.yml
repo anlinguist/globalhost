@@ -1,0 +1,97 @@
+# globalhost dispatcher (rendered into product repos by `globalhost install`; ARCHITECTURE §2.3).
+# Only an owner's factory:plan / factory:build label, an owner's comment on a factory/* PR, an owner's reply on a
+# planned issue, or an owner's factory:fix-review on a factory/* PR (one builder round on the review's findings,
+# ADR-0027) starts work. Owners are matched by immutable user ID from factory.yaml on the default branch.
+# Repo variables (identifiers, not secrets): ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_FEDERATION_RULE_ID,
+# ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA (unset under per-repository
+# principals: the job then federates as its own repository; ADR-0022 §3),
+# GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG, and GLOBALHOST_TOKEN_BROKER_URL (optional: when set, the App token comes from the
+# token broker for this job's OIDC token instead of from the App key; ADR-0022).
+name: globalhost
+
+on:
+  issues:
+    types: [labeled]
+  # Owner steering on factory PRs, and replies that revise a plan. Safe here: no job checks out or runs PR code; the gate matches the
+  # commenter's user ID against owners, and the agent runs in the Managed Agents sandbox.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+  # An owner's factory:fix-review on a factory PR. Same reasoning: the workflow and action come from the default branch, no
+  # job checks out PR code, the gate matches the labeler's user ID, and the dispatch job re-reads the label's history.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  gate:
+    # Cheap pre-filter only; the real trust gate is in the step.
+    if: >-
+      (github.event_name == 'issues' && startsWith(github.event.label.name, 'factory:'))
+      || (github.event_name == 'issue_comment' && github.event.comment.user.type == 'User'
+          && (github.event.issue.pull_request
+              || contains(github.event.issue.labels.*.name, 'factory:planned')
+              || contains(github.event.issue.labels.*.name, 'factory:blocked')))
+      || (github.event_name == 'pull_request_target' && github.event.label.name == 'factory:fix-review'
+          && github.event.sender.type == 'User')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.gate.outputs.action }}
+      role: ${{ steps.gate.outputs.role }}
+      issue: ${{ steps.gate.outputs.issue }}
+      pr: ${{ steps.gate.outputs.pr }}
+      comment: ${{ steps.gate.outputs.comment }}
+    steps:
+      - id: gate
+        uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  dispatch:
+    needs: gate
+    if: needs.gate.outputs.action == 'start' || needs.gate.outputs.action == 'resume' || needs.gate.outputs.action == 'fix-review'
+    # One run per issue or PR at a time; a second trigger waits rather than racing the first. On this job, not the
+    # workflow, so the runs every other PR label or comment starts (gated out) never queue in, or displace from, the group.
+    # GitHub keeps one pending job per group: a newer one cancels it before it starts, so a factory:fix-review job pushed
+    # out that way leaves its label on with no comment (remove and re-apply it; ADR-0027 §3).
+    concurrency:
+      group: globalhost-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    # perRunMinutes is at most 180; the rest is setup and publishing.
+    timeout-minutes: 200
+    environment: globalhost
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write # WIF: GCP as sa:globalhost-gh-dispatch, Anthropic via the dispatch federation rule, the token broker
+    steps:
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GLOBALHOST_WIF_PROVIDER }}
+          service_account: ${{ vars.GLOBALHOST_DISPATCH_SA }}
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GLOBALHOST_ACTION: ${{ needs.gate.outputs.action }}
+          GLOBALHOST_ROLE: ${{ needs.gate.outputs.role }}
+          GLOBALHOST_ISSUE: ${{ needs.gate.outputs.issue }}
+          GLOBALHOST_PR: ${{ needs.gate.outputs.pr }}
+          GLOBALHOST_COMMENT: ${{ needs.gate.outputs.comment }}
+          GLOBALHOST_APP_ID: ${{ vars.GLOBALHOST_APP_ID }}
+          GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
+          GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}

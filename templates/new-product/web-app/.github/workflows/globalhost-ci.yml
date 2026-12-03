@@ -1,0 +1,34 @@
+# The product's CI (globalhost web-app template, ADR-0023). Its name and the `verify` job are contracts: the reviewer
+# runs after `globalhost-ci` succeeds on a factory PR, and globalhost-ship.yml requires the `verify` check (ci-checks).
+# This file is owner-only (.github/**): agents never edit it. The first build proposes, in its PR description, the steps
+# its stack needs (typecheck, lint, build, a Playwright smoke test uploading a `smoke` artifact with PNGs under
+# screenshots/; packages/dispatch README), and the owner commits them here.
+name: globalhost-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: globalhost-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency cache: a PR run must not write one (the factory's CI rule).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm test
