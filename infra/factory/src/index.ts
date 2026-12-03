@@ -55,6 +55,7 @@ const config = parseFactoryConfig({
   ...(cfg.getNumber("shareEpoch") !== undefined ? { shareEpoch: cfg.getNumber("shareEpoch") } : {}),
   ...(cfg.getObject("shipPasskeys") ? { shipPasskeys: cfg.getObject("shipPasskeys") } : {}),
   ...(cfg.get("previewSeatCleanup") ? { previewSeatCleanup: cfg.get("previewSeatCleanup") } : {}),
+  ...(cfg.get("ghostApp") ? { ghostApp: cfg.get("ghostApp") } : {}),
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));
@@ -99,3 +100,5 @@ export const tokenBrokerUrl = out.tokenBrokerUrl;
 export const tokenBrokerServiceAccount = out.tokenBrokerServiceAccount;
 /** The share records' KV namespace (ADR-0026), once previewSharing is on: the MCP Worker's wrangler.jsonc needs it. */
 export const previewSharesKvNamespaceId = out.previewSharesKvNamespaceId;
+/** The app.globalhost.ai Access application's AUD (`ghostApp: on`): goes into packages/app/wrangler.jsonc ACCESS_AUD. */
+export const ghostAppAccessAud = out.ghostAppAccessAud;

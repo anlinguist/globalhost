@@ -1,0 +1,73 @@
+// The browser side of the app Worker's /api (same origin only: the CSP's connect-src is 'self'). The browser never
+// holds an MCP or GitHub token; the Worker's Durable Object does.
+
+export type ToolName = "inbox" | "item" | "status" | "plan" | "build" | "steer" | "ship" | "share_preview" | "revoke_share";
+
+export type ToolResult =
+  | { ok: true; text: string; isError: boolean }
+  | { ok: false; error: "not_connected"; reason: string }
+  | { ok: false; error: "access_expired" | "offline" | "upstream" | "refused" };
+
+export interface Session {
+  connected: boolean;
+  connectedAt?: number;
+  endsAt?: number;
+}
+
+/** The MCP server's authorize endpoint: the only place /api/connect may send the browser. */
+export const MCP_AUTHORIZE = "https://mcp.globalhost.ai/authorize?";
+
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+
+/**
+ * A same-origin request. `redirect: "manual"`: when the Cloudflare Access session has expired, Access answers with a
+ * redirect to its login page, which shows up here as an opaque redirect instead of a CORS failure.
+ */
+async function request(path: string, init: RequestInit): Promise<Response | "access_expired" | "offline"> {
+  let resp: Response;
+  try {
+    resp = await fetch(path, { ...init, credentials: "same-origin", redirect: "manual", cache: "no-store" });
+  } catch {
+    return "offline";
+  }
+  if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400) || resp.status === 403) return "access_expired";
+  return resp;
+}
+
+export async function getSession(): Promise<Session | "access_expired" | "offline" | "error"> {
+  const r = await request("/api/session", { method: "GET" });
+  if (typeof r === "string") return r;
+  if (!r.ok) return "error";
+  const body: unknown = await r.json().catch(() => null);
+  if (!isObject(body) || typeof body.connected !== "boolean") return "error";
+  return {
+    connected: body.connected,
+    ...(typeof body.connectedAt === "number" ? { connectedAt: body.connectedAt } : {}),
+    ...(typeof body.endsAt === "number" ? { endsAt: body.endsAt } : {}),
+  };
+}
+
+/** Starts connecting: the Worker answers with the MCP server's authorize URL, which must be exactly that server's. */
+export async function startConnect(): Promise<string | null> {
+  const r = await request("/api/connect", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  if (typeof r === "string" || !r.ok) return null;
+  const body: unknown = await r.json().catch(() => null);
+  if (!isObject(body) || typeof body.authorizeUrl !== "string" || !body.authorizeUrl.startsWith(MCP_AUTHORIZE)) return null;
+  return body.authorizeUrl;
+}
+
+export async function disconnect(): Promise<boolean> {
+  const r = await request("/api/disconnect", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  return typeof r !== "string" && r.ok;
+}
+
+export async function callTool(name: ToolName, args: Record<string, unknown>): Promise<ToolResult> {
+  const r = await request("/api/tool", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, arguments: args }) });
+  if (r === "offline" || r === "access_expired") return { ok: false, error: r };
+  const body: unknown = await r.json().catch(() => null);
+  if (!isObject(body)) return { ok: false, error: "upstream" };
+  if (body.ok === true && typeof body.text === "string") return { ok: true, text: body.text, isError: body.isError === true };
+  if (body.error === "not_connected") return { ok: false, error: "not_connected", reason: typeof body.reason === "string" ? body.reason : "none" };
+  if (body.error === "tool_not_allowed") return { ok: false, error: "refused" };
+  return { ok: false, error: "upstream" };
+}

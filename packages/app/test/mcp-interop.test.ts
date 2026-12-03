@@ -1,0 +1,164 @@
+// The OAuth client wiring against the real MCP server code (packages/mcp, ADR-0021): the `ghost-app` client is in the
+// server's committed allowlist with exactly the app's callback, and the app's code exchange, refresh rotation and
+// tools/call work against the server's own /token and /mcp, including concurrent calls after expiry, without the
+// server ever seeing a refresh token twice (which it would treat as theft).
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadConfig as loadMcpConfig, redirectAllowed, type Env as McpEnv } from "../../mcp/src/config.js";
+import { handle as mcpHandle } from "../../mcp/src/index.js";
+import { McpState, type StorageLike as McpStorage } from "../../mcp/src/state.js";
+import type { Deps as McpDeps, LogEntry as McpLog } from "../../mcp/src/util.js";
+import { CALLBACK_PATH } from "../src/worker/config.js";
+import { MemoryStorage, SAME_ORIGIN, makeHarness, ownerClaims, type Harness } from "./helpers.js";
+
+/** A string var from a wrangler.jsonc, decoded as wrangler would. */
+function wranglerVar(path: string, name: string): string {
+  const text = readFileSync(new URL(path, import.meta.url), "utf8");
+  const m = new RegExp(`"${name}": "((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+  if (!m) throw new Error(`${name} not in ${path}`);
+  return JSON.parse(`"${m[1]}"`) as string;
+}
+
+const MCP_WRANGLER = "../../mcp/wrangler.jsonc";
+const APP_WRANGLER = "../wrangler.jsonc";
+
+function mcpEnv(storage: McpStorage): McpEnv {
+  const dobj = new McpState({ storage });
+  return {
+    STATE: { idFromName: (n) => n, get: () => ({ fetch: (req) => dobj.fetch(req) }) },
+    PUBLIC_ORIGIN: wranglerVar(MCP_WRANGLER, "PUBLIC_ORIGIN"),
+    RP_ID: wranglerVar(MCP_WRANGLER, "RP_ID"),
+    OWNER_GITHUB_ID: wranglerVar(MCP_WRANGLER, "OWNER_GITHUB_ID"),
+    BOT_LOGIN: wranglerVar(MCP_WRANGLER, "BOT_LOGIN"),
+    // The committed allowlist, as deployed.
+    MCP_CLIENTS: wranglerVar(MCP_WRANGLER, "MCP_CLIENTS"),
+    PAUSE_MIRROR_URL: "",
+    GRANT_NOTIFY_ISSUE: "",
+    // Obviously fake test values.
+    GITHUB_APP_CLIENT_ID: "Iv23liTESTCLIENT",
+    GITHUB_APP_CLIENT_SECRET: "test-gh-client-secret-".padEnd(40, "y"),
+    TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString("base64"),
+    ADMIN_SECRET: "test-admin-".padEnd(40, "x"),
+    SETUP_SECRET: "test-setup-".padEnd(40, "z"),
+  };
+}
+
+describe("the committed configuration", () => {
+  it("registers ghost-app on the MCP server with exactly the app's callback", () => {
+    const appOrigin = wranglerVar(APP_WRANGLER, "APP_ORIGIN");
+    const clientId = wranglerVar(APP_WRANGLER, "OAUTH_CLIENT_ID");
+    const cfg = loadMcpConfig(mcpEnv(new MemoryStorage()));
+    const client = cfg.clients.get(clientId);
+    expect(client).toBeDefined();
+    expect(client!.redirect_uris).toEqual([`${appOrigin}${CALLBACK_PATH}`]);
+    expect(redirectAllowed(client!, "https://app.globalhost.ai/oauth/callback")).toBe(true);
+    for (const bad of ["https://app.globalhost.ai/oauth/callback/", "https://app.globalhost.ai/oauth/callback?x=1", "https://evil.globalhost.ai/oauth/callback", "http://app.globalhost.ai/oauth/callback"]) {
+      expect(redirectAllowed(client!, bad), bad).toBe(false);
+    }
+    // Claude's connector is still there, unchanged.
+    expect(cfg.clients.get("claude-ai")!.redirect_uris).toEqual(["https://claude.ai/api/mcp/auth_callback"]);
+    expect(wranglerVar(APP_WRANGLER, "MCP_ORIGIN")).toBe(cfg.origin);
+  });
+
+  it("the app's wrangler config binds the MCP Worker, the Durable Object and the assets behind the Worker", () => {
+    const text = readFileSync(new URL(APP_WRANGLER, import.meta.url), "utf8");
+    expect(text).toContain('"services": [{ "binding": "MCP", "service": "globalhost-mcp" }]');
+    expect(text).toContain('"bindings": [{ "name": "STATE", "class_name": "AppState" }]');
+    expect(text).toContain('"run_worker_first": true');
+    expect(text).toContain('"workers_dev": false');
+    expect(text).toContain('"invocation_logs": false');
+    expect(wranglerVar(APP_WRANGLER, "ACCESS_AUD")).toBe("");
+    expect(text).not.toMatch(/GRANT_ENC_KEY"\s*:|OWNER_EMAILS"\s*:/);
+  });
+});
+
+describe("against the real MCP server", () => {
+  let h: Harness;
+  let mcpStorage: MemoryStorage;
+  let env: McpEnv;
+  const mcpLogs: McpLog[] = [];
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
+    h = await makeHarness();
+    mcpStorage = new MemoryStorage();
+    env = mcpEnv(mcpStorage);
+    mcpLogs.length = 0;
+    const deps: McpDeps = {
+      now: () => Date.now(),
+      log: (e) => mcpLogs.push(e),
+      fetch: async (u) => {
+        throw new Error(`MCP server made an outside call: ${String(u)}`);
+      },
+      waitUntil: () => undefined,
+    };
+    h.setMcp((path, init) => mcpHandle(new Request(`${env.PUBLIC_ORIGIN}${path}`, init), env, deps));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** The MCP server's own Durable Object, as its Worker calls it. */
+  async function mcpOp(op: string, args: unknown[]): Promise<unknown> {
+    const stub = env.STATE.get(env.STATE.idFromName("global"));
+    const r = await stub.fetch(new Request("https://state.internal/op", { method: "POST", body: JSON.stringify({ op, args }) }));
+    return ((await r.json()) as { result: unknown }).result;
+  }
+
+  async function tool(name: string, args: Record<string, unknown> = {}) {
+    const r = await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name, arguments: args }), jwt: await h.team.sign(ownerClaims(Math.floor(Date.now() / 1000))) });
+    return { status: r.status, body: (await r.json()) as { ok: boolean; text?: string; error?: string; reason?: string } };
+  }
+
+  /** Connects through the server's /token. The consent step (GitHub sign-in and passkey) is the server's own, tested in packages/mcp. */
+  async function connectForReal(): Promise<void> {
+    const r = await h.fetch("/api/connect", { method: "POST", headers: SAME_ORIGIN, body: "{}" });
+    const cookie = /__Host-ghost-flow=([^;]+)/.exec(r.headers.get("set-cookie")!)![1]!;
+    const q = new URL(((await r.json()) as { authorizeUrl: string }).authorizeUrl).searchParams;
+    // What the server's consent records after the passkey: the code bound to this client, redirect, challenge and resource.
+    const code = (await mcpOp("createCode", [
+      { clientId: q.get("client_id"), redirectUri: q.get("redirect_uri"), codeChallenge: q.get("code_challenge"), resource: `${env.PUBLIC_ORIGIN}/mcp`, scope: null },
+    ])) as string;
+    const cb = await h.fetch(`/oauth/callback?code=${code}&state=${q.get("state")}&iss=${encodeURIComponent(env.PUBLIC_ORIGIN!)}`, { headers: { cookie: `__Host-ghost-flow=${cookie}` } });
+    expect(cb.status).toBe(303);
+  }
+
+  const liveGrants = async () => (await mcpOp("listGrants", [])) as Array<{ clientId: string }>;
+
+  it("exchanges the code, calls a tool, and is listed as its own grant", async () => {
+    await connectForReal();
+    const r = await tool("status");
+    expect(r.status).toBe(200);
+    expect(r.body.text).toContain("Live grants (1):");
+    expect(r.body.text).toContain("- G.Host app (ghost-app): issued");
+    expect(await liveGrants()).toEqual([expect.objectContaining({ clientId: "ghost-app" })]);
+  });
+
+  it("a code with the wrong verifier is refused by the server", async () => {
+    const r = await h.fetch("/api/connect", { method: "POST", headers: SAME_ORIGIN, body: "{}" });
+    const cookie = /__Host-ghost-flow=([^;]+)/.exec(r.headers.get("set-cookie")!)![1]!;
+    const q = new URL(((await r.json()) as { authorizeUrl: string }).authorizeUrl).searchParams;
+    const code = (await mcpOp("createCode", [{ clientId: "ghost-app", redirectUri: q.get("redirect_uri"), codeChallenge: "x".repeat(43), resource: `${env.PUBLIC_ORIGIN}/mcp`, scope: null }])) as string;
+    const cb = await h.fetch(`/oauth/callback?code=${code}&state=${q.get("state")}&iss=${encodeURIComponent(env.PUBLIC_ORIGIN!)}`, { headers: { cookie: `__Host-ghost-flow=${cookie}` } });
+    expect(cb.status).toBe(400);
+    expect(await liveGrants()).toEqual([]);
+  });
+
+  it("refreshes through the server's rotation for hours, concurrently, without a reuse", async () => {
+    await connectForReal();
+    for (let hour = 1; hour <= 6; hour++) {
+      vi.setSystemTime(Date.now() + 3600_000);
+      const all = await Promise.all(Array.from({ length: 5 }, () => tool("status")));
+      expect(all.map((x) => x.status), `hour ${hour}`).toEqual([200, 200, 200, 200, 200]);
+    }
+    expect(await liveGrants()).toHaveLength(1);
+    const tokenOutcomes = mcpLogs.filter((l) => l.event === "oauth" && l.step === "token");
+    expect(tokenOutcomes.filter((l) => l.reason === "refreshed")).toHaveLength(6);
+    expect(tokenOutcomes.filter((l) => l.outcome !== "ok")).toEqual([]);
+  });
+
+  it("a new grant for the client (another device connecting) makes this one reconnect, without a theft signal", async () => {
+    await connectForReal();
+    await mcpOp("issueGrant", ["ghost-app"]);
+    expect((await tool("status")).body).toMatchObject({ error: "not_connected", reason: "revoked" });
+    expect(mcpLogs.filter((l) => l.reason === "refresh_reused")).toEqual([]);
+  });
+});

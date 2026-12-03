@@ -312,8 +312,23 @@ The owner wants to use the factory from a phone, through agents they already pay
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
 
-- PWA on Cloudflare Pages + Worker at `app.globalhost.ai`, behind Access; GitHub App user-to-server auth (acts as the owner).
+- PWA as a Worker at `app.globalhost.ai`, behind Access. It acts as the owner through the ADR-0021 MCP tools, as the pre-registered client `ghost-app` (ADR-0027), not with its own GitHub auth.
 - Inbox from GitHub queries; approve/redirect/discard/ship mapped 1:1 to label/comment/close/merge.
+- **Requests and approvals happen in the app** (owner, 2026-12-03). An approval opens the `ship.globalhost.ai` page from an in-app sheet, unless a later ADR decides otherwise; the app itself never runs a passkey ceremony.
+- **Slice 2, the app shell (ADR-0027): code in, not applied or deployed.**
+  - **In:** `packages/app`, a Worker plus PWA with Inbox, Item and Actions. Actions are `plan`, `build`, `steer`, `ship`, `share_preview` and `revoke_share`; ship and share open the ship page.
+  - **Security:** a strict CSP with Trusted Types, WebAuthn off by `Permissions-Policy`, untrusted text rendered as plain text, and an offline shell that never caches `/api`.
+  - **The grant:** held in the Worker's Durable Object with single-use refresh, capped at 8 hours.
+  - **Wiring:** the `ghost-app` entry in the MCP Worker's `MCP_CLIENTS`, and the `app.<zone>` Access application behind the Pulumi flag `ghostApp` (default `off`).
+  - **Tests:** untrusted text renders as text (a DOM fake with no HTML sinks), the OAuth client against the real MCP server code (code exchange, refresh rotation for hours, concurrent calls, no reuse), and the CSP and headers on every response.
+  - **Owner, to go live:**
+    - `ghostApp: on`;
+    - the AUD into `packages/app/wrangler.jsonc`;
+    - deploy the MCP Worker with the new client;
+    - the two Worker secrets;
+    - `wrangler deploy` (`packages/app/README.md`).
+  - **Left for the notifications track:** the service worker's push handlers, `/notifications/` and `/api/push/` (ADR-0027 §7).
+  - **Not yet:** PNG icons, and the chat agent (ADR-0024).
 - **Planning happens in the app** (owner, 2026-10-30). Either as a conversation that maps onto the issue's plan comments (reply → planner revises), or, for a net-new feature, a pre-issue planning session whose result *creates* the issue and promotes it straight to build. Either way the approval is the owner's action, made through user-to-server auth, so the trust gate sees the owner as sender; the factory's own bot identity never counts as an owner.
 - Web Push with tiers (blocking immediate, previews in a daily digest, routine weekly); digest generation.
 - G.Host chat agent with GitHub/Pulumi/Sentry read tools; wireframe and screenshot rendering inline. Per ADR-0024 (proposed) it is a dedicated agent: a Cloud Run backend on WIF (no API key), Managed Agents sessions as its harness, a connectors gateway, and memory that can be rebuilt from GitHub. It reaches the factory only through the ADR-0021 tools. Order: ADR-0021 first, then the backend and harness, then the PWA.
