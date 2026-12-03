@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { inspectResultBundle } from "../src/git.js";
+import { GIT_SAFETY_ARGS, git as runnerGit, inspectResultBundle } from "../src/git.js";
 
 const BRANCH = "factory/issue-7";
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -148,5 +148,20 @@ describe("inspectResultBundle", () => {
     const path = join(dir, "junk.bundle");
     writeFileSync(path, "# v2 git bundle\nnot really\n");
     await expect(inspectResultBundle(bare, path, base, BRANCH)).rejects.toThrow();
+  });
+});
+
+describe("git wrapper", () => {
+  it("turns off hooks and auto gc/maintenance on every call", () => {
+    const pairs = GIT_SAFETY_ARGS.filter((_, i) => i % 2 === 1);
+    expect(GIT_SAFETY_ARGS.filter((_, i) => i % 2 === 0).every((a) => a === "-c")).toBe(true);
+    expect(pairs).toEqual(expect.arrayContaining(["core.hooksPath=/dev/null", "gc.auto=0", "gc.autoDetach=false", "maintenance.auto=false"]));
+  });
+
+  it("passes them to git, so it sees them as config", async () => {
+    expect((await runnerGit(["config", "--get", "gc.auto"], { cwd: dir })).trim()).toBe("0");
+    expect((await runnerGit(["config", "--get", "gc.autoDetach"], { cwd: dir })).trim()).toBe("false");
+    expect((await runnerGit(["config", "--get", "maintenance.auto"], { cwd: dir })).trim()).toBe("false");
+    expect((await runnerGit(["config", "--get", "core.hooksPath"], { cwd: dir })).trim()).toBe("/dev/null");
   });
 });

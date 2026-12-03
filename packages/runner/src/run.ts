@@ -3,6 +3,7 @@
 // (P1-07) and `globalhost run` both call these functions and then decide what to do with the record.
 import { constants as fsConstants } from "node:fs";
 import { mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
+import { removeTemp } from "./temp.js";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import {
@@ -298,7 +299,7 @@ async function startRunTracked(spec: StartSpec, deps: RunDeps, progress: { creat
       preProblems,
     });
   } finally {
-    await rm(join(bundle.bareDir, ".."), { recursive: true, force: true });
+    await removeTemp(join(bundle.bareDir, ".."));
   }
 }
 
@@ -352,7 +353,7 @@ export async function startAssessment(spec: AssessSpec, deps: RunDeps): Promise<
       startedAt,
     });
   } finally {
-    await rm(join(bundle.bareDir, ".."), { recursive: true, force: true });
+    await removeTemp(join(bundle.bareDir, ".."));
   }
 }
 
@@ -419,7 +420,7 @@ export async function prepareScreenshotMounts(inputs: readonly ScreenshotInput[]
     }
     return { dir, mounts };
   } catch (err) {
-    await rm(dir, { recursive: true, force: true });
+    await removeTemp(dir);
     throw err;
   }
 }
@@ -605,7 +606,7 @@ export async function startReview(spec: ReviewSpec, deps: RunDeps): Promise<Revi
   } catch (err) {
     return notStarted(err);
   } finally {
-    await rm(shots.dir, { recursive: true, force: true });
+    await removeTemp(shots.dir);
   }
 }
 
@@ -775,7 +776,7 @@ async function reviewWithMounts(
         }
       }
     } finally {
-      await rm(join(bundle.bareDir, ".."), { recursive: true, force: true });
+      await removeTemp(join(bundle.bareDir, ".."));
     }
   }
 }
@@ -824,7 +825,7 @@ export async function resumeRun(spec: ResumeSpec, deps: RunDeps): Promise<RunRec
       preProblems,
     });
   } finally {
-    await rm(join(fresh.bareDir, ".."), { recursive: true, force: true });
+    await removeTemp(join(fresh.bareDir, ".."));
   }
 }
 

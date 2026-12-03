@@ -2,7 +2,8 @@
 // screenshots, and the PR diff for the deterministic scan. All of it is PR-controlled (CI runs PR code), so it
 // is capped and truncated here, before scanning and before the reviewer sees it, and passed on only as data.
 import { spawn } from "node:child_process";
-import { realpath, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { realpath, mkdtemp, writeFile } from "node:fs/promises";
+import { removeTemp } from "@globalhost/runner";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddedLine } from "@globalhost/core";
@@ -236,7 +237,7 @@ export async function readCiScreenshots(
     }
     return { dir, files, problems };
   } catch (err) {
-    await rm(dir, { recursive: true, force: true });
+    await removeTemp(dir);
     throw err;
   }
 }

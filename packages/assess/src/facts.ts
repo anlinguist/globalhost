@@ -1,10 +1,9 @@
 // Gathers every deterministic fact for an assessment (trusted code; the agent never runs these). The result is
 // plain JSON with no secret values, written next to the run as facts.json and summarized for the assessor.
-import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Profile } from "@globalhost/core";
 import { githubSnapshot, type GitHubClient } from "@globalhost/dispatch";
-import { bareCloneAll } from "@globalhost/runner";
+import { bareCloneAll, removeTemp } from "@globalhost/runner";
 import { defaultExec, type Exec } from "./common.js";
 import { branchFacts, type BranchFacts } from "./checks/branches.js";
 import { gcpFacts, keyStatuses, type GcpFacts, type KeyStatus } from "./checks/gcp.js";
@@ -89,6 +88,6 @@ export async function gatherFacts(spec: GatherSpec, deps: GatherDeps): Promise<A
       ...(gcp ? { gcp } : {}),
     };
   } finally {
-    await rm(dirname(bareDir), { recursive: true, force: true });
+    await removeTemp(dirname(bareDir));
   }
 }

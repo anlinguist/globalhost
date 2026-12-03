@@ -2,11 +2,28 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubReader } from "../src/github.js";
 import { RunRecordSchema } from "../src/records.js";
 import { decideStatus, resumeRun, RunNotStartedError, startAssessment, startRun, type RunDeps } from "../src/run.js";
 import { FakeApi } from "./fake-api.js";
+
+// Lets a test make temp-dir removal fail the way it did in production (ENOTEMPTY while git wrote into the dir).
+const rmControl = vi.hoisted(() => ({ fail: false, calls: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    rm: async (...args: Parameters<typeof real.rm>) => {
+      const [path, opts] = args;
+      if (rmControl.fail && opts?.recursive) {
+        rmControl.calls++;
+        throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${String(path)}'`), { code: "ENOTEMPTY" });
+      }
+      return real.rm(...args);
+    },
+  };
+});
 
 const OWNER = { login: "owner", id: 47403803 };
 const STRANGER = { login: "mallory", id: 666 };
@@ -311,5 +328,45 @@ describe("startRun before a session exists", () => {
     const err = await startRun(spec(join(dir, "out")), deps(api)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(RunNotStartedError);
+  });
+});
+
+describe("temp cleanup failure", () => {
+  afterEach(() => {
+    rmControl.fail = false;
+    rmControl.calls = 0;
+    vi.restoreAllMocks();
+  });
+
+  it("doesn't change a builder run's outcome when the clone dir can't be removed", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const api = new FakeApi();
+    builderSession(api);
+    rmControl.fail = true;
+    const record = await startRun(spec(join(dir, "out")), deps(api));
+    expect(rmControl.calls).toBeGreaterThan(0);
+    expect(record.status).toBe("succeeded");
+    expect(record.outputs.bundle).toMatchObject({ branch: "factory/issue-7", commits: 1 });
+    expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toContain('"code":"ENOTEMPTY"');
+  });
+
+  it("doesn't change a resumed run's outcome either", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const api = new FakeApi();
+    builderSession(api);
+    const first = await startRun(spec(join(dir, "out1")), deps(api));
+    rmControl.fail = true;
+    const second = await resumeRun({ sessionId: first.sessionId, feedback: "Make it darker.", addBudgetUsd: 2, timeoutMinutes: 5, outDir: join(dir, "out2") }, deps(api));
+    expect(rmControl.calls).toBeGreaterThan(0);
+    expect(second.status).toBe("succeeded");
+  });
+
+  it("keeps the run's own error when cleanup also fails", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const api = new FakeApi();
+    api.createSession = async () => Promise.reject(new Error("session create failed"));
+    rmControl.fail = true;
+    await expect(startRun(spec(join(dir, "out")), deps(api))).rejects.toThrow("session create failed");
+    expect(rmControl.calls).toBeGreaterThan(0);
   });
 });

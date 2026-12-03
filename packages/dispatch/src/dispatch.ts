@@ -14,6 +14,7 @@ import {
   createRepoBundle,
   federationIdsFromEnv,
   githubActionsIdentity,
+  removeTemp,
   resumeRun,
   sdkApi,
   startRun,
@@ -336,10 +337,15 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
 
     const issueInfo = await reader.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ title: z.string() }));
     const base = await (deps.cloneRepo ?? createRepoBundle)(`https://github.com/${repo}.git`, config.git.defaultBranch, env.GITHUB_TOKEN);
-    const { gh, token } = await writer();
-    const result = await publish({ gh, pushToken: token, repo, issue, issueTitle: issueInfo.title, config, record, outDir, base, pullRequest: pr, log });
-    log(`published: ${result.outcome}${result.pullRequest ? ` (#${result.pullRequest})` : ""}`);
-    return record;
+    try {
+      const { gh, token } = await writer();
+      const result = await publish({ gh, pushToken: token, repo, issue, issueTitle: issueInfo.title, config, record, outDir, base, pullRequest: pr, log });
+      log(`published: ${result.outcome}${result.pullRequest ? ` (#${result.pullRequest})` : ""}`);
+      return record;
+    } finally {
+      // Never throws: a leftover temp dir mustn't turn a published run into a failure.
+      await removeTemp(join(base.bareDir, ".."));
+    }
   } finally {
     if (slot) await control.releaseSlot(slot, holder).catch(() => undefined);
   }
