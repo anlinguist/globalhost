@@ -43,7 +43,14 @@ describe("globalhost-guardrails.yml template", () => {
     expect(action).toMatch(/gate \| run \| observe \| review-gate \| review \| verify-owner-merge \| ship \| guardrails/);
   });
 
-  it("serializes runs per PR", () => {
-    expect(workflow).toMatch(/concurrency:\n {2}group: globalhost-guardrails-\$\{\{ github\.event\.pull_request\.number \|\| inputs\.pr \}\}\n {2}cancel-in-progress: true\n/);
+  it("serializes runs per PR at job level, so an event the job's `if` skips can't cancel a live run", () => {
+    // Workflow-level concurrency is applied before the job's `if`: a skipped labeled event would cancel the live run.
+    expect(workflow).not.toMatch(/^concurrency:/m);
+    const job = workflow.slice(workflow.indexOf("\n  guardrails:\n"));
+    const ifAt = job.indexOf("\n    if: >-");
+    const concurrencyAt = job.indexOf("\n    concurrency:\n");
+    expect(ifAt).toBeGreaterThan(0);
+    expect(concurrencyAt).toBeGreaterThan(ifAt);
+    expect(job).toMatch(/\n {4}concurrency:\n {6}group: globalhost-guardrails-\$\{\{ github\.event\.pull_request\.number \|\| inputs\.pr \}\}\n {6}cancel-in-progress: true\n/);
   });
 });

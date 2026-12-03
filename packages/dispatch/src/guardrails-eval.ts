@@ -74,7 +74,12 @@ export const EvalInputSchema = z.strictObject({
 });
 export type EvalInput = z.infer<typeof EvalInputSchema>;
 
-export type EvalOutput = { ok: true; report: GuardrailReport } | { ok: false; code: EvalFailureCode };
+/**
+ * `ownerIds` are the IDs the child judged labels against (the workflow file's that factory.yaml also lists). The parent
+ * intersects them with the workflow file's again and recomputes every approval itself from its own label evidence, so
+ * this answer can't clear a guardrail or add an owner (ADR-0027 §3).
+ */
+export type EvalOutput = { ok: true; report: GuardrailReport; ownerIds: number[] } | { ok: false; code: EvalFailureCode };
 
 // ---- git ----------------------------------------------------------------------------------------------------------
 
@@ -261,7 +266,7 @@ export async function evaluateAt(input: EvalInput, registry: GuardrailsRegistry)
       diff: gitReaders(input.bareDir, entries, input.mergeBaseSha, input.headSha),
       approval,
     });
-    return { ok: true, report };
+    return { ok: true, report, ownerIds: [...approval.ownerIds] };
   } catch {
     return { ok: false, code: "engine-error" };
   }

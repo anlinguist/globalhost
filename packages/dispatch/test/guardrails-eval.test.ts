@@ -16,7 +16,7 @@ import {
   type EvalInput,
   type EvalOutput,
 } from "../src/guardrails-eval.js";
-import { CHILD_FAILURE_CODES, parseEvalResult, runChild } from "../src/guardrails-step.js";
+import { CHILD_FAILURE_CODES, parseEvalResult, runChild, type ParentEvidence } from "../src/guardrails-step.js";
 import { bundleOf, OWNER_ID, prRepo, registry, type Change, type PrRepo } from "./guardrails-fixtures.js";
 
 const PUSHED = "2026-12-03T10:00:00Z";
@@ -266,14 +266,53 @@ describe("runChild and parseEvalResult", () => {
     approval: null,
     ...over,
   });
-  const answer = (entries: unknown[], verdict = "pass") => ({ kind: "ok" as const, stdout: JSON.stringify({ ok: true, report: { verdict, entries } }) });
+  const answer = (entries: unknown[], verdict = "pass", ownerIds: number[] = [OWNER_ID]) => ({ kind: "ok" as const, stdout: JSON.stringify({ ok: true, report: { verdict, entries }, ownerIds }) });
+  const HEAD = "c".repeat(40);
+  /** The parent's own evidence: `approved:load-bearing` applied by the owner after the push, still on the PR. */
+  const evidence = (over: Partial<ParentEvidence> = {}): ParentEvidence => ({
+    headSha: HEAD,
+    lastPushAt: PUSHED,
+    workflowOwnerIds: [OWNER_ID],
+    appActorIds: [9000],
+    currentLabels: ["approved:load-bearing"],
+    events: [{ action: "labeled", label: "approved:load-bearing", actor: owner, at: LATER, headSha: HEAD }],
+    eventsComplete: true,
+    ...over,
+  });
+  const loadBearing = (approval: unknown) => entry({ id: "load-bearing", class: "load-bearing", approvalLabel: "approved:load-bearing", approval });
+  const cleared = { cleared: true, code: "cleared" };
 
   it("recomputes the verdict and ignores an approval on a class no label can clear", () => {
-    const forged = parseEvalResult(answer([entry({ approvalLabel: "approved:instruction-surface", approval: { cleared: true, code: "cleared" } })], "pass"));
+    const forged = parseEvalResult(answer([entry({ approvalLabel: "approved:instruction-surface", approval: cleared })], "pass"), evidence({ currentLabels: ["approved:instruction-surface"] }));
     expect(forged).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
     if (forged.ok) expect(forged.report.entries[0]!.approval).toBeNull();
-    const fine = parseEvalResult(answer([entry({ id: "load-bearing", class: "load-bearing", approvalLabel: "approved:load-bearing", approval: { cleared: true, code: "cleared" } })], "needsApproval"));
+    const fine = parseEvalResult(answer([loadBearing(cleared)], "needsApproval"), evidence());
     expect(fine).toMatchObject({ ok: true, report: { verdict: "pass" } });
+  });
+
+  it("recomputes each approval from its own evidence, never trusting the child's `cleared`", () => {
+    // No label on the PR, no event: a child that says "cleared" (e.g. a parser bug corrupted its state) clears nothing.
+    const noLabel = parseEvalResult(answer([loadBearing(cleared)], "pass"), evidence({ currentLabels: [], events: [] }));
+    expect(noLabel).toMatchObject({ ok: true, report: { verdict: "needsApproval", entries: [{ approval: { cleared: false, code: "label-absent" } }] } });
+    // The label was applied before the push, by a stranger, or through a list cut short: still not cleared.
+    const stale = evidence({ events: [{ action: "labeled", label: "approved:load-bearing", actor: owner, at: "2026-12-03T09:00:00Z", headSha: null }] });
+    expect(parseEvalResult(answer([loadBearing(cleared)], "pass"), stale)).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
+    const stranger = evidence({ events: [{ action: "labeled", label: "approved:load-bearing", actor: { id: 666, type: "User", login: "mallory" }, at: LATER, headSha: HEAD }] });
+    expect(parseEvalResult(answer([loadBearing(cleared)], "pass"), stranger)).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
+    expect(parseEvalResult(answer([loadBearing(cleared)], "pass"), evidence({ eventsComplete: false }))).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
+    // And an owner's real label clears even if the child said it didn't.
+    expect(parseEvalResult(answer([loadBearing({ cleared: false, code: "no-event" })], "needsApproval"), evidence())).toMatchObject({ ok: true, report: { verdict: "pass" } });
+  });
+
+  it("lets the child narrow the owners but never add one", () => {
+    // The child reports owner IDs factory.yaml lists; one the workflow file doesn't list is dropped.
+    const added = evidence({ workflowOwnerIds: [OWNER_ID], events: [{ action: "labeled", label: "approved:load-bearing", actor: { id: 666, type: "User", login: "mallory" }, at: LATER, headSha: HEAD }] });
+    expect(parseEvalResult(answer([loadBearing(cleared)], "pass", [OWNER_ID, 666]), added)).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
+    // factory.yaml doesn't list the workflow's owner: the child reports none, and nothing clears.
+    expect(parseEvalResult(answer([loadBearing(cleared)], "pass", []), evidence())).toMatchObject({ ok: true, report: { verdict: "needsApproval" } });
+    // An answer without the owner list isn't a valid report.
+    const noOwners = { kind: "ok" as const, stdout: JSON.stringify({ ok: true, report: { verdict: "pass", entries: [loadBearing(null)] } }) };
+    expect(parseEvalResult(noOwners, evidence())).toEqual({ ok: false, code: "invalid-output" });
   });
 
   it("refuses an answer with raw text where only encoded paths and fixed text may be", () => {
@@ -286,11 +325,11 @@ describe("runChild and parseEvalResult", () => {
       [entry({ extra: true })],
       [],
     ]) {
-      expect(parseEvalResult(answer(bad))).toEqual({ ok: false, code: "invalid-output" });
+      expect(parseEvalResult(answer(bad), evidence())).toEqual({ ok: false, code: "invalid-output" });
     }
-    expect(parseEvalResult({ kind: "ok", stdout: "not json" })).toEqual({ ok: false, code: "invalid-output" });
-    expect(parseEvalResult({ kind: "ok", stdout: JSON.stringify({ ok: false, code: "config-invalid" }) })).toEqual({ ok: false, code: "config-invalid" });
-    expect(parseEvalResult({ kind: "ok", stdout: JSON.stringify({ ok: false, code: "made-up" }) })).toEqual({ ok: false, code: "invalid-output" });
-    expect(parseEvalResult({ kind: "failed", code: "timeout" })).toEqual({ ok: false, code: "timeout" });
+    expect(parseEvalResult({ kind: "ok", stdout: "not json" }, evidence())).toEqual({ ok: false, code: "invalid-output" });
+    expect(parseEvalResult({ kind: "ok", stdout: JSON.stringify({ ok: false, code: "config-invalid" }) }, evidence())).toEqual({ ok: false, code: "config-invalid" });
+    expect(parseEvalResult({ kind: "ok", stdout: JSON.stringify({ ok: false, code: "made-up" }) }, evidence())).toEqual({ ok: false, code: "invalid-output" });
+    expect(parseEvalResult({ kind: "failed", code: "timeout" }, evidence())).toEqual({ ok: false, code: "timeout" });
   });
 });

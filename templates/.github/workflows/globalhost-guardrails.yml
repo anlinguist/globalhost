@@ -1,7 +1,8 @@
 # globalhost guardrails check, shadow mode (rendered into product repos by `globalhost install`; PLAN P2-03,
 # ADR-0015 §8–10, ADR-0027). On every new head of a same-repo factory PR, and whenever an `approved:*` label is added
 # or removed, this runs the guardrails engine on the head and posts the check `globalhost/guardrails` there: success
-# when nothing is left for the owner, failure naming each trigger otherwise. No ruleset requires it yet.
+# when nothing is left for the owner, failure naming each trigger otherwise. No ruleset requires it yet, and the ship
+# action's merge policy ignores it until one does (ADR-0027 §6).
 # An `approved:*` label clears only its own guardrail, and only when an owner applied it after the head's last push.
 # No label clears an instruction-surface, prod-credential, release-set or immutable trigger: only the owner's ship.
 # Runs from the default branch only. No job checks out or runs PR code: the step fetches git objects into a bare repo
@@ -24,12 +25,6 @@ on:
 
 permissions: {}
 
-# One run per PR at a time; a newer event replaces an older run (the check is per head, and the newest run re-reads
-# everything). A cancelled run leaves its check in progress, never passing.
-concurrency:
-  group: globalhost-guardrails-${{ github.event.pull_request.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
   guardrails:
     # Cheap pre-filter only; the step re-checks the PR (open, same repo, factory/issue-<n>, against the default branch).
@@ -41,6 +36,14 @@ jobs:
            && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')
                || startsWith(github.event.label.name, 'approved:')))
           || github.event_name == 'workflow_dispatch')
+    # One run per PR at a time; a newer run replaces an older one (the check is per head, and the newest run re-reads
+    # everything). Job-level, not workflow-level: workflow-level concurrency is applied when a run is queued, before
+    # the `if` above, so a skipped event (any non-approved:* label) would cancel a live run and leave its check in
+    # progress. A job's concurrency applies only once its `if` passed. A cancelled run's check stays in progress, never
+    # passing.
+    concurrency:
+      group: globalhost-guardrails-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     # The engine's child is killed after 5 minutes; the rest is the install and the fetch.
     timeout-minutes: 15

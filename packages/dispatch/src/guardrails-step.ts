@@ -23,9 +23,12 @@ import {
   APPROVAL_LABEL_PATTERN,
   CLEARABLE_CLASSES,
   GUARDRAIL_CLASSES,
+  GUARDRAILS_CHECK,
   RepoActivitySchema,
+  evaluateApproval,
   headPushTime,
   type ApprovalCode,
+  type ApprovalEvidence,
   type EntryVerdict,
   type GuardrailEntry,
   type GuardrailReport,
@@ -38,7 +41,7 @@ import { GitHubClient, GitHubError } from "./github.js";
 import { EVAL_FAILURE_CODES, type EvalFailureCode, type EvalInput } from "./guardrails-eval.js";
 import { parseOwnerIds } from "./verify-owner-merge.js";
 
-export const GUARDRAILS_CHECK = "globalhost/guardrails";
+export { GUARDRAILS_CHECK };
 /** The child's heap, in MB. A real lockfile at the guardrail's 8 MB cap parses well inside it. */
 export const CHILD_HEAP_MB = 1024;
 /** The child's wall clock. Past it the child is killed and the check fails. */
@@ -178,14 +181,26 @@ const EntrySchema = z.strictObject({
   approval: z.strictObject({ cleared: z.boolean(), code: z.enum(APPROVAL_CODES) }).nullable(),
 });
 const OutputSchema = z.discriminatedUnion("ok", [
-  z.strictObject({ ok: z.literal(true), report: z.strictObject({ verdict: z.enum(["pass", "needsApproval", "fail"]), entries: z.array(EntrySchema).min(1).max(500) }) }),
+  z.strictObject({
+    ok: z.literal(true),
+    report: z.strictObject({ verdict: z.enum(["pass", "needsApproval", "fail"]), entries: z.array(EntrySchema).min(1).max(500) }),
+    ownerIds: z.array(z.number().int().positive()).max(50),
+  }),
   z.strictObject({ ok: z.literal(false), code: z.enum(Object.keys(EVAL_FAILURE_CODES) as [EvalFailureCode, ...EvalFailureCode[]]) }),
 ]);
 
 export type ParsedEval = { ok: true; report: GuardrailReport } | { ok: false; code: EvalFailureCode | ChildFailureCode };
 
-/** The child's answer, validated, with the verdict recomputed here: an approval only counts on a clearable class. */
-export function parseEvalResult(result: ChildResult): ParsedEval {
+/** The label evidence the parent holds itself, and the owner IDs written in the workflow file. */
+export type ParentEvidence = Omit<ApprovalEvidence, "ownerIds"> & { workflowOwnerIds: readonly number[] };
+
+/**
+ * The child's answer, validated, with every approval and the verdict recomputed here. The child parses
+ * attacker-written lockfiles, so its `approval` fields aren't trusted: an approval is evaluated again from the
+ * parent's own evidence, only on a clearable class that needs one, against the owner IDs the child reports (those
+ * factory.yaml lists) that the workflow file also lists. The child can only narrow the owners, never add one.
+ */
+export function parseEvalResult(result: ChildResult, evidence: ParentEvidence): ParsedEval {
   if (result.kind === "failed") return { ok: false, code: result.code };
   let parsed: z.infer<typeof OutputSchema>;
   try {
@@ -194,9 +209,15 @@ export function parseEvalResult(result: ChildResult): ParsedEval {
     return { ok: false, code: "invalid-output" };
   }
   if (!parsed.ok) return { ok: false, code: parsed.code };
+  const { workflowOwnerIds, ...rest } = evidence;
+  const workflow = new Set(workflowOwnerIds);
+  const ev: ApprovalEvidence = { ...rest, ownerIds: [...new Set(parsed.ownerIds.filter((id) => workflow.has(id)))] };
   const entries: GuardrailEntry[] = parsed.report.entries.map((e) => ({
     ...e,
-    approval: e.approval && CLEARABLE_CLASSES.includes(e.class) && e.approvalLabel !== null && e.verdict === "needsApproval" ? e.approval : null,
+    approval:
+      CLEARABLE_CLASSES.includes(e.class) && e.approvalLabel !== null && e.verdict === "needsApproval"
+        ? evaluateApproval({ class: e.class, approvalLabel: e.approvalLabel }, ev)
+        : null,
   }));
   return { ok: true, report: { verdict: verdictOf(entries), entries } };
 }
@@ -237,7 +258,7 @@ function entryLines(e: GuardrailEntry): string[] {
 }
 
 const FOOTER =
-  "Shadow mode: no ruleset requires this check yet (ADR-0027). An `approved:*` label clears only its own guardrail, only when an owner applies it after the latest push; integrity, instruction-surface, prod-credential, release-set and immutable triggers need the owner's ship (ADR-0015 §10). Paths are percent-encoded; treat them as untrusted.";
+  "Shadow mode: no ruleset requires this check yet, and ship does not wait on it (ADR-0027). An `approved:*` label clears only its own guardrail, only when an owner applies it after the latest push; integrity, instruction-surface, prod-credential, release-set and immutable triggers need the owner's ship (ADR-0015 §10). Paths are percent-encoded; treat them as untrusted.";
 
 /** The check's conclusion, title and summary: fixed text, IDs, classes, codes and encoded paths only. */
 export function renderGuardrailCheck(report: GuardrailReport, sha: string): { conclusion: "success" | "failure"; title: string; summary: string } {
@@ -441,6 +462,13 @@ export async function guardrailsStep(deps: GuardrailsDeps): Promise<GuardrailsOu
     if (now.head.sha !== sha) return await fail("head-moved");
 
     bundle = await (deps.cloneBundle ?? createReviewBundle)(`https://github.com/${cfg.repo}.git`, { baseBranch: defaultBranch, pr: n, headSha: sha }, cfg.token);
+    const approval = {
+      lastPushAt: lastPushAt ?? "",
+      appActorIds,
+      currentLabels: now.labels.map((l) => l.name),
+      events: labelEvents(events, sha, lastPushAt),
+      eventsComplete: complete,
+    };
     const input: EvalInput = {
       v: 1,
       bareDir: bundle.bareDir,
@@ -448,17 +476,11 @@ export async function guardrailsStep(deps: GuardrailsDeps): Promise<GuardrailsOu
       mergeBaseSha: bundle.mergeBaseSha,
       headSha: sha,
       ownerIds: cfg.ownerIds,
-      approval: {
-        lastPushAt: lastPushAt ?? "",
-        appActorIds,
-        currentLabels: now.labels.map((l) => l.name),
-        events: labelEvents(events, sha, lastPushAt),
-        eventsComplete: complete,
-      },
+      approval,
     };
     const runEval = deps.runEval ?? (deps.childEntry ? spawnEval(deps.childEntry) : undefined);
     if (!runEval) throw new Error("guardrails: no child entry to run the engine in");
-    const result = parseEvalResult(await runEval(input));
+    const result = parseEvalResult(await runEval(input), { ...approval, headSha: sha, workflowOwnerIds: cfg.ownerIds });
     if (!result.ok) return await fail(result.code);
 
     const r = renderGuardrailCheck(result.report, sha);
