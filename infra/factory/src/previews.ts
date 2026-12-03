@@ -708,7 +708,7 @@ export function createPreviews({
               ]
             : []),
         ];
-        // Everything in the template that Pulumi owns (the workflow owns the app's image, envs, command and args).
+        // The template as Pulumi owns it, placeholder app included; the workflow replaces the app's image, command, args and envs per tagged revision.
         const template = {
           serviceAccount: runtime.email,
           scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
