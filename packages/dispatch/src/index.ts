@@ -6,6 +6,8 @@ export * from "./dispatch.js";
 export * from "./fix-review.js";
 export * from "./gcp.js";
 export * from "./github.js";
+export * from "./guardrails-eval.js";
+export * from "./guardrails-step.js";
 export * from "./metrics.js";
 export * from "./metrics-step.js";
 export * from "./observe.js";

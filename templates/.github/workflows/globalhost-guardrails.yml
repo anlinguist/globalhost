@@ -1,0 +1,61 @@
+# globalhost guardrails check, shadow mode (rendered into product repos by `globalhost install`; PLAN P2-03,
+# ADR-0015 §8–10, ADR-0027). On every new head of a same-repo factory PR, and whenever an `approved:*` label is added
+# or removed, this runs the guardrails engine on the head and posts the check `globalhost/guardrails` there: success
+# when nothing is left for the owner, failure naming each trigger otherwise. No ruleset requires it yet.
+# An `approved:*` label clears only its own guardrail, and only when an owner applied it after the head's last push.
+# No label clears an instruction-surface, prod-credential, release-set or immutable trigger: only the owner's ship.
+# Runs from the default branch only. No job checks out or runs PR code: the step fetches git objects into a bare repo
+# (hooks off) and runs the engine in a child process with a heap limit and a hard kill; a crash is a failed check.
+# Its token is this job's GITHUB_TOKEN. Everything the step trusts (owner IDs, the factory App's slug) is written in
+# this file, never read from repo variables; factory.yaml on the default branch can only narrow the owner list.
+name: globalhost-guardrails
+
+on:
+  # Safe here: the workflow file and the action come from the default branch, no job checks out PR code, and the step
+  # reads every fact fresh from the API and from git objects it never executes.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number to evaluate
+        required: true
+        type: string
+
+permissions: {}
+
+# One run per PR at a time; a newer event replaces an older run (the check is per head, and the newest run re-reads
+# everything). A cancelled run leaves its check in progress, never passing.
+concurrency:
+  group: globalhost-guardrails-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  guardrails:
+    # Cheap pre-filter only; the step re-checks the PR (open, same repo, factory/issue-<n>, against the default branch).
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && ((github.event_name == 'pull_request_target'
+           && github.event.pull_request.head.repo.full_name == github.repository
+           && startsWith(github.event.pull_request.head.ref, 'factory/issue-')
+           && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')
+               || startsWith(github.event.label.name, 'approved:')))
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    # The engine's child is killed after 5 minutes; the rest is the install and the fetch.
+    timeout-minutes: 15
+    permissions:
+      contents: read # fetch the default branch and the PR head as git objects (never checked out); push records
+      pull-requests: read # the PR, its head and labels
+      issues: read # the label history (who applied each approved:* label, and when)
+      checks: write # post globalhost/guardrails on the head
+    steps:
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: guardrails
+          # The owners' GitHub user IDs and the factory App's slug, written here (never vars). An ID counts only if
+          # factory.yaml on the default branch lists it too.
+          owner-ids: "47403803"
+          factory-app-slug: globalhost-ai
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

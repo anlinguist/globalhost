@@ -66,6 +66,13 @@ A failed or cancelled build, no build found, or a 401/403/404 from Cloud Build l
 
 Each run sweeps the open PRs labelled `factory:ship` (at most 10, the event's PR first). For each, it reads the PR, its `factory:ship` events, GitHub's push record for the head (the repository activity API), the factory issue and its events, and the head's check runs, statuses and branch rules. When the label came through an App, it also reads the owner's attestation comments and the bot's newest review. Then it posts `globalhost/merge-policy` and merges, waits, updates the branch, or refuses (ARCHITECTURE §2.7). The policy is `evaluateMergePolicy` in core (`ship.ts`), and attestations are checked in `ship-attestation.ts` with Node's crypto (ES256, EdDSA, RS256 public keys as JWKs). Logs and posted text are fixed text, codes, numbers and SHAs. The job fails only when a PR's handling errors.
 
+**Guardrails** (P2-03, ADR-0027, shadow mode): `globalhost dispatch guardrails` in the installed `globalhost-guardrails.yml` (`step: guardrails`). Env and inputs:
+- `GITHUB_TOKEN`: the job's own, with contents, pull requests and issues read and checks write.
+- The action's `owner-ids` and `factory-app-slug`, written in the workflow file; optional `merge-app-slug` (default `globalhost-merge`). An owner ID counts only if factory.yaml on the default branch lists it too.
+- From the runner: `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH` (the PR, or `inputs.pr` for a manual run).
+
+For an open same-repo `factory/issue-<n>` PR against the default branch it posts `globalhost/guardrails` in progress on the head, reads GitHub's push record for the head, the PR's label events and both Apps' bot IDs, re-reads the PR (a moved head fails this run's check), and bundles the default branch and the head into a bare repo (`createReviewBundle`). The engine runs in `globalhost dispatch guardrails-eval` (`guardrails-eval.ts`), a child with a 1 GB heap, a 5-minute SIGKILL and only `PATH` and `HOME` in its environment: JSON in on stdin, JSON out on stdout. The step validates the answer (`parseEvalResult`), recomputes the verdict, and completes the check (`renderGuardrailCheck`); a crash, a timeout, too much output or a malformed answer completes it as a failure. Other PRs are skipped without a check. The job fails only on a harness error, after completing the check as a failure.
+
 **Failures** of the dispatcher itself (sign-in, API or harness errors) are reported on the issue or PR with a link to the Actions run, and the issue is labeled `factory:failed`; the error text stays in the run log.
 
 **Refusals** are posted as a comment, and nothing runs. They happen when:
@@ -178,6 +185,7 @@ Env: `GITHUB_TOKEN`, and `CLEANUP_APPLY`, which must be exactly `true` for any w
      - commit `.github/workflows/globalhost-ship.yml`, with the owner IDs, the factory App's slug, the factory CI's check names (`ci-checks`) and the ship passkey's public key (`owner-passkeys`, from `https://ship.globalhost.ai/register`) filled in, and `passkey-rp-id: ship.globalhost.ai`. Leave `require-attestation: "true"` unless `globalhost-owner` isn't installed on the repo;
      - make the factory CI checks required in the ruleset (from GitHub Actions), then add `globalhost/merge-policy` from the `globalhost-merge` App, keeping the owner as the only bypass actor. Do this last: the check exists only once a ship has run.
      - Known limitation: a check that isn't from `globalhost-ci` and finishes last doesn't re-run the ship; re-apply `factory:ship` or run the workflow by hand.
+   - For the guardrails check (P2-03, ADR-0027, shadow mode): create the labels the profiles' guardrails use (`approved:deps`, `approved:visual`, `approved:load-bearing`), and commit `.github/workflows/globalhost-guardrails.yml` with the owner IDs and the factory App's slug filled in. Don't add `globalhost/guardrails` to the ruleset: it's posted with the job's `GITHUB_TOKEN`, which any workflow with `checks: write` could imitate (ADR-0027 §2).
 
 ## App tokens (ADR-0022 §2)
 
