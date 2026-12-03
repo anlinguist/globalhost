@@ -285,6 +285,10 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.
 
+- P25-08 Share one PR's preview with a guest from the phone (ADR-0026, owner 2026-12-03): a static guest Access application on `*-share.globalhost.ai`, share records signed with the ship passkey and checked by the router, a router-to-guard hop assertion, and the `share_preview`/`revoke_share` tools.
+
+  AC: a guest sees only the shared PR's hosts until the expiry or a revoke; a share record without the owner's passkey, a guest JWT sent straight to a `*.run.app` URL, and a hop assertion replayed on another PR's revision are each refused (adversarial tests); the guest application's precedence over `*.globalhost.ai` is checked live before the rest is built.
+
 ## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
