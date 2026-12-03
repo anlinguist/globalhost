@@ -30,7 +30,8 @@ import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { z } from "zod";
 import { FACTORY_BRANCH, latestReview, previewLinks, type ProductInfo } from "./factory.js";
 import { CheckRunsSchema, CombinedStatusSchema, GitHubError, GitHubReader, PullSchema, ReviewSchema, TokenExpiredError } from "./github.js";
-import { AssertionSchema, ownerToken, rateLimited, type Ctx } from "./oauth.js";
+import { afterSignedOut, ownerReader, signInText } from "./ghsession.js";
+import { AssertionSchema, rateLimited, type Ctx } from "./oauth.js";
 import { jwkToCose } from "./ship-passkey.js";
 import { SHIP_CONFIRM_TTL_S, type ShipLink } from "./state.js";
 import { fromB64url, json, NO_FACTORY_FOOTER, randomToken, readBody } from "./util.js";
@@ -236,15 +237,15 @@ async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => 
     progress?.commented
       ? { failed: true, reason, detail: reason === "github_401" ? `GitHub no longer accepts the server's sign-in; open ${ctx.cfg.origin}/signin before shipping again. ${PARTIAL}` : PARTIAL, status }
       : { failed: true, reason, detail, status };
-  const tok = await ownerToken(ctx);
-  if (!tok.ok) return fail("signed_out", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
+  const tok = await ownerReader(ctx);
+  if (!tok.ok) return fail("signed_out", signInText(ctx, tok.reason, "confirm again"), 401);
   try {
-    return await fn(new GitHubReader(tok.token, ctx.deps.fetch));
+    return await fn(tok.gh);
   } catch (err) {
     if (err instanceof WriteRefused) return fail(err.reason, err.userText, 409);
     if (err instanceof TokenExpiredError) {
-      await ctx.state.deleteGitHubToken();
-      return fail("github_401", `GitHub no longer accepts the server's sign-in. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
+      await afterSignedOut(ctx, err);
+      return fail(err.reason === "github_401" ? "github_401" : "signed_out", signInText(ctx, err.reason, "confirm again"), 401);
     }
     if (err instanceof GitHubError) return fail("github", `GitHub returned HTTP ${err.status}. Nothing was changed.`, 502);
     return fail("internal", "The PR couldn't be read. Nothing was changed.", 502);

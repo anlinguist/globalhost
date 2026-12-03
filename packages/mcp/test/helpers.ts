@@ -82,6 +82,10 @@ export interface World {
   signInAs: { id: number; login: string; token: string };
   /** What GitHub answers to DELETE /applications/{client_id}/token|grant. */
   revokeStatus: number;
+  /** Every refresh token presented to GitHub's token endpoint (grant_type=refresh_token), in order. */
+  refreshCalls: string[];
+  /** Overrides GitHub's answer to a refresh (default: a rotated pair). */
+  onRefresh?: (form: URLSearchParams) => Response | Promise<Response>;
 }
 
 export const jsonResp = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -95,6 +99,7 @@ export function makeWorld(): World {
     routes: [],
     signInAs: { id: OWNER_ID, login: "anlinguist", token: GH_USER_TOKEN },
     revokeStatus: 204,
+    refreshCalls: [],
     deps: undefined as unknown as Deps,
   };
   world.deps = {
@@ -109,6 +114,18 @@ export function makeWorld(): World {
       world.calls.push({ url: url.toString(), method: init.method ?? "GET", auth: headers.get("authorization"), body: typeof init.body === "string" ? init.body : null });
       if (url.origin === "https://github.com" && url.pathname === "/login/oauth/access_token") {
         const form = new URLSearchParams(String(init.body));
+        if (form.get("grant_type") === "refresh_token") {
+          world.refreshCalls.push(form.get("refresh_token") ?? "");
+          if (world.onRefresh) return world.onRefresh(form);
+          // GitHub rotates the refresh token on every use; the access token stays the one the fixtures accept.
+          return jsonResp({
+            access_token: world.signInAs.token,
+            token_type: "bearer",
+            expires_in: 28800,
+            refresh_token: `ghr_TESTROTATED${world.refreshCalls.length}`.padEnd(40, "0"),
+            refresh_token_expires_in: 15897600,
+          });
+        }
         if (form.get("code") === "bad") return jsonResp({ error: "bad_verification_code" });
         return jsonResp({ access_token: world.signInAs.token, token_type: "bearer", expires_in: 28800, refresh_token: "ghr_TESTREFRESH000000000000000000000000", refresh_token_expires_in: 15897600 });
       }

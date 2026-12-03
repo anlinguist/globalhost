@@ -45,7 +45,8 @@ import { z } from "zod";
 import type { SharePreview, SharesKv } from "./config.js";
 import { FACTORY_BRANCH } from "./factory.js";
 import { GitHubError, GitHubReader, PullSchema, TokenExpiredError } from "./github.js";
-import { AssertionSchema, ownerToken, rateLimited, type Ctx } from "./oauth.js";
+import { afterSignedOut, ownerReader, signInText } from "./ghsession.js";
+import { AssertionSchema, rateLimited, type Ctx } from "./oauth.js";
 import { shipCors } from "./ship.js";
 import { SHARE_CONFIRM_TTL_S, type PendingShare } from "./state.js";
 import { b64url, json, NO_FACTORY_FOOTER, randomToken, readBody } from "./util.js";
@@ -427,9 +428,9 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
     return refused(err instanceof WriteRefused ? err.reason : "pause", err instanceof WriteRefused ? err.userText : "The factory is paused.", 409);
   }
 
-  const tok = await ownerToken(ctx);
-  if (!tok.ok) return refused("signed_out", `The server's GitHub sign-in ${tok.reason === "expired" ? "has expired" : "is missing"}. Open ${ctx.cfg.origin}/signin, then confirm again.`, 401);
-  const gh = new GitHubReader(tok.token, ctx.deps.fetch);
+  const tok = await ownerReader(ctx);
+  if (!tok.ok) return refused("signed_out", signInText(ctx, tok.reason, "confirm again"), 401);
+  const gh = tok.gh;
   const progress = { commented: false };
   let failure: Failure | undefined;
   try {
@@ -460,7 +461,7 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
     progress.commented = true;
   } catch (err) {
     failure = githubFailure(ctx, err);
-    if (err instanceof TokenExpiredError) await ctx.state.deleteGitHubToken();
+    if (err instanceof TokenExpiredError) await afterSignedOut(ctx, err);
   }
   if (failure) return refused(failure.reason, failure.message, failure.status);
 
@@ -521,7 +522,7 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
 
 function githubFailure(ctx: Ctx, err: unknown): Failure {
   if (err instanceof WriteRefused) return { reason: err.reason, message: err.userText, status: 409 };
-  if (err instanceof TokenExpiredError) return { reason: "github_401", message: `GitHub no longer accepts the server's sign-in. Open ${ctx.cfg.origin}/signin, then confirm again.`, status: 401 };
+  if (err instanceof TokenExpiredError) return { reason: err.reason === "github_401" ? "github_401" : "signed_out", message: signInText(ctx, err.reason, "confirm again"), status: 401 };
   if (err instanceof GitHubError) return { reason: "github", message: `GitHub returned HTTP ${err.status}. Nothing was changed.`, status: 502 };
   return { reason: "internal", message: "The PR couldn't be read. Nothing was changed.", status: 502 };
 }
@@ -577,7 +578,7 @@ export async function runRevokeShare(ctx: Ctx, gh: GitHubReader | null, args: z.
       z.object({}).loose(),
     );
   } catch (err) {
-    if (err instanceof TokenExpiredError) await ctx.state.deleteGitHubToken();
+    if (err instanceof TokenExpiredError) await afterSignedOut(ctx, err);
     return `${done} The audit comment on the PR couldn't be posted; the records are deleted anyway.`;
   }
   return `${done} The revoke is recorded on the PR.`;

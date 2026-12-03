@@ -10,6 +10,8 @@ export interface Deps {
   log: (entry: LogEntry) => void;
   /** Background work that may outlive the response (ExecutionContext.waitUntil). */
   waitUntil?: (p: Promise<unknown>) => void;
+  /** Waits `ms` (a timer by default); tests pass a fake. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The only fields a log line may carry (ADR-0021 §9): no free text, so no token or tool text can slip in. */

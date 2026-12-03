@@ -166,8 +166,10 @@ describe("status", () => {
 });
 
 describe("GitHub sign-in expiry", () => {
-  it("returns a re-sign-in link once the 8-hour token expires", async () => {
+  it("returns a re-sign-in link once the 8-hour token expires and its refresh token has lapsed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
+    const sealed = storage.map.get("ghtoken") as { refresh: { exp: number } };
+    sealed.refresh.exp = Math.floor(Date.now() / 1000) + 3600;
     // Keep the MCP grant alive by refreshing after the token's 8 hours.
     vi.setSystemTime(Date.now() + 8 * 3600_000 + 1000);
     const r = await (await import("./helpers.js")).tokenRequest(env, world, { grant_type: "refresh_token", client_id: "claude-ai", refresh_token: refresh });
