@@ -1,4 +1,4 @@
-// Turns an MCP tool's text into DOM nodes (ADR-0027 §5). The MCP server fences every piece of text the owner didn't
+// Turns an MCP tool's text into DOM nodes (ADR-0030 §5). The MCP server fences every piece of text the owner didn't
 // write as `<untrusted source="…" author="…">\n…\n</untrusted>` (packages/sanitize fenceUntrusted). Here:
 //   - every string reaches the page through text nodes or `textContent`, never an HTML parser or any HTML-string sink
 //     (and the CSP's Trusted Types would refuse those anyway);

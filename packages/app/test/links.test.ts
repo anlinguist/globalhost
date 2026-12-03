@@ -1,4 +1,4 @@
-// Ship and share open ship.globalhost.ai and nothing else (ADR-0027 §5): the confirmation link must be exactly the ship
+// Ship and share open ship.globalhost.ai and nothing else (ADR-0030 §5): the confirmation link must be exactly the ship
 // page's, come from the tool's trusted text, and be the only one. Routes accept only the MCP server's repo patterns.
 import { fenceUntrusted } from "@globalhost/sanitize";
 import { describe, expect, it } from "vitest";

@@ -1,4 +1,4 @@
-// The G.Host app shell (ADR-0027): Inbox, Item and Actions over the MCP tools, through the app Worker. No chat agent
+// The G.Host app shell (ADR-0030): Inbox, Item and Actions over the MCP tools, through the app Worker. No chat agent
 // yet. Every string reaches the page as text (render.ts); the CSP's Trusted Types refuse any HTML sink anyway.
 import { callTool, disconnect, getSession, startConnect, type ToolName, type ToolResult } from "./api.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";

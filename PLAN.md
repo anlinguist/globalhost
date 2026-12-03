@@ -312,10 +312,10 @@ The owner wants to use the factory from a phone, through agents they already pay
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
 
-- PWA as a Worker at `app.globalhost.ai`, behind Access. It acts as the owner through the ADR-0021 MCP tools, as the pre-registered client `ghost-app` (ADR-0027), not with its own GitHub auth.
+- PWA as a Worker at `app.globalhost.ai`, behind Access. It acts as the owner through the ADR-0021 MCP tools, as the pre-registered client `ghost-app` (ADR-0030), not with its own GitHub auth.
 - Inbox from GitHub queries; approve/redirect/discard/ship mapped 1:1 to label/comment/close/merge.
 - **Requests and approvals happen in the app** (owner, 2026-12-03). An approval opens the `ship.globalhost.ai` page from an in-app sheet, unless a later ADR decides otherwise; the app itself never runs a passkey ceremony.
-- **Slice 2, the app shell (ADR-0027, proposed for the owner to accept): code in, not applied or deployed.**
+- **Slice 2, the app shell (ADR-0030, proposed for the owner to accept): code in, not applied or deployed.**
   - **In:** `packages/app`, a Worker plus PWA with Inbox, Item and Actions. Actions are `plan`, `build`, `steer`, `ship`, `share_preview` and `revoke_share`; ship and share open the ship page.
   - **Security:** a strict CSP with Trusted Types, WebAuthn off by `Permissions-Policy`, untrusted text rendered as plain text, and an offline shell that never caches `/api`.
   - **The grant:** held in the Worker's Durable Object with single-use refresh, capped at 8 hours by the app and by the MCP server (`max_grant_s` on the client).
@@ -327,7 +327,7 @@ The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factor
     - deploy the MCP Worker with the new client;
     - the two Worker secrets;
     - `wrangler deploy` (`packages/app/README.md`).
-  - **Left for the notifications track:** the service worker's push handlers, `/notifications/` and `/api/push/` (ADR-0027 §7).
+  - **Left for the notifications track:** the service worker's push handlers, `/notifications/` and `/api/push/` (ADR-0030 §7).
   - **Not yet:** PNG icons, and the chat agent (ADR-0024).
 - **Planning happens in the app** (owner, 2026-10-30). Either as a conversation that maps onto the issue's plan comments (reply → planner revises), or, for a net-new feature, a pre-issue planning session whose result *creates* the issue and promotes it straight to build. Either way the approval is the owner's action, made through user-to-server auth, so the trust gate sees the owner as sender; the factory's own bot identity never counts as an owner.
 - Web Push with tiers (blocking immediate, previews in a daily digest, routine weekly); digest generation.

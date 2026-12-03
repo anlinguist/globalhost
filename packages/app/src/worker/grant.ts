@@ -1,4 +1,4 @@
-// The app's MCP grant (ADR-0027 §2-3): the app is a pre-registered OAuth client of the MCP server (ADR-0021 §2), and
+// The app's MCP grant (ADR-0030 §2-3): the app is a pre-registered OAuth client of the MCP server (ADR-0021 §2), and
 // this Durable Object logic is the only place its tokens exist. The browser never sees them.
 //
 // Why server-side and single-flight: the MCP server rotates refresh tokens and treats a rotated-out one coming back as

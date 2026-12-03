@@ -1,4 +1,4 @@
-// Cloudflare Access in front of app.globalhost.ai (ADR-0024 §3, ADR-0027 §4). Access already admits only the owner;
+// Cloudflare Access in front of app.globalhost.ai (ADR-0024 §3, ADR-0030 §4). Access already admits only the owner;
 // the Worker checks the JWT again, as the access-guard does for previews (ADR-0016), so a missing or mis-scoped Access
 // application (the previews' wildcard one, say) fails closed instead of serving the owner's factory. Same verification
 // as packages/preview-router's verifyAccessJwt (RS256 under the team's certs), plus this application's AUD, the

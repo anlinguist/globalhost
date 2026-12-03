@@ -103,7 +103,7 @@ export function createFactory({
   previewSeatToken,
 }: FactoryInputs) {
   const { project, region } = config;
-  // ADR-0027: the app's Access application lives on the Cloudflare zone; without it the flag would silently do nothing.
+  // ADR-0030: the app's Access application lives on the Cloudflare zone; without it the flag would silently do nothing.
   if (config.ghostApp === "on" && !cloudflare) throw new Error("ghostApp on needs the cloudflare config (the app.<zone> Access application)");
   const projectInfo = gcp.organizations.getProjectOutput({ projectId: project });
   const projectNumber = projectInfo.number;

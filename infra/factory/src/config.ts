@@ -234,7 +234,7 @@ export const FactoryConfigSchema = z
     /** Seat cleanup (ADR-0026 §9): `dry-run` logs what it would free; `apply` frees. Record cleanup always runs. */
     previewSeatCleanup: z.enum(["dry-run", "apply"]).default("dry-run"),
     /**
-     * The G.Host app (ADR-0027, `src/ghost-app.ts`). `on`: the app.<zone> Access application for the owner, whose AUD
+     * The G.Host app (ADR-0030, `src/ghost-app.ts`). `on`: the app.<zone> Access application for the owner, whose AUD
      * the app Worker checks. Needs the `cloudflare` config. The Worker itself is deployed with Wrangler (packages/app).
      */
     ghostApp: z.enum(["off", "on"]).default("off"),

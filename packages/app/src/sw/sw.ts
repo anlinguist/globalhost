@@ -1,4 +1,4 @@
-// The G.Host service worker (ADR-0027 §6): an offline copy of the shell, nothing else. It never caches /api or
+// The G.Host service worker (ADR-0030 §6): an offline copy of the shell, nothing else. It never caches /api or
 // /oauth responses, so no owner data or factory text is stored on the device, and every factory read is live.
 // BUILD_ID and SHELL are filled in by scripts/build-assets.mjs; a new build gets a new cache and drops the old one.
 
@@ -54,7 +54,7 @@ sw.addEventListener("fetch", (event) => {
   event.respondWith((async () => (await caches.match(url.pathname, { cacheName: CACHE })) ?? fetch(req))());
 });
 
-// ---- notifications hook (ADR-0027 §7) ----------------------------------------------------------------------------------
+// ---- notifications hook (ADR-0030 §7) ----------------------------------------------------------------------------------
 // The notifications track adds its `push` and `notificationclick` listeners here, in this file, so they ship in the one
 // service worker registered at scope "/". It serves its subscribe page from /notifications/ (public/notifications/,
 // same CSP) and its endpoints under /api/push/ in the Worker. Nothing here handles push yet.

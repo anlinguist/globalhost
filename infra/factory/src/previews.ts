@@ -435,7 +435,7 @@ export function createPreviews({
       autoRedirectToIdentity: true,
       policies: [{ id: guestGate.id, precedence: 1 }],
     });
-    // The G.Host app (ADR-0027): its own application and AUD for app.<zone>, as the note above the previews' one asks.
+    // The G.Host app (ADR-0030): its own application and AUD for app.<zone>, as the note above the previews' one asks.
     const ghostApp = config.ghostApp === "on" ? createGhostAppAccess(c) : undefined;
     return {
       sharing,

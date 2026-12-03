@@ -1,6 +1,6 @@
 # packages/app: the G.Host app shell
 
-A minimal installable PWA at `app.globalhost.ai` (ADR-0027, PLAN Phase 3): three screens over the MCP server's tools, no chat agent yet.
+A minimal installable PWA at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): three screens over the MCP server's tools, no chat agent yet.
 
 - **Inbox**: the `inbox` tool. Item references in the server's own text open the item.
 - **Item**: the `item` tool. Text the owner didn't write is shown as plain text in a box marked "Not written by you".

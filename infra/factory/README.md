@@ -32,7 +32,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | `<product>-dev` | secrets `preview-access-client-id/secret` | the Access CI service token (1 year); readable by `preview-screenshots` only |
 | Cloudflare | proxied `*` AAAA `100::`, Worker `globalhost-preview-router` + route `*.<zone>/*`, Access app `globalhost previews` (owner policy + CI service-token policy), service token | the Worker's `PREVIEW_SERVICES` map is built from the services above |
 | Cloudflare, `previewSharing` `router` or `on` (ADR-0026) | `tls` keys `share-hop-key` (Ed25519) and `share-eval-key` (RSA 2048), KV `globalhost-preview-shares`, Access bypass app `share-eval.<zone>`, the router's guest bindings and hourly cron trigger | each guard gets `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY`; only with `on` does the guests' gate become everyone + External Evaluation (`https://share-eval.<zone>/`). With `off` (the default) or `router`, the guests' application stays owner-only. Stack output `previewSharesKvNamespaceId` |
-| Cloudflare, `ghostApp: on` (ADR-0027, `src/ghost-app.ts`) | Access app `G.Host app (ADR-0027)` for `app.<zone>` + owner policy `ghost-app-owner` | owner emails only, 24 h sessions, no service token or bypass; its own AUD (stack output `ghostAppAccessAud`), which the app Worker requires. The Worker (`packages/app`) and its routes are deployed with Wrangler, not here. Default `off` |
+| Cloudflare, `ghostApp: on` (ADR-0030, `src/ghost-app.ts`) | Access app `G.Host app (ADR-0030)` for `app.<zone>` + owner policy `ghost-app-owner` | owner emails only, 24 h sessions, no service token or bypass; its own AUD (stack output `ghostAppAccessAud`), which the app Worker requires. The Worker (`packages/app`) and its routes are deployed with Wrangler, not here. Default `off` |
 | billing | the factory budget's filter includes each dev project | dev spend counts toward the alerts and the `paused` flag (preview workflows don't read the flag yet) |
 
 ### Release observers (PLAN P1-12, ADR-0017, `src/releases.ts`)
@@ -300,7 +300,7 @@ With `router` or `on`, `pulumi preview` shows the router's bindings and the poli
 
 To end every share at once (e.g. the MCP Worker is suspect), raise `shareEpoch` and `pulumi up`. Rotating the hop key is `pulumi up --replace` on `share-hop-key`; shared PRs' guests are locked out until each PR's next preview deploy.
 
-### G.Host app (ADR-0027)
+### G.Host app (ADR-0030)
 
 Behind `ghostApp` (`off` by default). Not applied yet; the owner decides when. In order:
 

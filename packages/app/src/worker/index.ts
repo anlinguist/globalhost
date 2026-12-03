@@ -1,4 +1,4 @@
-// The G.Host app Worker at app.globalhost.ai (ADR-0027): serves the PWA shell behind Cloudflare Access and holds the
+// The G.Host app Worker at app.globalhost.ai (ADR-0030): serves the PWA shell behind Cloudflare Access and holds the
 // app's MCP grant, so the browser only ever talks to this origin.
 //
 //   every request        Access JWT for this application's AUD and the owner's email, else 403
@@ -9,7 +9,7 @@
 //   POST /api/tool       one allowlisted tools/call through the grant
 //   GET  anything else   the static shell (Workers assets), with the strict headers
 //
-// Reserved for the notifications track (ADR-0027 §7): `/notifications/` (its subscribe page, a static file under
+// Reserved for the notifications track (ADR-0030 §7): `/notifications/` (its subscribe page, a static file under
 // public/) and `/api/push/` (its endpoints). Nothing here answers `/api/push/` yet.
 import { verifyAccess } from "./access.js";
 import { ConfigError, loadConfig, CALLBACK_PATH, type Config, type Env } from "./config.js";

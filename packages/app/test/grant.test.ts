@@ -1,4 +1,4 @@
-// The grant's refresh discipline (ADR-0027 §3): the MCP server treats a rotated-out refresh token coming back as theft
+// The grant's refresh discipline (ADR-0030 §3): the MCP server treats a rotated-out refresh token coming back as theft
 // and wipes the owner's GitHub sign-in, so the app must present each refresh token at most once, whatever happens.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_GRANT_S, REFRESH_MARGIN_S } from "../src/worker/grant.js";

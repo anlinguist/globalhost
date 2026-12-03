@@ -78,7 +78,7 @@ const ClientSchema = z.strictObject({
   name: z.string().min(1).max(60).regex(/^[\p{L}\p{N} ._()-]+$/u),
   redirect_uris: z.array(redirectUri).min(1).max(10),
   /**
-   * Optional hard cap on a grant's whole life, in seconds from the code exchange (ADR-0027 §3): refreshes never extend
+   * Optional hard cap on a grant's whole life, in seconds from the code exchange (ADR-0030 §3): refreshes never extend
    * it, and access and refresh tokens never outlive it. Without it a grant lives while it's refreshed (7-day refresh
    * tokens, rotating).
    */

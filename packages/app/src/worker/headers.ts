@@ -1,4 +1,4 @@
-// Response headers for everything app.globalhost.ai serves (ADR-0027 §5): a strict CSP with Trusted Types, no framing,
+// Response headers for everything app.globalhost.ai serves (ADR-0030 §5): a strict CSP with Trusted Types, no framing,
 // no third-party anything, and a Permissions-Policy that turns WebAuthn off on this origin, so no passkey ceremony
 // can ever run inside the app (ship and share are confirmed on ship.globalhost.ai, ADR-0025 §4, ADR-0026 §3).
 

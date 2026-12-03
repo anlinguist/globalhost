@@ -1,4 +1,4 @@
-// Untrusted fields render as text, never HTML (ADR-0027 §5). The fake DOM below has no HTML sink at all: assigning
+// Untrusted fields render as text, never HTML (ADR-0030 §5). The fake DOM below has no HTML sink at all: assigning
 // innerHTML or outerHTML throws, and so does any `on*` attribute, so a test passes only if rendering uses text alone.
 import { fenceUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { describe, expect, it } from "vitest";

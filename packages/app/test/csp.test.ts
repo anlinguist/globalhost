@@ -1,4 +1,4 @@
-// The app's CSP, Trusted Types and the rest of its headers (ADR-0027 §5): on every response the Worker sends, and
+// The app's CSP, Trusted Types and the rest of its headers (ADR-0030 §5): on every response the Worker sends, and
 // checked against the shell's own files, so no inline script, third-party origin or HTML sink can slip in.
 import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";

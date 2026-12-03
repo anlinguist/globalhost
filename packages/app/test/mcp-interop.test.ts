@@ -52,7 +52,7 @@ describe("the committed configuration", () => {
     const client = cfg.clients.get(clientId);
     expect(client).toBeDefined();
     expect(client!.redirect_uris).toEqual([`${appOrigin}${CALLBACK_PATH}`]);
-    // The server enforces the app's 8-hour cap itself (ADR-0027 §3), not only the app.
+    // The server enforces the app's 8-hour cap itself (ADR-0030 §3), not only the app.
     expect(client!.max_grant_s).toBe(MAX_GRANT_S);
     expect(redirectAllowed(client!, "https://app.globalhost.ai/oauth/callback")).toBe(true);
     for (const bad of ["https://app.globalhost.ai/oauth/callback/", "https://app.globalhost.ai/oauth/callback?x=1", "https://evil.globalhost.ai/oauth/callback", "http://app.globalhost.ai/oauth/callback"]) {

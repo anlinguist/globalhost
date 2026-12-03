@@ -1,4 +1,4 @@
-// A client's hard grant cap (`max_grant_s`, ADR-0027 §3): enforced here on the server, so a copy of the client's
+// A client's hard grant cap (`max_grant_s`, ADR-0030 §3): enforced here on the server, so a copy of the client's
 // tokens can't be refreshed past it, no token outlives it, and a grant the client dropped lapses at it instead of
 // keeping the owner's GitHub sign-in alive for a rolling 7 days.
 import { describe, expect, it } from "vitest";

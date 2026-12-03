@@ -1,4 +1,4 @@
-// The G.Host app's edge (ADR-0027 §4, behind `ghostApp: on`): its own Cloudflare Access application for
+// The G.Host app's edge (ADR-0030 §4, behind `ghostApp: on`): its own Cloudflare Access application for
 // app.<zone>, admitting the owner only. More specific than the previews' `*.<zone>` application, so it takes over that
 // host, and it has its own AUD: a preview host's JWT carries the previews' AUD and the app Worker refuses it.
 //
@@ -25,7 +25,7 @@ export function createGhostAppAccess(c: pulumi.Output<CloudflareConfig>): { aud:
   });
   const app = new cloudflare.ZeroTrustAccessApplication("ghost-app", {
     accountId: c.accountId,
-    name: "G.Host app (ADR-0027)",
+    name: "G.Host app (ADR-0030)",
     type: "self_hosted",
     domain: pulumi.interpolate`${GHOST_APP_LABEL}.${c.zone}`,
     sessionDuration: GHOST_APP_SESSION,

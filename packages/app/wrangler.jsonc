@@ -1,4 +1,4 @@
-// The G.Host app Worker (ADR-0027). The owner deploys it: `pnpm build` at the repo root, then
+// The G.Host app Worker (ADR-0030). The owner deploys it: `pnpm build` at the repo root, then
 // `npx wrangler@4.162.0 deploy` from this directory, only after Pulumi has created the app.globalhost.ai Access
 // application (`ghostApp: on`, infra/factory). No secrets or account IDs here: the two secrets are set with
 // `wrangler secret put` (README.md), and the account comes from the owner's Wrangler login.

@@ -1,4 +1,4 @@
-// ADR-0027 §4: the G.Host app's Access application behind `ghostApp`. Off, the stack is unchanged; on, one owner-only
+// ADR-0030 §4: the G.Host app's Access application behind `ghostApp`. Off, the stack is unchanged; on, one owner-only
 // application for app.<zone> with its own AUD, and no service-token or bypass policy anywhere near it.
 import * as pulumi from "@pulumi/pulumi";
 import { describe, expect, it } from "vitest";
