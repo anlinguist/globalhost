@@ -90,6 +90,11 @@ const ClientSchema = z.strictObject({
    * tokens, rotating).
    */
   max_grant_s: z.number().int().min(600).max(7 * 24 * 3600).optional(),
+  /**
+   * The client may register and remove the owner's push devices (ADR-0031 §6) through /push/*. Only the G.Host app
+   * (`ghost-app`), whose grant lives behind its own Access check; never Claude's connector.
+   */
+  push_devices: z.boolean().optional(),
 });
 export type ClientConfig = z.infer<typeof ClientSchema> & { id: string };
 

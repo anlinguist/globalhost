@@ -42,7 +42,7 @@ const hash = createHash("sha256");
 for (const f of files) hash.update(f).update("\0").update(readFileSync(join(out, f.slice(1)))).update("\0");
 const buildId = hash.digest("hex").slice(0, 16);
 // The navigation shell is cached as "/" (the Worker serves index.html there).
-const shell = ["/", ...files.filter((f) => f !== "/index.html" && !f.startsWith("/notifications/"))];
+const shell = ["/", ...files.filter((f) => f !== "/index.html")];
 
 const fill = (text, placeholder, value) => {
   const count = text.split(placeholder).length - 1;

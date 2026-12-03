@@ -1,10 +1,11 @@
 # packages/app: the G.Host app shell
 
-A minimal installable PWA at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): three screens over the MCP server's tools, no chat agent yet.
+The owner's one installable app, at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): three screens over the MCP server's tools and a Notifications screen (ADR-0031), no chat agent yet.
 
 - **Inbox**: the `inbox` tool. Item references in the server's own text open the item.
 - **Item**: the `item` tool. Text the owner didn't write is shown as plain text in a box marked "Not written by you".
 - **Actions**: `plan` and `build` on issues; `steer` on both; `ship`, `share_preview` and `revoke_share` on PRs. Every write asks first. `ship` and `share_preview` only return a link: the app opens it on `ship.globalhost.ai` in a new top-level page (an in-app browser sheet in the iOS PWA), where the owner checks it and confirms with the ship passkey. The app never runs a passkey ceremony; its `Permissions-Policy` turns WebAuthn off on this origin.
+- **Notifications** (`#/notifications`, from the inbox): turns push notifications on or off for this device. The MCP Worker sends them (ADR-0031); see "Push notifications" below.
 
 ```
 browser (PWA, same origin only) ──/api──▶ app Worker ──service binding──▶ MCP Worker ──▶ GitHub (as the owner)
@@ -24,13 +25,26 @@ The tokens never reach the browser. One Durable Object keeps them, sealed with A
 
 The grant ends 8 hours after connecting (ADR-0024 §4). The MCP server enforces the same cap (`max_grant_s: 28800` on the `ghost-app` entry), so a copy of the tokens can't be refreshed past it, and a grant the app drops early lapses at the server by then.
 
+## Push notifications
+
+The MCP Worker holds the VAPID key and the owner's devices and sends every notification. This app only subscribes the device and relays the subscription, over the same grant it calls tools with:
+
+```
+Notifications screen ──/api/push/subscribe──▶ app Worker ──POST /push/subscribe, Bearer <grant>──▶ MCP Worker ──▶ push service ──▶ this device's service worker
+```
+
+- `GET /api/push/key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`. All need the Access JWT; the POSTs also need the app's own origin. Without a live grant they answer "not connected" and relay nothing.
+- The Worker refuses a malformed subscription (anything but `{ endpoint: https…, keys: { p256dh, auth } }` with the right lengths) before relaying it. The MCP Worker checks it again (an allowlisted push service, a P-256 key) and accepts it only from the `ghost-app` grant (`push_devices` in its `MCP_CLIENTS`).
+- `src/sw/sw.ts` shows each push as sent and, on a click, opens only a `github.com` link or the app.
+- The MCP Worker answers with codes; the screen shows its own fixed sentences.
+
 ## Files
 
 | Path | What |
 |---|---|
 | `src/worker/` | The Worker: Access check, `/api`, the OAuth callback, the Durable Object (`AppState`), the headers (CSP, Trusted Types, Permissions-Policy) |
 | `src/client/` | The browser modules, compiled to `dist/public/*.js` and served as-is (no bundler). `render.ts` turns tool text into DOM nodes with text only |
-| `src/sw/sw.ts` | The service worker: an offline copy of the shell; never caches `/api` or `/oauth` |
+| `src/sw/sw.ts` | The service worker: an offline copy of the shell (never caches `/api` or `/oauth`), and the push and notification-click handlers |
 | `public/` | `index.html`, `styles.css`, `manifest.webmanifest`. The icons come from `docs/brand/` at build time |
 | `scripts/build-assets.mjs` | Assembles `dist/public` and fills the service worker's build id and shell list |
 
@@ -53,5 +67,6 @@ All of this is outward-facing, so the owner does it, in this order:
    - `status` in Claude lists two grants, Claude and G.Host app;
    - "Add to Home Screen" installs it.
 6. **Ship from the app:** Actions → Ship… → "Open the ship page" opens `ship.globalhost.ai` with the PR and commit. Confirm there with the ship passkey.
+7. **Notifications** (optional, once the MCP Worker's push is on: `packages/mcp/README.md`, "Push notifications: rollout", steps 1–2): on the phone, open G.Host from the home screen (iOS delivers Web Push only to home-screen apps), connect, then Inbox → Notifications → Turn on notifications. A test notification arrives within seconds. Each device is registered from its own home-screen app; the MCP Worker keeps at most 10.
 
 To end the app's access at once: `/admin/revoke-all` on the MCP server (it revokes every client), or delete the Worker.

@@ -71,3 +71,45 @@ export async function callTool(name: ToolName, args: Record<string, unknown>): P
   if (body.error === "tool_not_allowed") return { ok: false, error: "refused" };
   return { ok: false, error: "upstream" };
 }
+
+// ---- push notifications (ADR-0031) ------------------------------------------------------------------------------------
+
+export type PushProblem = "not_connected" | "access_expired" | "offline" | "disabled" | "bad_subscription" | "upstream";
+export type PushResult<T> = { ok: true; value: T } | { ok: false; error: PushProblem; reason?: string };
+
+async function pushCall<T>(path: string, init: RequestInit, read: (body: Record<string, unknown>) => T | null): Promise<PushResult<T>> {
+  const r = await request(path, init);
+  if (r === "offline" || r === "access_expired") return { ok: false, error: r };
+  const body: unknown = await r.json().catch(() => null);
+  if (!isObject(body)) return { ok: false, error: "upstream" };
+  if (body.ok === true) {
+    const value = read(body);
+    return value === null ? { ok: false, error: "upstream" } : { ok: true, value };
+  }
+  if (body.error === "not_connected") return { ok: false, error: "not_connected", reason: typeof body.reason === "string" ? body.reason : "none" };
+  if (body.error === "disabled" || body.error === "bad_subscription") return { ok: false, error: body.error };
+  return { ok: false, error: "upstream" };
+}
+
+/** Whether the factory sends push notifications, and the key to subscribe with (null while it doesn't). */
+export function getPushKey(): Promise<PushResult<{ enabled: boolean; vapidPublicKey: string | null }>> {
+  return pushCall("/api/push/key", { method: "GET" }, (b) =>
+    typeof b.enabled === "boolean" ? { enabled: b.enabled, vapidPublicKey: typeof b.vapidPublicKey === "string" ? b.vapidPublicKey : null } : null,
+  );
+}
+
+export interface SubscriptionJson {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+/** Registers this device's subscription through the app Worker; "test_failed": stored, but the test didn't arrive. */
+export function subscribePush(subscription: SubscriptionJson): Promise<PushResult<"subscribed" | "test_failed">> {
+  return pushCall("/api/push/subscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subscription }) }, (b) =>
+    b.code === "subscribed" || b.code === "test_failed" ? b.code : null,
+  );
+}
+
+export function unsubscribePush(endpoint: string): Promise<PushResult<true>> {
+  return pushCall("/api/push/unsubscribe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ endpoint }) }, () => true);
+}

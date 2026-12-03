@@ -293,7 +293,7 @@ export function challengeOf(clientDataJSON: string): string | undefined {
 
 /**
  * Verifies an assertion from the server's own passkey (RP ID and origin this server's; user verification required)
- * against a challenge already taken, and stores the new counter. Consent and push registration (ADR-0031) use it.
+ * against a challenge already taken, and stores the new counter.
  */
 export async function verifyOwnerPasskey(ctx: Ctx, resp: z.infer<typeof AssertionSchema>, challenge: string): Promise<"ok" | "unknown_passkey" | "passkey_failed"> {
   const passkey = (await ctx.state.listPasskeys()).find((p) => p.id === resp.id);
@@ -542,7 +542,7 @@ async function showRegistration(ctx: Ctx, flowId: string, browser: string, login
     userID: new TextEncoder().encode(`gh:${ctx.cfg.ownerId}`) as never,
     attestationType: "none",
     timeout: 120_000,
-    authenticatorSelection: { residentKey: "required", userVerification: "required" },
+    authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
   });
   await ctx.state.putChallenge(options.challenge, "register", flowId);
   return registerPage({ flow: flowId, login, options });

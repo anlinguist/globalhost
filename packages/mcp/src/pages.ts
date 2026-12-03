@@ -66,10 +66,6 @@ export interface Page {
   data?: unknown;
   status?: number;
   headers?: Record<string, string>;
-  /** Fixed markup for <head> (the push page's manifest link). Never built from request data. */
-  head?: string;
-  /** Extra CSP directives (the push page: its service worker, manifest and icon, all same-origin). */
-  cspExtra?: string;
 }
 
 export function page(p: Page): Response {
@@ -77,14 +73,14 @@ export function page(p: Page): Response {
   const data = p.data === undefined ? "" : `<script id="data" type="application/json">${jsonForScript(p.data)}</script>`;
   const script = p.script ? `<script nonce="${nonce}">${p.script}</script>` : "";
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="same-origin"><title>${escapeHtml(p.title)}</title>${p.head ?? ""}<style nonce="${nonce}">${STYLE}</style></head>
+<meta name="referrer" content="same-origin"><title>${escapeHtml(p.title)}</title><style nonce="${nonce}">${STYLE}</style></head>
 <body><main>${p.body}</main>${data}${script}</body></html>`;
   return new Response(html, {
     status: p.status ?? 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'${p.cspExtra ? `; ${p.cspExtra}` : ""}`,
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'`,
       "x-frame-options": "DENY",
       // Not no-referrer: under it a browser sends `Origin: null` on a form POST, and the same-origin check on
       // /setup, /consent and the other forms refuses the owner. same-origin still sends no referrer to GitHub.

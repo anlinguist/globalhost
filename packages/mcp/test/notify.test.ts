@@ -8,8 +8,9 @@ import { handle } from "../src/index.js";
 import { NOTIFY_PER_REPO_PER_HOUR, authorizeNotify, notifyFailLimiter } from "../src/notify.js";
 import { resetOidcKeys } from "../src/oidc.js";
 import { b64url } from "../src/util.js";
-import { Browser, makeEnv, makeWorld, MemoryStorage, ORIGIN, OWNER_ID, registerOwnerPasskey, type World } from "./helpers.js";
-import { addPushService, FakeOidc, newSubscription, newVapidJwk, openPush, type PushService, type UserAgent } from "./push-helpers.js";
+import { StateLogic } from "../src/state.js";
+import { makeEnv, makeWorld, MemoryStorage, ORIGIN, OWNER_ID, type World } from "./helpers.js";
+import { addPushService, CLIENTS, FakeOidc, newSubscription, newVapidJwk, openPush, type PushService, type UserAgent } from "./push-helpers.js";
 
 let env: Env;
 let storage: MemoryStorage;
@@ -25,19 +26,22 @@ const now = () => Math.floor(Date.now() / 1000);
 async function setup(over: Partial<Env> = {}) {
   resetOidcKeys();
   notifyFailLimiter.reset();
-  ({ env, storage } = makeEnv({ PUSH_NOTIFY: "on", VAPID_PRIVATE_KEY: JSON.stringify(await newVapidJwk()), NOTIFY_REPOS, ...over }));
+  ({ env, storage } = makeEnv({ MCP_CLIENTS: CLIENTS, PUSH_NOTIFY: "on", VAPID_PRIVATE_KEY: JSON.stringify(await newVapidJwk()), NOTIFY_REPOS, ...over }));
   world = makeWorld();
   svc = addPushService(world);
   oidc = await new FakeOidc().init();
   oidc.install(world);
-  // One registered device (done with push on, whatever the test then switches).
+  // One registered device, relayed by the G.Host app's Worker with its grant (done with push on, whatever the test
+  // then switches).
   const regEnv = { ...env, PUSH_NOTIFY: "on" };
-  const key = await registerOwnerPasskey(regEnv, world);
+  const appToken = (await new StateLogic(storage).issueGrant("ghost-app", 28800)).accessToken;
   const sub = await newSubscription();
   ua = sub.ua;
-  const b = new Browser(regEnv, world);
-  const o = (await (await b.postJson("/app/push/options", { subscription: sub.json })).json()) as { options: { challenge: string } };
-  const r = await b.postJson("/app/push/register", { subscription: sub.json, response: await key.assert(o.options.challenge) });
+  const r = await handle(
+    new Request(`${ORIGIN}/push/subscribe`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${appToken}` }, body: JSON.stringify({ subscription: sub.json }) }),
+    regEnv,
+    world.deps,
+  );
   if (r.status !== 200) throw new Error(`register: ${r.status}`);
   svc.received.length = 0;
 }

@@ -207,7 +207,7 @@ The budget-pause function writes the mirror before `state.json`, retrying. If th
 
 ### Push notifications (ADR-0031)
 
-The Worker pushes a notification to the owner's registered devices when a factory workflow says a plan is ready, the agent has a question, a factory PR opened or got new commits (a new preview), a review was posted, a run failed, or a release was confirmed or failed.
+The Worker is the sender: it keeps the VAPID key and the owner's devices and pushes a notification to them when a factory workflow says a plan is ready, the agent has a question, a factory PR opened or got new commits (a new preview), a review was posted, a run failed, or a release was confirmed or failed.
 
 ```
 dispatcher / reviewer / observer job ──POST /notify, Bearer <GitHub OIDC token, aud globalhost-notify>──▶ Worker
@@ -218,12 +218,19 @@ dispatcher / reviewer / observer job ──POST /notify, Bearer <GitHub OIDC tok
                                            Web Push (RFC 8291 aes128gcm, VAPID) ──▶ Apple / Google / Mozilla ──▶ phone
 ```
 
-- **The page:** `https://mcp.globalhost.ai/app/` is installable (manifest and service worker, both scoped to `/app/`). On iPhone, add it to the home screen and open it from there; iOS delivers Web Push only to home-screen apps. Turn on asks for notification permission and subscribes; Confirm with passkey registers the device with the server's own passkey (the `/setup` one, RP ID `mcp.globalhost.ai`), bound to that exact subscription. The options name no credential, so this needs a discoverable passkey; `/setup` now requires one (an older non-discoverable security key needs re-registering through `/admin/reopen-registration`). A test notification follows. Turn off forgets this device.
+- **Devices come from the G.Host app** (`packages/app`, `app.globalhost.ai`; one installable app, ADR-0030): its Notifications screen subscribes the device, and its Worker relays the subscription here over its service binding with the `ghost-app` grant's access token. This Worker serves no page or service worker for it.
+  ```
+  app.globalhost.ai (Access, own origin) ──/api/push/subscribe──▶ app Worker ──POST /push/subscribe, Bearer <ghost-app access token>──▶ this Worker
+  ```
+  - `POST /push/key`: `{ ok, enabled, vapidPublicKey }`, the key the browser subscribes with (null while push is off).
+  - `POST /push/subscribe` `{ subscription }`: stored, then a fixed test notification. Answers a code (`subscribed`, `test_failed`, `disabled`, `bad_subscription`, `bad_key`), never text.
+  - `POST /push/unsubscribe` `{ endpoint }`: the same answer whether or not it was registered.
+  - Each needs an access token of a grant whose client has `"push_devices": true` in `MCP_CLIENTS` (only `ghost-app`; Claude's connector gets 403) and no `Origin` header (a browser gets 403). The endpoint must be an allowlisted push service and the key a P-256 point.
 - **Text:** fixed templates only (core `notificationFor`): for example "Plan ready · numu-know #57" / "The planner posted a plan on issue #57. Apply factory:build, or reply to revise it." The request can't carry text: an unknown field is refused. Links are built by the Worker and the service worker opens only `https://github.com/` links.
 - **Tiers:** the sender skips a kind whose `factory.yaml` `notifications` tier is `none`. `digest` is sent at once until digests exist.
 - **Devices:** at most 10; a new one past that replaces the oldest. A push service's 404/410 deletes the device.
-- **Limits:** 60 notifications per repo per hour; refused `/notify` calls 30 a minute per IP; registration 20 requests per 10 minutes per IP.
-- **Switches:** `PUSH_NOTIFY` must be exactly `on` and `VAPID_PRIVATE_KEY` valid, or `/notify` answers 503 before reading the token and registration is refused. Repos send only when their `GLOBALHOST_NOTIFY_URL` variable is set. `POST /admin/push-clear` forgets every device.
+- **Limits:** 60 notifications per repo per hour; refused `/notify` calls 30 a minute per IP; `/push/*` 20 requests per 10 minutes per IP, failed tokens counted with the token endpoint's.
+- **Switches:** `PUSH_NOTIFY` must be exactly `on` and `VAPID_PRIVATE_KEY` valid, or `/notify` answers 503 before reading the token, `/push/key` says push is off and registration is refused. Repos send only when their `GLOBALHOST_NOTIFY_URL` variable is set. `POST /admin/push-clear` forgets every device.
 - **Logs:** kind, repo, number, counts and refusal reasons. Never the token.
 
 ## Owner setup
@@ -291,11 +298,12 @@ Nothing is sent until every step is done. Each is the owner's, since it's a secr
    node -e 'const k=require("node:crypto").generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({format:"jwk"});process.stdout.write(JSON.stringify(k))' | npx wrangler@4.162.0 secret put VAPID_PRIVATE_KEY
    ```
    Replacing it later makes every device register again.
-2. **Turn it on:** in `wrangler.jsonc`, set `PUSH_NOTIFY` to `"on"`. Check `NOTIFY_REPOS` lists each product repo by GitHub repository ID with its default branch (`gh api repos/<owner>/<repo> --jq .id`). Then `pnpm build` at the repo root and `npx wrangler@4.162.0 deploy` here.
-3. **Register the phone:** open `https://mcp.globalhost.ai/app/` in Safari, Share, Add to Home Screen, open G.Host from the home screen, tap Turn on notifications, allow them, then Confirm with passkey. A test notification ("Notifications are on") should arrive within seconds. Repeat on any other device.
-4. **Update each product repo's workflows** from `templates/.github/workflows/` (`globalhost.yml`, `globalhost-review.yml`, `globalhost-release.yml`). They pass `GLOBALHOST_NOTIFY_URL` through to the steps. Merge that PR yourself. A `gce-vm-pull` product's release workflow is unchanged, so its releases aren't announced yet (ADR-0031, Consequences).
-5. **Enable it per repo:** set the repository variable `GLOBALHOST_NOTIFY_URL` to `https://mcp.globalhost.ai` (Settings → Secrets and variables → Actions → Variables). Unset it to stop that repo's notifications.
-6. **Check:** the next plan, PR or review in that repo produces a notification, and its job log shows `notify: <kind> #<n>: HTTP 200`. A `403` means the job's token didn't match `NOTIFY_REPOS` or the workflow table (ADR-0031 §3); the Worker's log has the reason.
+2. **Turn it on:** in `wrangler.jsonc`, set `PUSH_NOTIFY` to `"on"`. Check `NOTIFY_REPOS` lists each product repo by GitHub repository ID with its default branch (`gh api repos/<owner>/<repo> --jq .id`), and that `MCP_CLIENTS`' `ghost-app` entry has `"push_devices": true`. Then `pnpm build` at the repo root and `npx wrangler@4.162.0 deploy` here.
+3. **Have the G.Host app live** (`packages/app/README.md`: Access application, secrets, deploy). Notifications have no other way in.
+4. **Register the phone:** open `https://app.globalhost.ai` in Safari, Share, Add to Home Screen, open G.Host from the home screen and connect it (GitHub sign-in if asked, then the consent passkey on `mcp.globalhost.ai`). On the inbox tap Notifications, then Turn on notifications, and allow them. A test notification ("Notifications are on") should arrive within seconds. Repeat on any other device, each from its own home-screen app.
+5. **Update each product repo's workflows** from `templates/.github/workflows/` (`globalhost.yml`, `globalhost-review.yml`, `globalhost-release.yml`). They pass `GLOBALHOST_NOTIFY_URL` through to the steps. Merge that PR yourself. A `gce-vm-pull` product's release workflow is unchanged, so its releases aren't announced yet (ADR-0031, Consequences).
+6. **Enable it per repo:** set the repository variable `GLOBALHOST_NOTIFY_URL` to `https://mcp.globalhost.ai` (Settings → Secrets and variables → Actions → Variables). Unset it to stop that repo's notifications.
+7. **Check:** the next plan, PR or review in that repo produces a notification, and its job log shows `notify: <kind> #<n>: HTTP 200`. A `403` means the job's token didn't match `NOTIFY_REPOS` or the workflow table (ADR-0031 §3); the Worker's log has the reason.
 
 **Turning it off:** set `PUSH_NOTIFY` to `"off"` and deploy (nothing is sent; devices stay registered), unset a repo's `GLOBALHOST_NOTIFY_URL`, or forget every device:
 ```

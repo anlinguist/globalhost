@@ -71,6 +71,9 @@ describe("routes", () => {
     expect(item).toEqual({ screen: "item", repo: "anlinguist/numu-know", number: 12 });
     expect(routeHash(item)).toBe("#/item/anlinguist/numu-know/12");
     expect(parseRoute("#/actions/anlinguist/numu-know/3")).toEqual({ screen: "actions", repo: "anlinguist/numu-know", number: 3 });
+    expect(parseRoute("#/notifications")).toEqual({ screen: "notifications" });
+    expect(routeHash({ screen: "notifications" })).toBe("#/notifications");
+    for (const bad of ["#/notifications/", "#/notifications/x", "#/Notifications", "#notifications"]) expect(parseRoute(bad), bad).toEqual({ screen: "inbox" });
   });
 
   it("anything else is the inbox", () => {

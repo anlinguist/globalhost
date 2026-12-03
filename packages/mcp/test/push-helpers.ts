@@ -2,7 +2,13 @@
 // key, a push service that records what it receives, and a fake GitHub OIDC issuer.
 import { b64url } from "../src/util.js";
 import type { VapidJwk } from "../src/webpush.js";
-import { jsonResp, type World } from "./helpers.js";
+import { CLAUDE_CALLBACK, jsonResp, type World } from "./helpers.js";
+
+/** Claude's connector and the G.Host app, as the committed MCP_CLIENTS has them: only the app manages push devices. */
+export const CLIENTS = JSON.stringify({
+  "claude-ai": { name: "Claude", redirect_uris: [CLAUDE_CALLBACK] },
+  "ghost-app": { name: "G.Host app", redirect_uris: ["https://app.globalhost.ai/oauth/callback"], max_grant_s: 28800, push_devices: true },
+});
 
 type WebKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 const buf = (b: Uint8Array) => b as Uint8Array<ArrayBuffer>;

@@ -34,7 +34,7 @@ export const SHIP_CONFIRM_TTL_S = 600;
 export const SHARE_CONFIRM_TTL_S = 600;
 const MAX_RETIRED = 400;
 
-export type ChallengeKind = "consent" | "register" | "push";
+export type ChallengeKind = "consent" | "register";
 
 export interface PendingAuth {
   clientId: string;
@@ -349,8 +349,6 @@ export class StateLogic {
   // ---- WebAuthn challenges -------------------------------------------------------------------------------
 
   async putChallenge(challenge: string, kind: ChallengeKind, binding: string): Promise<void> {
-    // Push challenges are issued before any sign-in (ADR-0031 §6), so expired ones are swept here, as /authorize's are.
-    if (kind === "push") await this.sweep();
     await this.putTemp(`chal:${challenge}`, { kind, binding }, CHALLENGE_TTL_S);
   }
 

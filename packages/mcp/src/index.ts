@@ -8,7 +8,7 @@
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
 //   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
 //   /share/confirm                               the share page's passkey POST, same rules (ADR-0026 §3)
-//   /app/, /app/push/*                           the installable notifications page and device registration (ADR-0031)
+//   /push/key, /push/subscribe, /push/unsubscribe  the owner's push devices, relayed by the G.Host app's Worker (ADR-0031)
 //   /notify                                      a factory workflow's notification request, GitHub OIDC (ADR-0031 §3)
 //   /admin/push-clear                            admin: forget every push subscription
 //   /mcp                                         streamable HTTP MCP, Bearer access token
@@ -30,7 +30,7 @@ import {
 } from "./oauth.js";
 import { MemoryLimiter } from "./limiter.js";
 import { notifyIngest } from "./notify.js";
-import { appIcon, appManifest, appPage, appServiceWorker, pushClear, pushOptions, pushRegister, pushUnregister } from "./push.js";
+import { pushClear, pushKey, pushSubscribe, pushUnsubscribe } from "./push.js";
 import { shareConfirm } from "./share.js";
 import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
@@ -143,23 +143,13 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       // The share page's passkey POST (ADR-0026 §3): the same origin and CORS rules as /ship/confirm.
       if (m === "OPTIONS") return shipPreflight(ctx, req, "share");
       return m === "POST" ? shareConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
-    // Push notifications (ADR-0031). Same-origin pages and POSTs only: no CORS anywhere here.
-    case "/app":
-      return new Response(null, { status: 308, headers: { location: "/app/", "cache-control": "no-store" } });
-    case "/app/":
-      return m === "GET" ? appPage(ctx) : methodNotAllowed("GET");
-    case "/app/manifest.webmanifest":
-      return m === "GET" ? appManifest() : methodNotAllowed("GET");
-    case "/app/sw.js":
-      return m === "GET" ? appServiceWorker() : methodNotAllowed("GET");
-    case "/app/icon.svg":
-      return m === "GET" ? appIcon() : methodNotAllowed("GET");
-    case "/app/push/options":
-      return m === "POST" ? pushOptions(ctx, req) : methodNotAllowed("POST");
-    case "/app/push/register":
-      return m === "POST" ? pushRegister(ctx, req) : methodNotAllowed("POST");
-    case "/app/push/unregister":
-      return m === "POST" ? pushUnregister(ctx, req) : methodNotAllowed("POST");
+    // Push notifications (ADR-0031). The devices are the G.Host app's to manage, server to server: no CORS, no pages.
+    case "/push/key":
+      return m === "POST" ? pushKey(ctx, req) : methodNotAllowed("POST");
+    case "/push/subscribe":
+      return m === "POST" ? pushSubscribe(ctx, req) : methodNotAllowed("POST");
+    case "/push/unsubscribe":
+      return m === "POST" ? pushUnsubscribe(ctx, req) : methodNotAllowed("POST");
     case "/notify":
       return m === "POST" ? notifyIngest(ctx, req) : methodNotAllowed("POST");
     case "/admin/push-clear":
