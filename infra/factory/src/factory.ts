@@ -65,6 +65,10 @@ export interface FactoryInputs {
   routerScript: string;
   /** Owner-set secret config; previews' edge, services and secrets are created once it exists. */
   cloudflare?: pulumi.Output<CloudflareConfig>;
+  /** Secret config `previewSeatKeepEmails` (ADR-0026 §9). */
+  previewSeatKeepEmails?: pulumi.Input<string[]>;
+  /** Secret config `previewSeatToken`: Access: Users Read + Zero Trust: Seats Write, created by the owner. */
+  previewSeatToken?: pulumi.Input<string>;
 }
 
 /** The single attribute sa:gh-dispatch is bound on. Only the dispatch provider maps it. */
@@ -88,7 +92,16 @@ export function dispatchProviderCondition(config: FactoryConfig): string {
   ].join(" && ");
 }
 
-export function createFactory({ config, billingAccount, budgetPauseSource, factoryRepoName, routerScript, cloudflare }: FactoryInputs) {
+export function createFactory({
+  config,
+  billingAccount,
+  budgetPauseSource,
+  factoryRepoName,
+  routerScript,
+  cloudflare,
+  previewSeatKeepEmails,
+  previewSeatToken,
+}: FactoryInputs) {
   const { project, region } = config;
   const projectInfo = gcp.organizations.getProjectOutput({ projectId: project });
   const projectNumber = projectInfo.number;
@@ -532,6 +545,8 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     routerScript,
     cleanupMember: cleanup.member,
     ...(cloudflare ? { cloudflare } : {}),
+    ...(previewSeatKeepEmails ? { previewSeatKeepEmails } : {}),
+    ...(previewSeatToken ? { previewSeatToken } : {}),
   });
 
   // Created after the function: Pub/Sub drops messages published before the trigger's subscription exists.
@@ -575,6 +590,7 @@ export function createFactory({ config, billingAccount, budgetPauseSource, facto
     imagePublisherServiceAccount: previews.imagePublisherServiceAccount,
     imagesWorkloadIdentityProvider: previews.imagesWorkloadIdentityProvider,
     previews: previews.previews,
+    previewSharesKvNamespaceId: previews.previewSharesKvNamespaceId,
     releaseObservers: releases.releaseObservers,
     vmReleases: vmReleases.vmReleases,
     reviewServiceAccount: reviewer?.serviceAccount,

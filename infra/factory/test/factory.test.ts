@@ -509,7 +509,7 @@ describe("previews (P1-11)", () => {
     expect(mcp.inputs.policies as unknown[]).toHaveLength(1);
   });
 
-  it("gives guest hosts their own Access application, owner-only and one-time PIN only until ADR-0026 stage 2", () => {
+  it("gives guest hosts their own Access application, owner-only and one-time PIN only while previewSharing is off", () => {
     const guests = one("cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication", "preview-guests");
     expect(guests.inputs).toMatchObject({
       domain: "*-share.globalhost.ai",

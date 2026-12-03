@@ -132,8 +132,8 @@ All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts. A missing or
 | `SHIP_PASSKEYS` | var | JSON array of `{ id, jwk }`, as core's `OwnerPasskeySchema` and the MCP Worker's `SHIP_PASSKEYS`; only EC P-256 keys verify |
 | `PREVIEW_REPOS` | var | JSON `{ "<product>": "<owner>/<name>" }` |
 | `EVAL_SIGNING_KEY` | secret | RS256 private key as a JWK (JSON) |
-| `OWNER_EMAILS` | var | JSON array of the owner's emails |
-| `KEEP_EMAILS` | var | JSON array of other emails never to free (optional) |
+| `OWNER_EMAILS` | secret | JSON array of the owner's emails (secret only to keep them out of the dashboard; read like a var) |
+| `KEEP_EMAILS` | secret | JSON array of other emails never to free (optional; secret like `OWNER_EMAILS`) |
 | `SEAT_TOKEN` | secret | API token with exactly Access: Users Read and Zero Trust: Seats Write (optional) |
 | `SEAT_CLEANUP` | var | `dry-run` (default) or `apply`; seat step only |
 | `ACCOUNT_ID` | var | the Cloudflare account ID |

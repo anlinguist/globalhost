@@ -35,6 +35,9 @@ importers:
 
   infra/factory:
     dependencies:
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@globalhost/preview-router':
         specifier: workspace:*
         version: link:../../packages/preview-router
@@ -50,6 +53,9 @@ importers:
       '@pulumi/pulumi':
         specifier: 3.268.0
         version: 3.268.0(typescript@6.0.3)
+      '@pulumi/tls':
+        specifier: 5.6.3
+        version: 5.6.3(typescript@6.0.3)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -692,6 +698,9 @@ packages:
         optional: true
       typescript:
         optional: true
+
+  '@pulumi/tls@5.6.3':
+    resolution: {integrity: sha512-glAX4KYmsEGOXPz7yFKcErSogfknYB/4h2/EdeVXifZGW8ic47HCjNI5zPHF4+0DcwmNdLGA7fm2qQz69wS9EA==}
 
   '@rolldown/binding-android-arm-eabi@1.2.15':
     resolution: {integrity: sha512-aLcgK9gIJ3YRvrrtfSBbRa27F5WrpiTaPulnFpsHPxpUHgFlSgnU4854MHwoRGEBhfRJDWCS2WQ7lIjskE9Olw==}
@@ -2977,6 +2986,14 @@ snapshots:
       typescript: 6.0.3
     transitivePeerDependencies:
       - supports-color
+
+  '@pulumi/tls@5.6.3(typescript@6.0.3)':
+    dependencies:
+      '@pulumi/pulumi': 3.268.0(typescript@6.0.3)
+    transitivePeerDependencies:
+      - supports-color
+      - ts-node
+      - typescript
 
   '@rolldown/binding-android-arm-eabi@1.2.15':
     optional: true

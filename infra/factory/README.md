@@ -31,6 +31,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | `<product>-dev` | Cloud Run `<product>-<part>-preview` per part | `guard` (ingress, :8080, starts first) + `app` (:3000, depends on the guard, replaced per PR). `allUsers` invoker: the guard is the gate. Created once `accessGuardImage` and `cloudflare` are set. Run `pulumi up --refresh` so live PR tags are in state before an update |
 | `<product>-dev` | secrets `preview-access-client-id/secret` | the Access CI service token (1 year); readable by `preview-screenshots` only |
 | Cloudflare | proxied `*` AAAA `100::`, Worker `globalhost-preview-router` + route `*.<zone>/*`, Access app `globalhost previews` (owner policy + CI service-token policy), service token | the Worker's `PREVIEW_SERVICES` map is built from the services above |
+| Cloudflare, `previewSharing` only (ADR-0026) | `tls` keys `share-hop-key` (Ed25519) and `share-eval-key` (RSA 2048), KV `globalhost-preview-shares`, Access bypass app `share-eval.<zone>`, the router's guest bindings and hourly cron trigger | the guests' gate becomes everyone + External Evaluation (`https://share-eval.<zone>/`), and each guard gets `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY`. Off (the default), the guests' application stays owner-only. Stack output `previewSharesKvNamespaceId` |
 | billing | the factory budget's filter includes each dev project | dev spend counts toward the alerts and the `paused` flag (preview workflows don't read the flag yet) |
 
 ### Release observers (PLAN P1-12, ADR-0017, `src/releases.ts`)
@@ -272,6 +273,18 @@ In each product repo, create the GitHub environment `globalhost` and restrict it
 3. Set repo variables on this repo from `pulumi stack output`: `GCP_IMAGES_WIF_PROVIDER`, `GCP_IMAGES_SA`, `GCP_IMAGES_REPOSITORY`. Run `gh workflow run access-guard-image.yml --ref main`; its summary prints the digest.
 4. Set `accessGuardImage` in `Pulumi.prod.yaml` to that digest by PR, then `pulumi up --refresh` again: this creates the preview services and fills the Worker's service map.
 5. In the product repo, create GitHub environments `preview-deploy` and `preview-screenshots` (deployment branches: the default branch only), and set the repo variable `GLOBALHOST_PREVIEW_WIF_PROVIDER` to the provider name from `pulumi stack output previews`.
+
+### Preview sharing (ADR-0026 stage 2)
+
+Everything for guest shares is behind `previewSharing` (default `false`); with it off the stack is unchanged. In order:
+
+1. **Guard image.** The guard that understands `GUEST_ACCESS_AUD`/`SHARE_HOP_PUBLIC_KEY` was merged in #95. `access-guard-image.yml` publishes on every push to main that touches the guard; take the digest from the summary of a run at or after #95's commit (or `gh workflow run access-guard-image.yml --ref main`) and set `accessGuardImage` to it by PR. The program refuses `previewSharing` without `accessGuardImage`, but can't tell an old digest from a new one: an older guard reads only `PORT`, `UPSTREAM_PORT`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `HEALTH_PATH`, so it ignores the new variables and stays owner-only (guests get 403, nothing opens).
+2. **Config.** Set `shipPasskeys` in `Pulumi.prod.yaml` to the same JSON array as `SHIP_PASSKEYS` in `packages/mcp/wrangler.jsonc` (public keys; the router verifies only EC P-256), and `previewSharing: true`. Optional: `shareEpoch` (default 1; raising it ends every share), `pulumi config set --secret --path 'previewSeatKeepEmails[0]' <email>` for anyone besides `ownerEmails` whose seat must never be freed.
+3. `pulumi up --refresh`. It creates the keys, the KV namespace and the `share-eval` bypass, updates the router (bindings, cron) and the guests' policy, and rolls new preview service revisions. Open PRs' tagged revisions keep the old guard settings until their next preview deploy. The policy can be updated a moment before the router has its evaluator key; until then the evaluator answers 503 and Access refuses guest sign-ins (closed). If Cloudflare rejects the policy because its keys URL isn't answering yet, run `pulumi up` again.
+4. Put `pulumi stack output previewSharesKvNamespaceId` into the MCP Worker's `wrangler.jsonc` (stage 3).
+5. **Seat cleanup (later, owner only).** Create a Cloudflare API token with exactly Account › Access: Users Read and Account › Zero Trust: Seats Write (nothing else), then `pulumi config set --secret previewSeatToken` and `pulumi up`. The cron runs the seat step in `dry-run`; once a run's log line (Workers Logs, `globalhost-preview-router`) shows the counts you expect, set `previewSeatCleanup: apply` and `pulumi up`. Record cleanup runs from the first `pulumi up` either way.
+
+To end every share at once (e.g. the MCP Worker is suspect), raise `shareEpoch` and `pulumi up`. Rotating the hop key is `pulumi up --replace` on `share-hop-key`; shared PRs' guests are locked out until each PR's next preview deploy.
 
 ## Checks after apply (P1-04 AC)
 
