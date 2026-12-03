@@ -64,8 +64,8 @@ self.addEventListener("push",(e)=>{
   let d={};
   try{d=e.data?e.data.json():{}}catch(_){d={}}
   const opts={body:str(d.body,300,""),data:{url:safeUrl(d.url)}};
-  const tag=str(d.tag,140,"");
-  if(tag)opts.tag=tag;
+  const tag=str(d.tag,200,"");
+  if(tag){opts.tag=tag;opts.renotify=true}
   e.waitUntil(self.registration.showNotification(str(d.title,120,"G.Host"),opts));
 });
 self.addEventListener("notificationclick",(e)=>{
@@ -113,8 +113,7 @@ $("confirm").addEventListener("click",async()=>{
   msg("Waiting for your passkey…");
   try{
     const o=pending;pending=null;show("confirm",false);
-    const cred=await navigator.credentials.get({publicKey:{challenge:u2b(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:"required",
-      allowCredentials:o.allowCredentials.map(c=>({type:"public-key",id:u2b(c.id),transports:c.transports}))}});
+    const cred=await navigator.credentials.get({publicKey:{challenge:u2b(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:"required"}});
     const r=cred.response;
     const res=await postJ("/app/push/register",{subscription:subJson(sub),response:{id:cred.id,rawId:b2u(cred.rawId),type:cred.type,clientExtensionResults:{},
       authenticatorAttachment:cred.authenticatorAttachment||undefined,
@@ -231,10 +230,11 @@ export async function pushOptions(ctx: Ctx, req: Request): Promise<Response> {
     rpID: ctx.cfg.rpId,
     userVerification: "required",
     timeout: 120_000,
-    allowCredentials: passkeys.map((p) => ({ id: p.id, transports: p.transports as never })),
+    // No allowCredentials: this endpoint needs no sign-in, so it must not hand out the owner's credential IDs. The
+    // browser offers the owner's discoverable passkey (setup registers it with residentKey "required").
   });
   await ctx.state.putChallenge(options.challenge, "push", await bindingFor(body.data.subscription));
-  return json({ options: { challenge: options.challenge, rpId: options.rpId, timeout: options.timeout, allowCredentials: options.allowCredentials ?? [] } });
+  return json({ options: { challenge: options.challenge, rpId: options.rpId, timeout: options.timeout } });
 }
 
 export async function pushRegister(ctx: Ctx, req: Request): Promise<Response> {
@@ -318,11 +318,14 @@ async function sendTo(ctx: Ctx, subs: PushSubscriptionRecord[], m: Message): Pro
     return { ...out, failed: subs.length };
   }
   const payload = { v: 1, title: m.title, body: m.body, tag: m.tag, ...(m.url ? { url: m.url } : {}) };
-  const topic = (await sha256b64url(m.tag)).slice(0, 32);
+  // A queued message with the same Topic replaces this one at the push service while the device is offline. Only
+  // routine (normal-urgency) messages get one, and the tag is per kind: a message waiting on the owner is never
+  // collapsed, by a routine message or by another urgent one.
+  const topic = m.urgency === "normal" ? (await sha256b64url(m.tag)).slice(0, 32) : undefined;
   const nowS = Math.floor(ctx.deps.now() / 1000);
   const results = await Promise.all(
     subs.map((s) =>
-      sendPush(ctx.deps.fetch, s, payload, { vapid, subject: ctx.cfg.origin, nowS, ttlS: PUSH_TTL_S, urgency: m.urgency, topic }).catch(() => ({ ok: false as const, gone: false })),
+      sendPush(ctx.deps.fetch, s, payload, { vapid, subject: ctx.cfg.origin, nowS, ttlS: PUSH_TTL_S, urgency: m.urgency, ...(topic ? { topic } : {}) }).catch(() => ({ ok: false as const, gone: false })),
     ),
   );
   for (const [i, r] of results.entries()) {

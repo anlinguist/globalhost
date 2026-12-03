@@ -20,7 +20,16 @@ describe("notificationFor", () => {
       ["Deployed · numu-know #7", "PR #7 is live in prod.", "https://github.com/anlinguist/numu-know/pull/7", "normal"],
       ["Deploy not confirmed · numu-know #7", "The release of PR #7 wasn't confirmed live. See the comment on the PR.", "https://github.com/anlinguist/numu-know/pull/7", "high"],
     ]);
-    for (const n of all) expect(n.tag).toBe("anlinguist/numu-know#7");
+    expect(all.map((n) => n.tag)).toEqual(NOTIFY_KINDS.map((k) => `anlinguist/numu-know#7:${k}${k === "review_posted" ? ":changes" : ""}`));
+  });
+
+  it("never gives two kinds, or two review verdicts, about one item the same tag (a later one would silently replace it)", () => {
+    const tags = [
+      ...NOTIFY_KINDS.filter((k) => k !== "review_posted").map((kind) => notificationFor(REPO, { v: 1, kind, number: 12 }).tag),
+      ...(["pass", "changes", "escalate"] as const).map((verdict) => notificationFor(REPO, { v: 1, kind: "review_posted", number: 12, verdict }).tag),
+    ];
+    expect(new Set(tags).size).toBe(tags.length);
+    expect(notificationFor(REPO, { v: 1, kind: "pr_updated", number: 12 }).tag).toBe(notificationFor(REPO, { v: 1, kind: "pr_updated", number: 12 }).tag);
   });
 
   it("each review verdict has its own text, and an escalation is urgent", () => {

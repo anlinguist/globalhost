@@ -69,7 +69,10 @@ export interface Notification {
   body: string;
   /** Always https://github.com/<repo>/(issues|pull)/<n>. */
   url: string;
-  /** Replaces an earlier notification for the same item on the device. */
+  /**
+   * Replaces an earlier notification of the same kind (and, for a review, the same verdict) about the same item on the
+   * device. Kinds never share a tag, so a routine message can't silently replace a blocking one.
+   */
   tag: string;
   /** Web Push `Urgency`: high for things waiting on the owner. */
   urgency: "high" | "normal";
@@ -109,7 +112,7 @@ export function notificationFor(repo: string, req: NotifyRequest): Notification 
     title: `${t.title} · ${name} #${n}`,
     body,
     url: `https://github.com/${repo}/${t.path}/${n}`,
-    tag: `${repo}#${n}`,
+    tag: `${repo}#${n}:${parsed.kind}${parsed.kind === "review_posted" ? `:${parsed.verdict!}` : ""}`,
     urgency: notifyTier(parsed) === "blocking" ? "high" : "normal",
   };
 }

@@ -3,9 +3,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
 import { handle } from "../src/index.js";
-import { MANIFEST } from "../src/push.js";
+import { MANIFEST, SERVICE_WORKER } from "../src/push.js";
 import { MAX_PUSH_SUBSCRIPTIONS, StateLogic, type PushSubscriptionRecord } from "../src/state.js";
-import { ADMIN_SECRET, Browser, makeEnv, makeWorld, MemoryStorage, ORIGIN, pageData, registerOwnerPasskey, SoftPasskey, type World } from "./helpers.js";
+import { ADMIN_SECRET, Browser, githubState, makeEnv, makeWorld, MemoryStorage, ORIGIN, pageData, registerOwnerPasskey, SETUP_SECRET, SoftPasskey, type World } from "./helpers.js";
 import { addPushService, newSubscription, newVapidJwk, openPush, type PushService } from "./push-helpers.js";
 
 let env: Env;
@@ -51,6 +51,24 @@ describe("the installable page", () => {
     expect(data.vapidPublicKey).toMatch(/^[A-Za-z0-9_-]{87}$/);
   });
 
+  it("the service worker re-alerts when a notification replaces one with the same tag", async () => {
+    const shown: Array<{ title: string; opts: Record<string, unknown> }> = [];
+    const handlers: Record<string, (e: unknown) => void> = {};
+    const self = {
+      addEventListener: (type: string, fn: (e: unknown) => void) => (handlers[type] = fn),
+      registration: { showNotification: (title: string, opts: Record<string, unknown>) => (shown.push({ title, opts }), Promise.resolve()) },
+      skipWaiting: () => undefined,
+      clients: { claim: () => Promise.resolve(), openWindow: () => Promise.resolve() },
+    };
+    new Function("self", SERVICE_WORKER)(self);
+    const push = (d: unknown) => handlers.push!({ data: { json: () => d }, waitUntil: () => undefined });
+    push({ v: 1, title: "Review posted", body: "b", tag: "o/r#12:review_posted:escalate", url: "https://github.com/o/r/pull/12" });
+    push({ v: 1, title: "No tag", body: "b" });
+    expect(shown[0]!.opts).toMatchObject({ tag: "o/r#12:review_posted:escalate", renotify: true });
+    expect(shown[1]!.opts.tag).toBeUndefined();
+    expect(shown[1]!.opts.renotify).toBeUndefined();
+  });
+
   it("scopes the manifest and the service worker to /app/ only", async () => {
     const b = new Browser(env, world);
     const m = await b.request("/app/manifest.webmanifest");
@@ -88,6 +106,28 @@ describe("registering a device", () => {
       body: "G.Host will tell you here when a plan, a PR, a review or a failure needs you.",
       tag: "globalhost-test",
     });
+  });
+
+  it("the options need no sign-in, so they name no credential: the owner's credential IDs stay private", async () => {
+    const { json } = await newSubscription();
+    const o = await new Browser(env, world).postJson("/app/push/options", { subscription: json });
+    expect(o.status).toBe(200);
+    const text = await o.text();
+    const { options } = JSON.parse(text) as { options: Record<string, unknown> };
+    expect(Object.keys(options).sort()).toEqual(["challenge", "rpId", "timeout"]);
+    expect(text).not.toContain(key.id);
+    // The owner's discoverable passkey still completes the registration.
+    expect((await register(new Browser(env, world), json)).status).toBe(200);
+  });
+
+  it("setup registers the owner's passkey as a discoverable credential (the push page names none)", async () => {
+    // Registration is closed once a passkey exists; use a fresh server.
+    ({ env, storage } = makeEnv({ PUSH_NOTIFY: "on", VAPID_PRIVATE_KEY: JSON.stringify(await newVapidJwk()) }));
+    const fresh = new Browser(env, world);
+    const start = await fresh.request("/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN }, body: `secret=${encodeURIComponent(SETUP_SECRET)}` });
+    const cb = await fresh.request(`/github/callback?code=ok&state=${githubState(start)}`);
+    const data = await pageData<{ options: { authenticatorSelection: Record<string, unknown> } }>(cb);
+    expect(data.options.authenticatorSelection).toMatchObject({ residentKey: "required", requireResidentKey: true });
   });
 
   it("registering the same device again replaces its record", async () => {

@@ -67,6 +67,31 @@ describe("notifyOwner", () => {
     expect(logs.join("\n")).not.toContain("forbidden");
   });
 
+  it("gives up on a hung OIDC token request or a hung POST within its deadline, and says so in one line", async () => {
+    const hang = (stall: (url: URL) => boolean) => {
+      const seen: Array<AbortSignal | null | undefined> = [];
+      const fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
+        const url = new URL(String(input));
+        seen.push(init.signal);
+        // Never resolves, and ignores the signal: only the deadline can end the wait.
+        if (stall(url)) return new Promise<Response>(() => undefined);
+        if (url.origin === "https://oidc.example") return Response.json({ value: "t" });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch;
+      return { fetchImpl, seen };
+    };
+    for (const which of ["https://oidc.example", "https://mcp.example"]) {
+      const logs: string[] = [];
+      const h = hang((u) => u.origin === which);
+      const started = Date.now();
+      expect(await notifyOwner(PLAN, { env: ON, log: (l) => logs.push(l), fetchImpl: h.fetchImpl, timeoutMs: 50 })).toBe("failed");
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(logs).toEqual(["notify: plan_ready #57 not sent (TimeoutError)"]);
+      // Every call carries the abort signal, so a real fetch is cancelled too.
+      expect(h.seen.every((sig) => sig instanceof AbortSignal && sig.aborted)).toBe(true);
+    }
+  });
+
   it.each(["http://mcp.example", "https://user:pw@mcp.example", "https://mcp.example/notify", "https://mcp.example?x=1", "not a url"])(
     "refuses GLOBALHOST_NOTIFY_URL=%s without calling anything",
     async (value) => {

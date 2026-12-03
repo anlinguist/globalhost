@@ -86,10 +86,10 @@ describe("accepted", () => {
       title: "Plan ready · numu-know #57",
       body: "The planner posted a plan on issue #57. Apply factory:build, or reply to revise it.",
       url: "https://github.com/anlinguist/numu-know/issues/57",
-      tag: "anlinguist/numu-know#57",
+      tag: "anlinguist/numu-know#57:plan_ready",
     });
     expect(svc.received[0]!.headers.get("urgency")).toBe("high");
-    expect(svc.received[0]!.headers.get("topic")).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(svc.received[0]!.headers.get("topic")).toBeNull();
   });
 
   it("a review from the reviewer, and a release from the observer (no environment)", async () => {
@@ -100,6 +100,24 @@ describe("accepted", () => {
     expect(release.status).toBe(200);
     expect((await openPush(ua, svc.received[1]!.body)).title).toBe("Deployed · numu-know #58");
     expect(svc.received[1]!.headers.get("urgency")).toBe("normal");
+  });
+
+  it("an urgent message is never collapsed at the push service: only routine ones get a Topic, one per kind", async () => {
+    const send = async (claims: Record<string, unknown>, body: object) => {
+      const r = await post(await oidc.sign(FakeOidc.claims(now(), claims)), body);
+      expect(r.status).toBe(200);
+      return svc.received.at(-1)!.headers;
+    };
+    const escalate = await send(REVIEW_CLAIMS, { v: 1, kind: "review_posted", number: 12, verdict: "escalate" });
+    const pass = await send(REVIEW_CLAIMS, { v: 1, kind: "review_posted", number: 12, verdict: "pass" });
+    const deployed = await send(RELEASE_CLAIMS, { v: 1, kind: "deployed", number: 12 });
+    const failed = await send(RELEASE_CLAIMS, { v: 1, kind: "deploy_failed", number: 12 });
+    expect(escalate.get("urgency")).toBe("high");
+    expect(escalate.get("topic")).toBeNull();
+    expect(failed.get("topic")).toBeNull();
+    expect(pass.get("topic")).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(deployed.get("topic")).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(pass.get("topic")).not.toBe(deployed.get("topic"));
   });
 
   it("a device the push service says is gone is forgotten", async () => {

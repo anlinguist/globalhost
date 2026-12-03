@@ -21,6 +21,28 @@ export interface NotifyOptions {
   /** factory.yaml `notifications`: a tier set to `none` isn't sent. `digest` is sent too until digests exist (ADR-0027 §5). */
   notifications?: FactoryConfig["notifications"];
   fetchImpl?: typeof fetch;
+  /** The deadline for the whole send (OIDC token and POST). Tests shorten it. */
+  timeoutMs?: number;
+}
+
+/** Rejects after `ms`, so a hung call can't hold the step until the job's timeout. The timer never keeps Node alive. */
+async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error("notification timed out");
+      err.name = "TimeoutError";
+      abort.abort(err);
+      reject(err);
+    }, ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([work(abort.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The Worker's /notify URL when notifications are on; undefined when off. Throws on a value that isn't a plain https origin. */
@@ -57,15 +79,19 @@ export async function notifyOwner(req: NotifyRequest, o: NotifyOptions): Promise
   if (o.notifications && o.notifications[notifyTier(parsed.data)] === "none") return "skipped";
   const fetchImpl = o.fetchImpl ?? fetch;
   try {
-    const token = await githubActionsIdentity(o.env as NodeJS.ProcessEnv, fetchImpl, NOTIFY_AUDIENCE)();
-    const resp = await fetchImpl(url, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(parsed.data),
+    // One deadline over both calls: the OIDC token request can hang as well as the POST.
+    const resp = await within(o.timeoutMs ?? TIMEOUT_MS, async (signal) => {
+      const signalled: typeof fetch = (input, init) => fetchImpl(input, { ...init, signal });
+      const token = await githubActionsIdentity(o.env as NodeJS.ProcessEnv, signalled, NOTIFY_AUDIENCE)();
+      const r = await signalled(url, {
+        method: "POST",
+        redirect: "error",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(parsed.data),
+      });
+      await r.body?.cancel().catch(() => undefined);
+      return r;
     });
-    await resp.body?.cancel().catch(() => undefined);
     // Only the status: the Worker's reasons are in its own log.
     o.log(`notify: ${parsed.data.kind} #${parsed.data.number}: HTTP ${resp.status}`);
     return resp.ok ? "sent" : "failed";

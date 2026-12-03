@@ -542,7 +542,7 @@ async function showRegistration(ctx: Ctx, flowId: string, browser: string, login
     userID: new TextEncoder().encode(`gh:${ctx.cfg.ownerId}`) as never,
     attestationType: "none",
     timeout: 120_000,
-    authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
   });
   await ctx.state.putChallenge(options.challenge, "register", flowId);
   return registerPage({ flow: flowId, login, options });
