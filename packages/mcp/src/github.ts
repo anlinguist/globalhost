@@ -105,14 +105,17 @@ const REJECTED = new Set(["bad_refresh_token", "invalid_grant"]);
 
 export type RefreshResult =
   | { ok: true; tokens: UserTokens & { refresh: { token: string; expiresIn: number } } }
-  /** GitHub refused the refresh token: it may have been used elsewhere. Never retried. */
+  /** GitHub's `error` says the refresh token is no good (used, revoked or expired). Never retried. */
   | { ok: false; kind: "rejected" }
-  /** GitHub couldn't be reached, answered oddly, or refused our client credentials: nothing about the token is known. */
-  | { ok: false; kind: "transient" };
+  /** GitHub answered and didn't use the token (another `error`, a 4xx such as bad client credentials): it's still good. */
+  | { ok: false; kind: "refused" }
+  /** No answer, a 5xx, or an answer that doesn't parse: GitHub may have used (and so invalidated) the refresh token. */
+  | { ok: false; kind: "uncertain" };
 
 /**
  * Trades the refresh token for a new pair (grant_type=refresh_token). GitHub invalidates the old refresh token on
- * success, so the caller must store the new one before anything else uses the old.
+ * success, so the caller must store the new one before anything else uses the old. Only GitHub's `error` field can
+ * say the token was rejected; a bare HTTP status can't (a 401 there means the client credentials, not the token).
  */
 export async function refreshUserToken(fetchImpl: FetchLike, opts: { clientId: string; clientSecret: string; refreshToken: string }): Promise<RefreshResult> {
   let resp: Response;
@@ -124,15 +127,15 @@ export async function refreshUserToken(fetchImpl: FetchLike, opts: { clientId: s
       refresh_token: opts.refreshToken,
     });
   } catch {
-    return { ok: false, kind: "transient" };
+    return { ok: false, kind: "uncertain" };
   }
-  if (resp.status === 401) return { ok: false, kind: "rejected" };
-  if (!resp.ok) return { ok: false, kind: "transient" };
-  const parsed = TokenResponse.safeParse(await resp.json().catch(() => null));
-  if (!parsed.success) return { ok: false, kind: "transient" };
-  if ("error" in parsed.data) return { ok: false, kind: REJECTED.has(parsed.data.error) ? "rejected" : "transient" };
-  const pair = TokenPair.safeParse(parsed.data);
-  if (!pair.success) return { ok: false, kind: "transient" };
+  const body: unknown = await resp.json().catch(() => null);
+  const err = z.object({ error: z.string().max(100) }).safeParse(body);
+  if (err.success) return { ok: false, kind: REJECTED.has(err.data.error) ? "rejected" : "refused" };
+  if (resp.status >= 400 && resp.status < 500) return { ok: false, kind: "refused" };
+  if (!resp.ok) return { ok: false, kind: "uncertain" };
+  const pair = TokenPair.safeParse(body);
+  if (!pair.success) return { ok: false, kind: "uncertain" };
   return { ok: true, tokens: capped(pair.data) as UserTokens & { refresh: { token: string; expiresIn: number } } };
 }
 
@@ -230,9 +233,11 @@ export type Repo = z.infer<typeof RepoSchema>;
 
 /**
  * Why the server has no usable GitHub sign-in. "github_401": GitHub refused the token and a refresh didn't fix it (or
- * wasn't possible). "rejected": GitHub refused the refresh token. "unavailable": a refresh couldn't finish just now.
+ * wasn't possible). "rejected": GitHub refused the refresh token. "chain_broken": GitHub refused it after an earlier
+ * refresh's answer was lost (so that refresh may have used it): not a theft signal. "unavailable": a refresh couldn't
+ * finish just now.
  */
-export type SignedOutReason = "missing" | "expired" | "rejected" | "unavailable" | "github_401";
+export type SignedOutReason = "missing" | "expired" | "rejected" | "chain_broken" | "unavailable" | "github_401";
 
 /** Thrown when GitHub says the user token is no longer good, and renewing it didn't help. */
 export class TokenExpiredError extends Error {

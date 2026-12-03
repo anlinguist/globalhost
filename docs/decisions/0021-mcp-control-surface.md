@@ -44,16 +44,29 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
      - **What's kept:** the refresh token is the App's user-to-server refresh token (about 6 months, rotated on every use). It needs the App's "User-to-server token expiration" setting opted in. Both tokens are sealed with AES-256-GCM under `TOKEN_ENC_KEY`, each with its own associated data, so one can't be decrypted as the other. They sit in one Durable Object record, so a rotation is stored atomically.
      - **Refresh:** the Worker refreshes when the user token has under 5 minutes left, or once after GitHub answers 401, then retries the call once.
        - Refreshes are single-flight across isolates. A lease in the Durable Object lets one caller use the refresh token while the others wait for the stored result. GitHub invalidates a refresh token when it's used, so a double refresh would break the chain.
-       - A refresh that finishes after a sign-in or the admin call isn't stored.
+       - A refresh that finishes after a sign-in or the admin call isn't stored. After a wipe, it deletes the App authorization with its new token, since that pair's refresh token is alive at GitHub. After a newer sign-in, it revokes only its own user token.
+       - The refresh runs under `waitUntil`, so a client disconnecting can't cut it off mid-rotation.
+       - Before the request goes out, the record is marked uncertain. A definite answer clears the mark. A lost answer, a timeout, a 5xx or a failed store leaves it, because GitHub may have used the token.
+       - A 401 that the refresh doesn't fix drops only the user token while the refresh token is live, and the next call refreshes again.
      - **Why:** signing in again every 8 hours made the phone surface impractical. The owner chose a token that renews itself over the 8-hour cap.
      - **The exposure trade:** a stolen copy of the Worker's state plus `TOKEN_ENC_KEY` used to be good for 8 hours. It is now good until revoked. Three things limit that:
-       - **Theft detection by rotation:** if GitHub rejects the refresh token (`bad_refresh_token`, `invalid_grant`, or HTTP 401), someone else may have used it. The Worker then:
-         - deletes both tokens and records why, never retrying;
-         - makes tools tell the owner to sign in again at `/signin`, and to revoke the `globalhost-owner` authorization at github.com/settings/apps/authorizations if they didn't sign in on another device.
-       - **Grant-bound deletion:** a theft signal on an MCP grant (a replayed rotated refresh token or authorization code) deletes the GitHub tokens and revokes them at GitHub. So does the last live grant expiring. A grant replaced by a new connection keeps the fresh sign-in that came with it.
-       - **The admin revoke:** `/admin/revoke-all` takes the tokens out of the Durable Object, then deletes the owner's whole authorization of the App at GitHub. If the user token has expired, it first refreshes once to get a live one. Deleting the authorization is the only way to end a refresh token. GitHub can't revoke one on its own, so a token pair replaced by a fresh sign-in is dropped from state, not revoked.
+       - **Theft detection by rotation:** GitHub's `error` field may say `bad_refresh_token` or `invalid_grant`. A bare HTTP status never counts, since a 401 there means the client credentials. Such a rejection means the App authorization was revoked at GitHub, or someone else used the token.
+         - **Always:** the Worker deletes both tokens and records why, never retrying. Tools tell the owner to sign in again at `/signin`, and, if they didn't revoke the authorization themselves, to revoke it now at github.com/settings/apps/authorizations.
+         - **Ending the thief's chain:** only possible while our user token is still live. Then the Worker deletes the App authorization with that token, in the background. Otherwise only the owner can end it, by revoking the authorization.
+         - **A broken chain is not theft:** when the record was marked uncertain, the earlier refresh may have used the token itself. A rejection then gets reason `chain_broken` and plain re-sign-in text, with no theft warning and no revoke.
+       - **Grant-bound deletion:**
+         - A theft signal on an MCP grant deletes the GitHub tokens and revokes them at GitHub. The signals are a replayed rotated refresh token or a replayed authorization code. The revoke is skipped if a newer sign-in has replaced those tokens by then.
+         - **When the last grant lapses:** a Durable Object alarm, set whenever a grant is minted, drops grants whose refresh token has lapsed. Once none is live, it deletes the GitHub tokens, unless the owner signed in after the last grant lapsed. The alarm makes no outside call, so these tokens leave the server's state but aren't revoked at GitHub.
+         - Presenting an expired grant's refresh token deletes the tokens the same way, and also revokes them at GitHub.
+         - A grant replaced by a new connection keeps the fresh sign-in that came with it.
+       - **The admin revoke:** `/admin/revoke-all` takes the tokens out of the Durable Object, then deletes the owner's whole authorization of the App at GitHub. If the user token has expired, it first refreshes once to get a live one. Deleting the authorization is the only way to end a refresh token. GitHub can't revoke one on its own, so a token pair replaced by a fresh sign-in is dropped from state, not revoked. The response's `refreshInFlight` says whether a refresh was running; its result revokes the authorization when it lands.
      - **Permissions are unchanged:** the refresh token can only mint tokens with the `globalhost-owner` App's permissions, on the selected repos. That means issues and PRs write, contents read, no push or merge.
-   - **Expiry:** a tool call returns a re-sign-in link only when there are no tokens, the refresh token has expired, or GitHub rejected it. The rejected case adds the theft warning.
+   - **Expiry:** a tool call shows the re-sign-in link only in these cases:
+     - **No tokens:** sign in at `/signin`.
+     - **The refresh token has expired:** sign in again.
+     - **GitHub rejected the refresh token:** sign in again, with the revoke advice. After a lost answer the reason is `chain_broken`, with no theft warning.
+     - **`github_401`:** GitHub refused a token the refresh didn't fix. Try again, since the next call renews it; with no refresh token left, sign in.
+     - **`unavailable`:** a refresh couldn't finish just now. Try again shortly; sign in if it keeps failing.
    - The bot App's actions never count as approval, so its identity stays separate.
 
 ### Tools and the untrusted-text rule
@@ -108,7 +121,7 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
 
 ## Consequences
 
-- Taking over the Worker, or the Cloudflare account, gets an owner token for the selected repos, within the App's permissions. Since the 2026-12-03 amendment to §3, that token lasts until it's revoked, not 8 hours: through the refresh token, until the theft check, a grant theft signal or the admin revoke ends it. It can comment, label, and open and close issues and PRs. It can't push, merge or approve a ship without the owner's passkey, so it doesn't reach prod. A forged `approved:ship` label doesn't work either, because the ship action accepts only labels bound to a confirmed passkey challenge.
+- Taking over the Worker, or the Cloudflare account, gets an owner token for the selected repos, within the App's permissions. Since the 2026-12-03 amendment to §3, that token lasts until it's revoked, not 8 hours: through the refresh token, until the owner or the admin revoke deletes the App authorization. The theft check notices a thief's refresh at once. It ends the thief's chain only while our user token is still live; otherwise the owner must revoke. It can comment, label, and open and close issues and PRs. It can't push, merge or approve a ship without the owner's passkey, so it doesn't reach prod. A forged `approved:ship` label doesn't work either, because the ship action accepts only labels bound to a confirmed passkey challenge.
 - `ship` needs P2-04's merge action, so P25-04 builds a minimal version of it.
 - The MCP Worker is deployed by the owner with Wrangler. The Pulumi Cloudflare token, which edits the preview router, gets no permission over this script, using a separate script-scoped token where Cloudflare supports one. If it can't be scoped, the Cloudflare account's admin access is noted as able to reach this credential.
 - ADR-0015 §7 gains the taint rule in §5, and ARCHITECTURE §5.1 gains the `globalhost-owner` row, in the PR that builds this.

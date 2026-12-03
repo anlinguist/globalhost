@@ -3,8 +3,10 @@
 // rejects the refresh token, lifetime binding to the MCP grants and the admin call, AAD separation, and no tokens in logs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/config.js";
+import { loadConfig } from "../src/config.js";
+import { revokeGrantUnlessNewer } from "../src/ghsession.js";
 import { refreshUserToken } from "../src/github.js";
-import { StateLogic, type EncryptedToken } from "../src/state.js";
+import { McpState, StateLogic, stateClient, type EncryptedToken } from "../src/state.js";
 import { open, seal, sealTokens } from "../src/tokenbox.js";
 import { githubRoutes } from "./fixtures/github.js";
 import {
@@ -119,16 +121,67 @@ describe("refresh", () => {
     expect(calls.slice(1).every((c) => c.auth === `Bearer ${NEW_TOKEN}`)).toBe(true);
   });
 
-  it("a 401 the refresh doesn't fix ends the sign-in, with no loop", async () => {
+  it("a 401 the refresh doesn't fix drops only the user token, keeping the fresh refresh token, with no loop (review L6)", async () => {
     world.routes.unshift((url) => (url.origin === "https://api.github.com" ? jsonResp({ message: "Bad credentials" }, 401) : undefined));
     const before = apiCalls().length;
     const r = await callTool(env, world, access, "products");
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("GitHub no longer accepts the server's sign-in");
+    expect(r.text).toContain("GitHub refused the server's sign-in token");
     expect(r.text).toContain("/signin");
     expect(apiCalls().length - before).toBe(2);
     expect(world.refreshCalls).toHaveLength(1);
+    const s = sealed()!;
+    expect(s.exp).toBe(0);
+    expect(await open(KEY, "refresh", s.refresh!)).toBe("ghr_TESTROTATED1".padEnd(40, "0"));
+    // The next call renews from the kept refresh token (one refresh per call, never a loop within one).
+    world.routes.shift();
+    expect((await callTool(env, world, access, "products")).isError).toBe(false);
+    expect(world.refreshCalls).toEqual([FIRST_REFRESH, "ghr_TESTROTATED1".padEnd(40, "0")]);
+  });
+
+  it("a 401 with no live refresh token ends the sign-in", async () => {
+    const s = sealed()!;
+    delete s.refresh;
+    storage.map.set("ghtoken", s);
+    world.routes.unshift((url) => (url.origin === "https://api.github.com" ? jsonResp({ message: "Bad credentials" }, 401) : undefined));
+    const r = await callTool(env, world, access, "products");
+    expect(r.text).toContain("GitHub no longer accepts the server's sign-in");
     expect(sealed()).toBeUndefined();
+    expect(world.refreshCalls).toEqual([]);
+  });
+
+  it("the refresh runs under waitUntil, so a client disconnect can't cut it off mid-rotation (review M1)", async () => {
+    await later(8 * 3600 + 10);
+    const before = pending.length;
+    expect((await callTool(env, world, access, "products")).isError).toBe(false);
+    expect(pending.length).toBeGreaterThan(before);
+    await expect(Promise.all(pending.slice(before))).resolves.toBeDefined();
+  });
+
+  it("an answer lost after the request was sent marks the record uncertain; a rejection then is a broken chain, not theft (review M1)", async () => {
+    world.onRefresh = () => Promise.reject(new TypeError("network connection lost"));
+    await later(8 * 3600 + 10);
+    expect((await callTool(env, world, access, "products")).text).toContain("couldn't renew");
+    expect(sealed()!.uncertain).toBe(true);
+    world.onRefresh = () => jsonResp({ error: "bad_refresh_token" });
+    const r = await callTool(env, world, access, "products");
+    expect(r.text).toContain("an earlier renewal's answer from GitHub was lost");
+    expect(r.text).not.toContain("authorizations");
+    expect(storage.map.get("ghwipe")).toMatchObject({ reason: "chain_broken" });
+    await Promise.all(pending);
+    expect(world.calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    expect((await callTool(env, world, access, "status")).text).toContain("answer from GitHub was lost");
+  });
+
+  it("an answer that says the token wasn't used (bad client credentials, a bare 401) isn't uncertain and isn't theft (review L4)", async () => {
+    for (const answer of [() => jsonResp({ error: "incorrect_client_credentials" }), () => jsonResp({ message: "Bad credentials" }, 401)]) {
+      world.onRefresh = answer;
+      await later(8 * 3600 + 10);
+      expect((await callTool(env, world, access, "products")).text).toContain("couldn't renew");
+      expect(sealed()!.uncertain).toBeUndefined();
+      world.onRefresh = undefined;
+      expect((await callTool(env, world, access, "products")).isError).toBe(false);
+    }
   });
 
   it("single-flight: two concurrent calls with an expired token refresh once and both succeed", async () => {
@@ -174,7 +227,7 @@ describe("theft detection: GitHub rejects the refresh token", () => {
   const REJECTED_ANSWERS: Array<[string, () => Response]> = [
     ["bad_refresh_token", () => jsonResp({ error: "bad_refresh_token", error_description: "The refresh token passed is incorrect or expired." })],
     ["invalid_grant", () => jsonResp({ error: "invalid_grant" })],
-    ["HTTP 401", () => jsonResp({ message: "Bad credentials" }, 401)],
+    ["bad_refresh_token with HTTP 400", () => jsonResp({ error: "bad_refresh_token" }, 400)],
   ];
 
   for (const [name, answer] of REJECTED_ANSWERS) {
@@ -185,8 +238,9 @@ describe("theft detection: GitHub rejects the refresh token", () => {
       const r = await callTool(env, world, access, "products");
       expect(r.isError).toBe(true);
       expect(r.text).toContain("GitHub rejected the server's refresh token");
-      expect(r.text).toContain("may have been used elsewhere");
-      expect(r.text).toContain("https://github.com/settings/apps/authorizations");
+      expect(r.text).toContain("the globalhost-owner App's authorization was revoked at GitHub, or the token was used elsewhere");
+      expect(r.text).toContain("If you didn't revoke it, revoke it now at https://github.com/settings/apps/authorizations");
+      expect(r.text).not.toContain("another device");
       expect(r.text).toContain("https://mcp.globalhost.ai/signin");
       expect(sealed()).toBeUndefined();
       expect(storage.map.get("ghwipe")).toMatchObject({ reason: "refresh_rejected" });
@@ -200,7 +254,7 @@ describe("theft detection: GitHub rejects the refresh token", () => {
     });
   }
 
-  it("after a 401: one API call, one refresh attempt, then the fixed message", async () => {
+  it("after a 401: one API call, one refresh attempt, then the fixed message; our still-live user token deletes the authorization, ending a thief's chain (review M2)", async () => {
     valid = NEW_TOKEN;
     world.onRefresh = () => jsonResp({ error: "bad_refresh_token" });
     const before = apiCalls().length;
@@ -209,6 +263,17 @@ describe("theft detection: GitHub rejects the refresh token", () => {
     expect(apiCalls().length - before).toBe(1);
     expect(world.refreshCalls).toHaveLength(1);
     expect(sealed()).toBeUndefined();
+    await Promise.all(pending);
+    expect(world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/grant") && c.body?.includes(GH_USER_TOKEN))).toHaveLength(1);
+    expect(world.logs).toContainEqual(expect.objectContaining({ step: "refresh_rejected_github", outcome: "ok", reason: "github_token_revoked" }));
+  });
+
+  it("a rejection with our user token already expired can't revoke at GitHub (the owner must)", async () => {
+    world.onRefresh = () => jsonResp({ error: "bad_refresh_token" });
+    await later(8 * 3600 + 10);
+    await callTool(env, world, access, "products");
+    await Promise.all(pending);
+    expect(world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/grant"))).toEqual([]);
   });
 
   it("a fresh /signin replaces both tokens and clears the warning", async () => {
@@ -291,11 +356,97 @@ describe("lifetime binding", () => {
     expect(storage.map.get("ghwipe")).toMatchObject({ reason: "grant_expired" });
   });
 
+  it("a background revoke for a dropped grant is skipped when a newer sign-in already exists (review L5)", async () => {
+    const old = sealed()!;
+    const b = new Browser(env, world);
+    const s = await b.request("/signin");
+    await b.request(`/github/callback?code=ok&state=${githubState(s)}`);
+    const ctx = { cfg: loadConfig(env), state: stateClient(env.STATE), deps: world.deps };
+    expect(await revokeGrantUnlessNewer(ctx, old, "grant_end")).toBe("skipped");
+    expect(world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/grant"))).toEqual([]);
+    // Without a newer sign-in, the same record is revoked.
+    storage.map.delete("ghtoken");
+    expect(await revokeGrantUnlessNewer(ctx, old, "grant_end")).toBe("revoked");
+  });
+
+  it("a refresh that lands after the admin revoke deletes the authorization with its new token; the response says one was in flight (review L7/L8)", async () => {
+    await later(8 * 3600 + 10);
+    let adminBody: Record<string, unknown> | undefined;
+    world.onRefresh = async () => {
+      if (world.refreshCalls.length === 1) {
+        const r = await new Browser(env, world, "203.0.113.50").request("/admin/revoke-all", { method: "POST", headers: { authorization: `Bearer ${ADMIN_SECRET}` } });
+        adminBody = (await r.json()) as Record<string, unknown>;
+        return pair();
+      }
+      // The admin call's own refresh: GitHub already rotated the token for the call above.
+      return jsonResp({ error: "bad_refresh_token" });
+    };
+    const res = await callTool(env, world, access, "products");
+    expect(res.isError).toBe(true);
+    expect(adminBody).toMatchObject({ refreshInFlight: true });
+    await Promise.all(pending);
+    expect(sealed()).toBeUndefined();
+    expect(world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/grant") && c.body?.includes(NEW_TOKEN))).toHaveLength(1);
+  });
+
   it("a new grant replacing the old one keeps the fresh GitHub sign-in it came with", async () => {
     // connect() signs in to GitHub again and replaces the client's grant.
     await connect(env, world, passkey);
     expect(sealed()).toBeDefined();
     expect(storage.map.has("ghwipe")).toBe(false);
+  });
+});
+
+describe("state: the grant alarm (review M3)", () => {
+  async function setup(now: { t: number }) {
+    const st = new MemoryStorage();
+    const logic = new StateLogic(st, () => now.t);
+    await logic.putGitHubToken(await sealTokens(KEY, { token: "a", exp: now.t / 1000 + 10, login: "o", refresh: { token: "r", exp: now.t / 1000 + 1e7 } }));
+    await logic.issueGrant("claude-ai");
+    return { st, logic };
+  }
+
+  it("minting a grant sets the alarm for when its refresh token lapses", async () => {
+    const now = { t: 1_000_000_000_000 };
+    const { st } = await setup(now);
+    expect(st.alarm).toBe((now.t / 1000 + 7 * 24 * 3600 + 1) * 1000);
+  });
+
+  it("once no grant is live, the alarm drops the lapsed grants and deletes the GitHub tokens", async () => {
+    const now = { t: 1_000_000_000_000 };
+    const { st, logic } = await setup(now);
+    now.t += 7 * 24 * 3600_000 + 2000;
+    await logic.onAlarm();
+    expect(st.map.has("grant:claude-ai")).toBe(false);
+    expect(st.map.has("ghtoken")).toBe(false);
+    expect(st.map.get("ghwipe")).toMatchObject({ reason: "grant_expired" });
+  });
+
+  it("with another grant still live, it reschedules instead", async () => {
+    const now = { t: 1_000_000_000_000 };
+    const { st, logic } = await setup(now);
+    now.t += 3 * 24 * 3600_000;
+    await logic.issueGrant("other-client");
+    now.t += 4 * 24 * 3600_000 + 2000;
+    await logic.onAlarm();
+    expect(st.map.has("grant:claude-ai")).toBe(false);
+    expect(st.map.has("ghtoken")).toBe(true);
+    expect(st.alarm).toBe((1_000_000_000 + 3 * 24 * 3600 + 7 * 24 * 3600 + 1) * 1000);
+  });
+
+  it("keeps a sign-in made after the last grant lapsed (a /signin, or a connection in progress)", async () => {
+    const now = { t: 1_000_000_000_000 };
+    const { st, logic } = await setup(now);
+    now.t += 8 * 24 * 3600_000;
+    await logic.putGitHubToken(await sealTokens(KEY, { token: "b", exp: now.t / 1000 + 10, login: "o" }));
+    await logic.onAlarm();
+    expect(st.map.has("ghtoken")).toBe(true);
+  });
+
+  it("McpState.alarm runs it", async () => {
+    const st = new MemoryStorage();
+    const dobj = new McpState({ storage: st });
+    await expect(dobj.alarm()).resolves.toBeUndefined();
   });
 });
 
@@ -313,9 +464,36 @@ describe("state: the refresh lease", () => {
     expect((await logic.beginGitHubRefresh(1, "B")).status).toBe("go");
     // A's late result is refused; B's is stored as the next generation.
     expect(await logic.finishGitHubRefresh("A", t)).toBe(false);
-    expect(await logic.finishGitHubRefresh("B", t)).toBe(true);
+    expect(await logic.finishGitHubRefresh("B", t)).toBe(2);
     expect((await logic.getGitHubToken())!.gen).toBe(2);
     expect((await logic.beginGitHubRefresh(1, "C")).status).toBe("changed");
+  });
+
+  it("begin marks the record uncertain until the outcome is known; a known 'not used' clears it, a lost answer keeps it (review M1)", async () => {
+    const st = new MemoryStorage();
+    const logic = new StateLogic(st, () => 1_000_000_000_000);
+    await logic.putGitHubToken(await sealTokens(KEY, { token: "a", exp: 1_000_000_010, login: "o", refresh: { token: "r", exp: 1_000_001_000 } }));
+    const go = await logic.beginGitHubRefresh(1, "A");
+    expect(go.status === "go" && go.token.uncertain).toBeFalsy();
+    // A Worker that dies here (or whose store fails) leaves this mark behind.
+    expect((await logic.getGitHubToken())!.uncertain).toBe(true);
+    await logic.finishGitHubRefresh("A", null, undefined, false);
+    expect((await logic.getGitHubToken())!.uncertain).toBeUndefined();
+    await logic.beginGitHubRefresh(1, "B");
+    await logic.finishGitHubRefresh("B", null, undefined, true);
+    const go2 = await logic.beginGitHubRefresh(1, "C");
+    expect(go2.status === "go" && go2.token.uncertain).toBe(true);
+  });
+
+  it("generations keep rising across a wipe, so a sign-in after one is always newer", async () => {
+    const st = new MemoryStorage();
+    const logic = new StateLogic(st);
+    const t = await sealTokens(KEY, { token: "a", exp: 1, login: "o" });
+    await logic.putGitHubToken(t);
+    await logic.putGitHubToken(t);
+    await logic.wipeGitHubToken("grant_reused");
+    await logic.putGitHubToken(t);
+    expect((await logic.getGitHubToken())!.gen).toBe(3);
   });
 
   it("a lapsed refresh token can't be leased", async () => {
@@ -353,9 +531,9 @@ describe("the token endpoint's answers are validated", () => {
 
   it("accepts only a full pair", async () => {
     expect(await call(pair())).toMatchObject({ ok: true, tokens: { token: NEW_TOKEN, expiresIn: 28800, refresh: { token: NEW_REFRESH, expiresIn: 15897600 } } });
-    expect(await call(jsonResp({ access_token: NEW_TOKEN, token_type: "bearer", expires_in: 28800 }))).toEqual({ ok: false, kind: "transient" });
-    expect(await call(jsonResp({ access_token: 5 }))).toEqual({ ok: false, kind: "transient" });
-    expect(await call(new Response("<html>", { status: 200 }))).toEqual({ ok: false, kind: "transient" });
+    expect(await call(jsonResp({ access_token: NEW_TOKEN, token_type: "bearer", expires_in: 28800 }))).toEqual({ ok: false, kind: "uncertain" });
+    expect(await call(jsonResp({ access_token: 5 }))).toEqual({ ok: false, kind: "uncertain" });
+    expect(await call(new Response("<html>", { status: 200 }))).toEqual({ ok: false, kind: "uncertain" });
   });
 
   it("caps lifetimes at GitHub's own (8 hours, 6 months), whatever the answer says", async () => {
@@ -363,13 +541,14 @@ describe("the token endpoint's answers are validated", () => {
     expect(r).toMatchObject({ ok: true, tokens: { expiresIn: 28800, refresh: { expiresIn: 15897600 } } });
   });
 
-  it("classifies errors: rejected only for a refused refresh token", async () => {
+  it("classifies errors: rejected only on GitHub's error field, never a bare status (review L4)", async () => {
     expect(await call(jsonResp({ error: "bad_refresh_token" }))).toEqual({ ok: false, kind: "rejected" });
     expect(await call(jsonResp({ error: "invalid_grant" }))).toEqual({ ok: false, kind: "rejected" });
-    expect(await call(jsonResp({}, 401))).toEqual({ ok: false, kind: "rejected" });
-    expect(await call(jsonResp({ error: "incorrect_client_credentials" }))).toEqual({ ok: false, kind: "transient" });
-    expect(await call(jsonResp({}, 503))).toEqual({ ok: false, kind: "transient" });
-    expect(await call(new TypeError("network"))).toEqual({ ok: false, kind: "transient" });
+    expect(await call(jsonResp({ error: "bad_refresh_token" }, 401))).toEqual({ ok: false, kind: "rejected" });
+    expect(await call(jsonResp({ message: "Bad credentials" }, 401))).toEqual({ ok: false, kind: "refused" });
+    expect(await call(jsonResp({ error: "incorrect_client_credentials" }))).toEqual({ ok: false, kind: "refused" });
+    expect(await call(jsonResp({}, 503))).toEqual({ ok: false, kind: "uncertain" });
+    expect(await call(new TypeError("network"))).toEqual({ ok: false, kind: "uncertain" });
   });
 });
 

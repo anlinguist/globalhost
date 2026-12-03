@@ -18,6 +18,8 @@ export interface StorageLike {
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<boolean>;
   list<T = unknown>(options: { prefix: string; limit?: number }): Promise<Map<string, T>>;
+  /** The Durable Object's single alarm (ms since epoch); it calls McpState.alarm(). */
+  setAlarm?(scheduledTime: number): Promise<void>;
 }
 
 export const ACCESS_TTL_S = 3600;
@@ -98,6 +100,13 @@ export interface EncryptedToken extends SealedBox {
   login: string;
   refresh?: SealedBox & { exp: number };
   gen?: number;
+  /**
+   * Set when a refresh request was sent and its outcome isn't known (a lost answer, a timeout, a failed store): GitHub
+   * may have consumed the stored refresh token. A rejection after that is a broken chain, not a theft signal.
+   */
+  uncertain?: boolean;
+  /** When the owner signed in (seconds); kept across refreshes. */
+  signedInAt?: number;
 }
 
 /** Why the GitHub tokens were wiped (other than by a fresh sign-in or the admin call): shown by tools and `status`. */
@@ -105,7 +114,7 @@ export interface GitHubWipe {
   reason: GitHubWipeReason;
   at: number;
 }
-export type GitHubWipeReason = "refresh_rejected" | "github_401" | "undecryptable" | "grant_reused" | "grant_expired";
+export type GitHubWipeReason = "refresh_rejected" | "chain_broken" | "github_401" | "undecryptable" | "grant_reused" | "grant_expired";
 
 /** A refresh lease lasts this long: past it, a crashed refresher's lease can be taken over. */
 export const GH_REFRESH_LEASE_S = 30;
@@ -122,6 +131,15 @@ export type BeginRefresh =
 const GH = "ghtoken";
 const GH_LEASE = "ghlease";
 const GH_WIPE = "ghwipe";
+/** The last generation handed out: survives a wipe, so a later sign-in is always a newer generation. */
+const GH_GEN = "ghgen";
+
+/** A copy of a token record without the `uncertain` mark. */
+function settled(t: EncryptedToken): EncryptedToken {
+  const copy = { ...t };
+  delete copy.uncertain;
+  return copy;
+}
 
 export interface CodeRecord {
   clientId: string;
@@ -463,6 +481,8 @@ export class StateLogic {
     await this.storage.put(`grant:${clientId}`, grant);
     await this.storage.put(`at:${grant.accessHash}`, idx);
     await this.storage.put(`rt:${grant.refreshHash}`, idx);
+    // Checks, once this grant's refresh token has lapsed, whether any grant is still live (onAlarm).
+    await this.storage.setAlarm?.((grant.refreshExp + 1) * 1000);
     return { grant, tokens: { accessToken, refreshToken, expiresIn: ACCESS_TTL_S, grantId } };
   }
 
@@ -534,10 +554,18 @@ export class StateLogic {
 
   // ---- the GitHub user and refresh tokens (ciphertext only) ----------------------------------------------
 
+  /** The next generation number: higher than any handed out before, even across a wipe. */
+  private async nextGen(current?: EncryptedToken): Promise<number> {
+    const gen = Math.max((await this.storage.get<number>(GH_GEN)) ?? 0, current?.gen ?? 0) + 1;
+    await this.storage.put(GH_GEN, gen);
+    return gen;
+  }
+
   /** A fresh sign-in: replaces both tokens, ends any refresh in flight (its result won't be stored), clears a wipe. */
   async putGitHubToken(t: EncryptedToken): Promise<void> {
     const old = await this.storage.get<EncryptedToken>(GH);
-    await this.storage.put(GH, { ...t, gen: (old?.gen ?? 0) + 1 } satisfies EncryptedToken);
+    const rest = settled(t);
+    await this.storage.put(GH, { ...rest, gen: await this.nextGen(old), signedInAt: this.sec() } satisfies EncryptedToken);
     await this.storage.delete(GH_LEASE);
     await this.storage.delete(GH_WIPE);
   }
@@ -563,9 +591,32 @@ export class StateLogic {
     return this.storage.get<GitHubWipe>(GH_WIPE);
   }
 
+  /** Whether a refresh holds the lease right now (the admin call reports it). */
+  async gitHubRefreshInFlight(): Promise<boolean> {
+    const lease = await this.storage.get<{ id: string; until: number }>(GH_LEASE);
+    return lease !== undefined && lease.until > this.sec();
+  }
+
+  /**
+   * GitHub answered 401 to a user token that a refresh didn't fix. While the refresh token is live only the user token
+   * goes (marked expired, so the next call refreshes): the refresh token may be fine, and dropping it would force a
+   * sign-in. Without a live refresh token both go.
+   */
+  async onGitHub401(): Promise<"access_dropped" | "wiped"> {
+    const t = await this.storage.get<EncryptedToken>(GH);
+    if (t?.refresh && t.refresh.exp > this.sec()) {
+      await this.storage.put(GH, { ...t, exp: 0 } satisfies EncryptedToken);
+      return "access_dropped";
+    }
+    await this.wipeGitHubToken("github_401");
+    return "wiped";
+  }
+
   /**
    * Takes the refresh lease for generation `gen`. One caller holds it at a time; it hands that caller the sealed
-   * record, and only that caller's finishGitHubRefresh can store the result.
+   * record, and only that caller's finishGitHubRefresh can store the result. The returned record carries `uncertain`
+   * as it was; the stored one is marked uncertain until the refresh's outcome is known, so a lost answer (or a
+   * Worker that dies mid-refresh) is remembered.
    */
   async beginGitHubRefresh(gen: number, leaseId: string): Promise<BeginRefresh> {
     const t = await this.storage.get<EncryptedToken>(GH);
@@ -575,15 +626,17 @@ export class StateLogic {
     const lease = await this.storage.get<{ id: string; until: number }>(GH_LEASE);
     if (lease && lease.until > this.sec() && lease.id !== leaseId) return { status: "busy" };
     await this.storage.put(GH_LEASE, { id: leaseId, until: this.sec() + GH_REFRESH_LEASE_S });
+    await this.storage.put(GH, { ...t, uncertain: true } satisfies EncryptedToken);
     return { status: "go", token: t };
   }
 
   /**
-   * Ends a refresh that holds the lease. With `next`, stores the rotated pair as the next generation. Without, releases
-   * the lease, and with a `wipe` reason deletes both tokens (GitHub rejected the refresh token). False, with nothing
-   * changed, when the lease isn't this caller's any more (a sign-in, the admin call or a takeover came in between).
+   * Ends a refresh that holds the lease. With `next`, stores the rotated pair as the next generation and returns that
+   * generation. Without, releases the lease, leaving the record `uncertain` as given, and with a `wipe` reason deletes
+   * both tokens (GitHub rejected the refresh token). False, with nothing changed, when the lease isn't this caller's
+   * any more (a sign-in, the admin call or a takeover came in between).
    */
-  async finishGitHubRefresh(leaseId: string, next: EncryptedToken | null, wipe?: GitHubWipeReason): Promise<boolean> {
+  async finishGitHubRefresh(leaseId: string, next: EncryptedToken | null, wipe?: GitHubWipeReason, uncertain = true): Promise<number | false> {
     const lease = await this.storage.get<{ id: string; until: number }>(GH_LEASE);
     if (!lease || lease.id !== leaseId) return false;
     const t = await this.storage.get<EncryptedToken>(GH);
@@ -592,15 +645,44 @@ export class StateLogic {
       return false;
     }
     if (next) {
-      await this.storage.put(GH, { ...next, login: t.login, gen: (t.gen ?? 0) + 1 } satisfies EncryptedToken);
+      const rest = settled(next);
+      const gen = await this.nextGen(t);
+      await this.storage.put(GH, { ...rest, login: t.login, gen, ...(t.signedInAt ? { signedInAt: t.signedInAt } : {}) } satisfies EncryptedToken);
       await this.storage.delete(GH_LEASE);
-      return true;
+      return gen;
     }
     if (wipe) await this.wipeGitHubToken(wipe);
-    else await this.storage.delete(GH_LEASE);
-    return true;
+    else {
+      const rest = settled(t);
+      await this.storage.put(GH, (uncertain ? { ...rest, uncertain: true } : rest) satisfies EncryptedToken);
+      await this.storage.delete(GH_LEASE);
+    }
+    return t.gen ?? 0;
+  }
+
+  /**
+   * The alarm set when a grant is minted: drops grants whose refresh token has lapsed, and once none is live, deletes
+   * the GitHub tokens (lifetime binding), unless the owner signed in after the last grant lapsed (a /signin or a
+   * connection in progress). It never calls out, so it can't revoke at GitHub; the tokens leave the server's state.
+   */
+  async onAlarm(): Promise<void> {
+    const now = this.sec();
+    const grants = [...(await this.storage.list<Grant>({ prefix: "grant:" })).values()];
+    let lastExp = 0;
+    for (const g of grants) {
+      lastExp = Math.max(lastExp, g.refreshExp);
+      if (g.refreshExp <= now) await this.dropGrant(g);
+    }
+    const live = grants.filter((g) => g.refreshExp > now);
+    if (live.length > 0) {
+      await this.storage.setAlarm?.((Math.max(...live.map((g) => g.refreshExp)) + 1) * 1000);
+      return;
+    }
+    const t = await this.storage.get<EncryptedToken>(GH);
+    if (t && (t.signedInAt ?? 0) <= lastExp) await this.wipeGitHubToken("grant_expired");
   }
 }
+
 
 // ---- the Durable Object and its client ---------------------------------------------------------------------
 
@@ -645,6 +727,8 @@ const OPS = [
   "getGitHubWipe",
   "beginGitHubRefresh",
   "finishGitHubRefresh",
+  "gitHubRefreshInFlight",
+  "onGitHub401",
 ] as const satisfies ReadonlyArray<keyof StateLogic>;
 type Op = (typeof OPS)[number];
 
@@ -669,6 +753,11 @@ export class McpState {
     const fn = this.logic[op] as (...a: unknown[]) => Promise<unknown>;
     const result = await fn.apply(this.logic, args);
     return new Response(JSON.stringify({ result: result ?? null }), { headers: { "content-type": "application/json" } });
+  }
+
+  /** The Durable Object alarm: grant lifetime binding (StateLogic.onAlarm). */
+  async alarm(): Promise<void> {
+    await this.logic.onAlarm();
   }
 }
 

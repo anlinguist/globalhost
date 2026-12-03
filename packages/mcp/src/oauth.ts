@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { ClientConfig, Config, SharesKv } from "./config.js";
 import { redirectAllowed } from "./config.js";
 import { isTrustedClient } from "./config.js";
-import { ownerToken, revokeAtGitHub } from "./ghsession.js";
+import { ownerToken, revokeAtGitHub, revokeGrantUnlessNewer } from "./ghsession.js";
 import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeGrant, revokeToken } from "./github.js";
 import { consentPage, errorPage, registerPage, setupFormPage, signedInPage } from "./pages.js";
 import type { ChallengeKind, EncryptedToken, OAuthState, StateApi } from "./state.js";
@@ -433,10 +433,8 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
  */
 function revokeDropped(ctx: Ctx, dropped: EncryptedToken | undefined): void {
   if (!dropped) return;
-  const work = revokeAtGitHub(ctx, dropped).then(
-    (r) => ctx.deps.log({ event: "oauth", step: "grant_end_github", outcome: r === "revoked" ? "ok" : "error", reason: `github_token_${r}` }),
-    () => ctx.deps.log({ event: "oauth", step: "grant_end_github", outcome: "error" }),
-  );
+  // Skipped if a fresh sign-in already replaced the dropped tokens: deleting the authorization would kill it.
+  const work = revokeGrantUnlessNewer(ctx, dropped, "grant_end").catch(() => ctx.deps.log({ event: "oauth", step: "grant_end_github", outcome: "error" }));
   if (ctx.deps.waitUntil) ctx.deps.waitUntil(work);
 }
 
@@ -624,11 +622,14 @@ export async function admin(ctx: Ctx, req: Request, action: "revoke-all" | "reop
   }
   // The tokens leave the Durable Object first (no tool call can use or refresh them after this), then GitHub revokes
   // them: the owner's whole authorization of the App when a live token can be had, which ends the refresh token too.
+  // A refresh in flight can't store its result after this. When it lands, it deletes the authorization with its new
+  // token (ghsession), since its refresh token is alive at GitHub; the response says one was in flight.
+  const refreshInFlight = await ctx.state.gitHubRefreshInFlight();
   const sealed = await ctx.state.wipeGitHubToken();
   const revoked = await ctx.state.revokeAll();
   const githubToken = sealed ? await revokeAtGitHub(ctx, sealed) : "none";
   let passkeysRemoved = 0;
   if (action === "reopen-registration") passkeysRemoved = await ctx.state.deletePasskeys();
   ctx.deps.log({ event: "admin", step: action, outcome: githubToken === "revoke_failed" ? "error" : "ok", reason: `github_token_${githubToken}` });
-  return json({ grantsRevoked: revoked, githubToken, passkeysRemoved, ...(noticePosted === null ? {} : { noticePosted }) });
+  return json({ grantsRevoked: revoked, githubToken, refreshInFlight, passkeysRemoved, ...(noticePosted === null ? {} : { noticePosted }) });
 }

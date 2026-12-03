@@ -26,10 +26,10 @@ const sec = (ctx: Ctx) => Math.floor(ctx.deps.now() / 1000);
 const sleep = (ctx: Ctx, ms: number) => (ctx.deps.sleep ?? ((m: number) => new Promise<void>((r) => setTimeout(r, m))))(ms);
 const log = (ctx: Ctx, outcome: "ok" | "refused" | "error", reason?: string) => ctx.deps.log({ event: "oauth", step: "github_refresh", outcome, reason });
 
-/** No tokens stored: "rejected" when GitHub refused the refresh token (until the next sign-in), else "missing". */
+/** No tokens stored: "rejected" or "chain_broken" after GitHub refused the refresh token (until the next sign-in), else "missing". */
 async function absent(ctx: Ctx): Promise<OwnerToken & { ok: false }> {
   const w = await ctx.state.getGitHubWipe();
-  return { ok: false, reason: w?.reason === "refresh_rejected" ? "rejected" : "missing" };
+  return { ok: false, reason: w?.reason === "refresh_rejected" ? "rejected" : w?.reason === "chain_broken" ? "chain_broken" : "missing" };
 }
 
 async function useAccess(ctx: Ctx, sealed: EncryptedToken): Promise<OwnerToken> {
@@ -78,8 +78,26 @@ export async function refreshOwnerToken(ctx: Ctx, gen: number): Promise<OwnerTok
   }
 }
 
-async function runRefresh(ctx: Ctx, leaseId: string, sealed: EncryptedToken): Promise<OwnerToken> {
+/** Background work that may outlive the response; without waitUntil (tests), it just runs. */
+function background(ctx: Ctx, p: Promise<unknown>): void {
+  const work = p.catch(() => undefined);
+  if (ctx.deps.waitUntil) ctx.deps.waitUntil(work);
+}
+
+/**
+ * Runs a refresh under waitUntil, so a client disconnecting mid-refresh can't cancel it between GitHub rotating the
+ * refresh token and the Durable Object storing the new pair.
+ */
+function runRefresh(ctx: Ctx, leaseId: string, sealed: EncryptedToken): Promise<OwnerToken> {
+  const work = doRefresh(ctx, leaseId, sealed);
+  background(ctx, work);
+  return work;
+}
+
+async function doRefresh(ctx: Ctx, leaseId: string, sealed: EncryptedToken): Promise<OwnerToken> {
   const key = ctx.cfg.tokenKey;
+  // An earlier refresh sent with no known outcome may have used this refresh token already.
+  const priorUncertain = sealed.uncertain === true;
   const refreshToken = sealed.refresh ? await open(key, "refresh", sealed.refresh) : undefined;
   if (!refreshToken) {
     // Wrong key (TOKEN_ENC_KEY rotated) or tampered: the pair is useless.
@@ -90,29 +108,62 @@ async function runRefresh(ctx: Ctx, leaseId: string, sealed: EncryptedToken): Pr
   const r = await refreshUserToken(ctx.deps.fetch, { clientId: ctx.cfg.githubClientId, clientSecret: ctx.cfg.githubClientSecret, refreshToken });
   if (!r.ok) {
     if (r.kind === "rejected") {
-      // GitHub refused a refresh token only this server should hold: it was used elsewhere, revoked, or the chain broke.
-      // Both tokens go, and tools say so until the next sign-in. Never retried.
+      // Both tokens go either way, and tools say why until the next sign-in. Never retried.
+      if (priorUncertain) {
+        // An earlier refresh's answer was lost, so that refresh may have used the token: a broken chain, not theft.
+        await ctx.state.finishGitHubRefresh(leaseId, null, "chain_broken");
+        log(ctx, "refused", "chain_broken");
+        return { ok: false, reason: "chain_broken" };
+      }
+      // GitHub refused a refresh token only this server should hold: revoked at GitHub, or used elsewhere. While our
+      // user token is live, deleting the App authorization ends a thief's chain too; otherwise the owner must.
       await ctx.state.finishGitHubRefresh(leaseId, null, "refresh_rejected");
       log(ctx, "refused", "refresh_rejected");
+      if (sealed.exp > sec(ctx)) background(ctx, revokeGrantUnlessNewer(ctx, sealed, "refresh_rejected"));
       return { ok: false, reason: "rejected" };
     }
-    await ctx.state.finishGitHubRefresh(leaseId, null);
-    log(ctx, "error", "refresh_unavailable");
+    // "refused": GitHub answered without using the token. "uncertain": it may have; remember that.
+    await ctx.state.finishGitHubRefresh(leaseId, null, undefined, priorUncertain || r.kind === "uncertain");
+    log(ctx, "error", r.kind === "uncertain" ? "refresh_uncertain" : "refresh_refused");
     return { ok: false, reason: "unavailable" };
   }
   const now = sec(ctx);
   const t = r.tokens;
   const next = await sealTokens(key, { token: t.token, exp: now + t.expiresIn, login: sealed.login, refresh: { token: t.refresh.token, exp: now + t.refresh.expiresIn } });
-  if (!(await ctx.state.finishGitHubRefresh(leaseId, next))) {
-    // A sign-in or the admin call replaced or deleted the tokens meanwhile: this pair is neither kept nor used.
+  // If this store fails, the stored record stays marked uncertain (beginGitHubRefresh), so the next rejection isn't
+  // taken for theft.
+  const gen = await ctx.state.finishGitHubRefresh(leaseId, next);
+  if (gen === false) {
+    // A sign-in or the admin call replaced or deleted the tokens meanwhile: this pair is neither kept nor used. After a
+    // wipe (no tokens now), the whole authorization goes, since this pair's refresh token is alive at GitHub; after a
+    // newer sign-in, only this user token.
     log(ctx, "refused", "refresh_superseded");
-    const work = revokeToken(ctx.deps.fetch, ctx.cfg.githubClientId, ctx.cfg.githubClientSecret, t.token);
-    if (ctx.deps.waitUntil) ctx.deps.waitUntil(work);
-    else await work;
+    const id = ctx.cfg.githubClientId;
+    const secret = ctx.cfg.githubClientSecret;
+    const work = (async () => {
+      const cur = await ctx.state.getGitHubToken();
+      if (!cur && (await revokeGrant(ctx.deps.fetch, id, secret, t.token))) return;
+      await revokeToken(ctx.deps.fetch, id, secret, t.token);
+    })();
+    background(ctx, work);
+    if (!ctx.deps.waitUntil) await work.catch(() => undefined);
     return current(ctx);
   }
   log(ctx, "ok", "refreshed");
-  return { ok: true, token: t.token, exp: next.exp, login: sealed.login, gen: (sealed.gen ?? 0) + 1 };
+  return { ok: true, token: t.token, exp: next.exp, login: sealed.login, gen };
+}
+
+/**
+ * Deletes the owner's App authorization at GitHub with a wiped record's user token, unless the Durable Object now holds
+ * a newer generation (a fresh sign-in, which deleting the authorization would kill).
+ */
+export async function revokeGrantUnlessNewer(ctx: Ctx, sealed: EncryptedToken, step: string): Promise<"revoked" | "revoke_failed" | "skipped"> {
+  const cur = await ctx.state.getGitHubToken();
+  let outcome: "revoked" | "revoke_failed" | "skipped";
+  if (cur && (cur.gen ?? 0) > (sealed.gen ?? 0)) outcome = "skipped";
+  else outcome = await revokeAtGitHub(ctx, sealed);
+  ctx.deps.log({ event: "oauth", step: `${step}_github`, outcome: outcome === "revoke_failed" ? "error" : "ok", reason: `github_token_${outcome}` });
+  return outcome;
 }
 
 /** The reader's 401 hook: a refresh of the generation that got the 401 (or the newer pair, if another caller already refreshed). */
@@ -136,30 +187,43 @@ export async function ownerReader(ctx: Ctx): Promise<{ ok: true; gh: GitHubReade
   return { ok: true, gh: new GitHubReader(t.token, ctx.deps.fetch, renewer(ctx, t.gen)), login: t.login };
 }
 
-/** After a TokenExpiredError: a 401 a refresh didn't fix means GitHub doesn't accept this pair, so it goes. */
-export async function afterSignedOut(ctx: Ctx, err: TokenExpiredError): Promise<void> {
-  if (err.reason === "github_401") await ctx.state.wipeGitHubToken("github_401");
+/**
+ * After a TokenExpiredError: a 401 a refresh didn't fix. While the refresh token is live only the user token goes (the
+ * next call refreshes); otherwise both go.
+ */
+export async function afterSignedOut(ctx: Ctx, err: TokenExpiredError): Promise<ShownReason> {
+  if (err.reason !== "github_401") return err.reason;
+  return (await ctx.state.onGitHub401()) === "access_dropped" ? "github_401" : "github_401_final";
 }
 
+/** What signInText can explain: every SignedOutReason, plus a 401 that ended the sign-in (no refresh token left). */
+export type ShownReason = SignedOutReason | "github_401_final";
+
 /** The fixed text for each reason the server can't act as the owner, ending with what to do. */
-export function signInText(ctx: Ctx, reason: SignedOutReason, then = "try again"): string {
+export function signInText(ctx: Ctx, reason: ShownReason, then = "try again"): string {
   const link = `${ctx.cfg.origin}/signin`;
+  if (reason === "github_401_final") {
+    return `GitHub no longer accepts the server's sign-in. Ask the owner to open ${link} and sign in with their GitHub account, then ${then}.`;
+  }
   if (reason === "rejected") {
     return (
       `GitHub rejected the server's refresh token, so the server deleted its GitHub sign-in. ` +
-      `The refresh token may have been used elsewhere: if the owner didn't sign in on another device, revoke the globalhost-owner App's authorization at ${AUTHORIZATIONS_URL}. ` +
+      `Possible causes: the globalhost-owner App's authorization was revoked at GitHub, or the token was used elsewhere. ` +
+      `If you didn't revoke it, revoke it now at ${AUTHORIZATIONS_URL}. ` +
       `Then ask the owner to open ${link} and sign in with their GitHub account again, then ${then}.`
     );
   }
+  if (reason === "chain_broken") {
+    return `The server's GitHub sign-in can't be renewed: an earlier renewal's answer from GitHub was lost, so the refresh token it held is no longer valid. Ask the owner to open ${link} and sign in with their GitHub account again, then ${then}.`;
+  }
   if (reason === "unavailable") {
-    return `The server couldn't renew its GitHub sign-in just now (GitHub's token endpoint didn't answer). Wait a minute, then ${then}. If it keeps failing, ask the owner to open ${link} and sign in again.`;
+    return `The server couldn't renew its GitHub sign-in just now (GitHub's token endpoint didn't answer usefully). Wait a minute, then ${then}. If it keeps failing, ask the owner to open ${link} and sign in again.`;
+  }
+  if (reason === "github_401") {
+    return `GitHub refused the server's sign-in token. The server renews it on the next call, so ${then}. If GitHub keeps refusing, ask the owner to open ${link} and sign in with their GitHub account again.`;
   }
   const lead =
-    reason === "expired"
-      ? "The server's GitHub sign-in has expired (it renews itself while its refresh token lasts, about 6 months)."
-      : reason === "github_401"
-        ? "GitHub no longer accepts the server's sign-in."
-        : "The server isn't signed in to GitHub.";
+    reason === "expired" ? "The server's GitHub sign-in has expired (it renews itself while its refresh token lasts, about 6 months)." : "The server isn't signed in to GitHub.";
   return `${lead} Ask the owner to open ${link} and sign in with their GitHub account, then ${then}.`;
 }
 

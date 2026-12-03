@@ -182,12 +182,14 @@ describe("GitHub sign-in expiry", () => {
     expect(world.logs.at(-1)).toMatchObject({ event: "tool", tool: "inbox", outcome: "expired" });
   });
 
-  it("treats a 401 from GitHub as expired and drops the stored token", async () => {
+  it("treats a 401 a refresh doesn't fix as expired: drops the user token, keeps the refresh token", async () => {
     world.routes.unshift((url) => (url.origin === "https://api.github.com" ? jsonResp({ message: "Bad credentials" }, 401) : undefined));
     const res = await callTool(env, world, access, "products");
     expect(res.isError).toBe(true);
     expect(res.text).toContain("/signin");
-    expect(storage.map.has("ghtoken")).toBe(false);
+    const sealed = storage.map.get("ghtoken") as { exp: number; refresh?: unknown };
+    expect(sealed.exp).toBe(0);
+    expect(sealed.refresh).toBeDefined();
   });
 
   it("the /signin link renews the token through GitHub, owner only", async () => {

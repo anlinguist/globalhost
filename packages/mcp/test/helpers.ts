@@ -18,6 +18,11 @@ export const GH_OTHER_TOKEN = "ghu_TESTTOKENother000000000000000000000";
 
 export class MemoryStorage implements StorageLike {
   readonly map = new Map<string, unknown>();
+  /** The Durable Object alarm's scheduled time (ms), as setAlarm left it. */
+  alarm: number | null = null;
+  async setAlarm(scheduledTime: number): Promise<void> {
+    this.alarm = scheduledTime;
+  }
   async get<T>(key: string): Promise<T | undefined> {
     const v = this.map.get(key);
     return v === undefined ? undefined : (structuredClone(v) as T);

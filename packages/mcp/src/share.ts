@@ -45,7 +45,7 @@ import { z } from "zod";
 import type { SharePreview, SharesKv } from "./config.js";
 import { FACTORY_BRANCH } from "./factory.js";
 import { GitHubError, GitHubReader, PullSchema, TokenExpiredError } from "./github.js";
-import { afterSignedOut, ownerReader, signInText } from "./ghsession.js";
+import { afterSignedOut, ownerReader, signInText, type ShownReason } from "./ghsession.js";
 import { AssertionSchema, rateLimited, type Ctx } from "./oauth.js";
 import { shipCors } from "./ship.js";
 import { SHARE_CONFIRM_TTL_S, type PendingShare } from "./state.js";
@@ -460,8 +460,7 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
     );
     progress.commented = true;
   } catch (err) {
-    failure = githubFailure(ctx, err);
-    if (err instanceof TokenExpiredError) await afterSignedOut(ctx, err);
+    failure = githubFailure(ctx, err instanceof TokenExpiredError ? await afterSignedOut(ctx, err) : undefined, err);
   }
   if (failure) return refused(failure.reason, failure.message, failure.status);
 
@@ -520,9 +519,9 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
   );
 }
 
-function githubFailure(ctx: Ctx, err: unknown): Failure {
+function githubFailure(ctx: Ctx, shown: ShownReason | undefined, err: unknown): Failure {
   if (err instanceof WriteRefused) return { reason: err.reason, message: err.userText, status: 409 };
-  if (err instanceof TokenExpiredError) return { reason: err.reason === "github_401" ? "github_401" : "signed_out", message: signInText(ctx, err.reason, "confirm again"), status: 401 };
+  if (err instanceof TokenExpiredError) return { reason: err.reason === "github_401" ? "github_401" : "signed_out", message: signInText(ctx, shown ?? err.reason, "confirm again"), status: 401 };
   if (err instanceof GitHubError) return { reason: "github", message: `GitHub returned HTTP ${err.status}. Nothing was changed.`, status: 502 };
   return { reason: "internal", message: "The PR couldn't be read. Nothing was changed.", status: 502 };
 }

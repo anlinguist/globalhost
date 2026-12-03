@@ -244,8 +244,8 @@ async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => 
   } catch (err) {
     if (err instanceof WriteRefused) return fail(err.reason, err.userText, 409);
     if (err instanceof TokenExpiredError) {
-      await afterSignedOut(ctx, err);
-      return fail(err.reason === "github_401" ? "github_401" : "signed_out", signInText(ctx, err.reason, "confirm again"), 401);
+      const shown = await afterSignedOut(ctx, err);
+      return fail(err.reason === "github_401" ? "github_401" : "signed_out", signInText(ctx, shown, "confirm again"), 401);
     }
     if (err instanceof GitHubError) return fail("github", `GitHub returned HTTP ${err.status}. Nothing was changed.`, 502);
     return fail("internal", "The PR couldn't be read. Nothing was changed.", 502);

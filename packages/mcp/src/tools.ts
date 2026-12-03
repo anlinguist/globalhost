@@ -17,8 +17,7 @@ import {
   type Comment,
   type Issue,
 } from "./github.js";
-import { afterSignedOut, ownerReader, signInText } from "./ghsession.js";
-import type { SignedOutReason } from "./github.js";
+import { afterSignedOut, ownerReader, signInText, type ShownReason } from "./ghsession.js";
 import type { Ctx } from "./oauth.js";
 import { REVOKE_ARGS, runRevokeShare, runSharePreview, SHARE_ARGS, SHARE_TOOLS, shareLines } from "./share.js";
 import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
@@ -158,7 +157,7 @@ const textResult = (text: string, isError = false): ToolResult => ({ content: [{
  * tokens, a lapsed refresh token, GitHub rejecting the refresh token (which may have been used elsewhere), a 401 a
  * refresh didn't fix, and a refresh that couldn't finish just now.
  */
-function resignIn(ctx: Ctx, why: SignedOutReason): ToolResult {
+function resignIn(ctx: Ctx, why: ShownReason): ToolResult {
   return textResult(signInText(ctx, why), true);
 }
 
@@ -246,9 +245,9 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       return textResult(err.userText, true);
     }
     if (err instanceof TokenExpiredError) {
-      await afterSignedOut(ctx, err);
-      log("expired", err.reason);
-      return resignIn(ctx, err.reason);
+      const shown = await afterSignedOut(ctx, err);
+      log("expired", shown);
+      return resignIn(ctx, shown);
     }
     if (err instanceof GitHubError) {
       log("error", "github", err.status);
@@ -461,8 +460,8 @@ async function status(ctx: Ctx): Promise<ToolResult> {
   if (!sealed) {
     const wipe = await ctx.state.getGitHubWipe();
     lines.push(
-      wipe?.reason === "refresh_rejected"
-        ? `GitHub sign-in: none. ${signInText(ctx, "rejected")}`
+      wipe?.reason === "refresh_rejected" || wipe?.reason === "chain_broken"
+        ? `GitHub sign-in: none. ${signInText(ctx, wipe.reason === "refresh_rejected" ? "rejected" : "chain_broken")}`
         : `GitHub sign-in: none${wipe ? ` (deleted at ${iso(wipe.at)}: ${wipe.reason})` : ""}. Sign in at ${ctx.cfg.origin}/signin`,
     );
   } else if (sealed.exp <= now && !refreshUntil) lines.push(`GitHub sign-in: expired at ${iso(sealed.exp)}. Sign in again at ${ctx.cfg.origin}/signin`);
