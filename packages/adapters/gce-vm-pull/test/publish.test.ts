@@ -1,11 +1,11 @@
-import { createHash, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ManifestSchema, PointerSchema, manifestBytes, pointerBytes } from "../src/manifest.js";
 import { PublishApiError, PublishRefusal, publishRelease, type PublishInput } from "../src/publish.js";
-import { BUCKET, FakeCloud, GCP_TOKEN, GH_TOKEN, KEY_VERSION, REPO, keyPair } from "./fakes.js";
+import { BUCKET, FakeCloud, GCP_TOKEN, GH_TOKEN, KEY_VERSION, PQ_KEY_VERSION, REPO, freshPqKeyPair, keyPair } from "./fakes.js";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -31,6 +31,7 @@ const input = (over: Partial<PublishInput> = {}): PublishInput => ({
   tarballPath: join(dir, "release.tgz"),
   bucket: BUCKET,
   keyVersion: KEY_VERSION,
+  pqKeyVersion: PQ_KEY_VERSION,
   ...over,
 });
 const publish = (over: Partial<PublishInput> = {}) =>
@@ -44,6 +45,7 @@ function afterA() {
 
 const uploads = () => cloud.calls.filter((c) => c.startsWith("POST storage.googleapis.com/upload"));
 const signs = () => cloud.calls.filter((c) => c.includes(":asymmetricSign"));
+const firstRelease = () => cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null }));
 
 async function refused(p: Promise<unknown>, code: string) {
   const e = await p.then(
@@ -56,7 +58,7 @@ async function refused(p: Promise<unknown>, code: string) {
 }
 
 describe("publishRelease", () => {
-  it("publishes the first release: create-only objects, a verifying signature, then the pointer", async () => {
+  it("publishes the first release: create-only objects, two verifying signatures, then the pointer", async () => {
     cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null }));
     expect(await publish()).toEqual({ outcome: "published", sha: SHA_B, seq: 1, previous: null, sha256: SHA256 });
 
@@ -65,16 +67,21 @@ describe("publishRelease", () => {
       "genesis.json",
       `releases/${SHA_B}/manifest.json`,
       `releases/${SHA_B}/manifest.sig`,
+      `releases/${SHA_B}/manifest.sig.slhdsa`,
       `releases/${SHA_B}/release.tgz`,
     ]);
     expect(cloud.objects.get(`releases/${SHA_B}/release.tgz`)!.body.equals(TARBALL)).toBe(true);
     const manifest = cloud.objects.get(`releases/${SHA_B}/manifest.json`)!.body;
     expect(ManifestSchema.parse(JSON.parse(manifest.toString()))).toEqual({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 1, previous: null });
     expect(verify("sha256", manifest, cloud.publicPem, cloud.objects.get(`releases/${SHA_B}/manifest.sig`)!.body)).toBe(true);
+    expect(verify(null, manifest, cloud.pq.publicKey, cloud.objects.get(`releases/${SHA_B}/manifest.sig.slhdsa`)!.body)).toBe(true);
+    // The PQ key's public half was asked for in the one format KMS offers for SLH-DSA, and it was sent the bytes.
+    expect(cloud.calls).toContain(`GET cloudkms.googleapis.com/v1/${PQ_KEY_VERSION}/publicKey`);
+    expect(signs()).toEqual([`POST cloudkms.googleapis.com/v1/${KEY_VERSION}:asymmetricSign`, `POST cloudkms.googleapis.com/v1/${PQ_KEY_VERSION}:asymmetricSign`]);
     expect(PointerSchema.parse(JSON.parse(cloud.objects.get("current.json")!.body.toString()))).toEqual({ repo: REPO, sha: SHA_B, seq: 1 });
     // No ancestry check without a previous release; the pointer is written last.
     expect(cloud.calls.some((c) => c.includes("api.github.com"))).toBe(false);
-    expect(uploads()).toHaveLength(5);
+    expect(uploads()).toHaveLength(6);
     expect(logs.join("\n")).not.toMatch(/ghs_|ya29/);
   });
 
@@ -159,11 +166,59 @@ describe("publishRelease", () => {
     expect(uploads()).toEqual([]);
   });
 
+  it("refuses a post-quantum key version that isn't SLH-DSA-SHA2-128s, before signing with it", async () => {
+    firstRelease();
+    for (const algorithm of ["PQ_SIGN_ML_DSA_65", "PQ_SIGN_HASH_SLH_DSA_SHA2_128S_SHA256", "EC_SIGN_P256_SHA256"]) {
+      cloud.calls = [];
+      cloud.pqAlgorithm = algorithm;
+      await refused(publish(), "wrong-pq-key");
+      expect(signs()).toEqual([`POST cloudkms.googleapis.com/v1/${KEY_VERSION}:asymmetricSign`]);
+      expect(uploads()).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["the P-256 public key (SPKI DER)", () => createPublicKey(keyPair().publicPem).export({ type: "spki", format: "der" }).toString("base64")],
+    ["too short", () => Buffer.alloc(31, 1).toString("base64")],
+    ["too long (an ML-DSA-65 sized key)", () => Buffer.alloc(1952, 1).toString("base64")],
+    ["not base64", () => "%%%"],
+  ])("refuses a post-quantum public key that isn't a 32-byte SLH-DSA key: %s", async (_name, data) => {
+    firstRelease();
+    cloud.pqPublicData = data();
+    await refused(publish(), "wrong-pq-key");
+    expect(uploads()).toEqual([]);
+  });
+
+  it("refuses a post-quantum signature from another key, before uploading anything", async () => {
+    firstRelease();
+    cloud.pqSignWith = freshPqKeyPair().privateKey;
+    await refused(publish(), "pq-signature-invalid");
+    expect(uploads()).toEqual([]);
+  });
+
+  it("refuses a post-quantum signature over different bytes, before uploading anything", async () => {
+    firstRelease();
+    cloud.pqSignOver = manifestBytes({ v: 1, repo: REPO, sha: SHA_B, sha256: SHA256, seq: 2, previous: null });
+    await refused(publish(), "pq-signature-invalid");
+    expect(uploads()).toEqual([]);
+  });
+
+  it("refuses a valid post-quantum signature when the classical one is invalid", async () => {
+    firstRelease();
+    cloud.signWith = keyPair().privateKey;
+    await refused(publish(), "signature-invalid");
+    expect(uploads()).toEqual([]);
+  });
+
   it.each([
     ["a short sha", { sha: "abc" }],
     ["a malformed repo", { repo: "../etc" }],
     ["a bucket with a slash", { bucket: "a/b" }],
     ["a key that isn't a version", { keyVersion: "projects/p-12345/locations/global/keyRings/r/cryptoKeys/k" }],
+    ["no post-quantum key version", { pqKeyVersion: "" }],
+    ["a post-quantum key that isn't a version", { pqKeyVersion: "projects/p-12345/locations/global/keyRings/r/cryptoKeys/k" }],
+    ["the classical key as the post-quantum one", { pqKeyVersion: KEY_VERSION }],
+    ["another version of the classical key as the post-quantum one", { pqKeyVersion: KEY_VERSION.replace(/1$/, "2") }],
     ["a missing tarball", { tarballPath: "/nonexistent/release.tgz" }],
   ] as const)("refuses bad input: %s", async (_name, over) => {
     await refused(publish(over), "bad-input");

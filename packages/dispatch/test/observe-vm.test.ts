@@ -34,6 +34,7 @@ parts:
           healthUrl: ${HEALTH}
           bucket: demo-prod-demo-releases
           signingKey: projects/demo-prod/locations/us-central1/keyRings/demo-release/cryptoKeys/release-signing/cryptoKeyVersions/1
+          pqSigningKey: projects/demo-prod/locations/us-central1/keyRings/demo-release/cryptoKeys/release-signing-slhdsa/cryptoKeyVersions/1
           build: { scripts: [build, "build:server"], pack: [dist] }
           entrypoint: dist/server/index.js
           port: 3000

@@ -14,7 +14,21 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { manifestBytes, pointerBytes, type Manifest } from "../src/manifest.js";
 import { publishRelease } from "../src/publish.js";
 import { TEMPLATE_DIR } from "../src/render.js";
-import { BUCKET, FakeCloud, GCP_TOKEN, GH_TOKEN, KEY_VERSION, REPO, keyPair, startVmServer, type VmServer } from "./fakes.js";
+import {
+  BUCKET,
+  FakeCloud,
+  GCP_TOKEN,
+  GH_TOKEN,
+  KEY_VERSION,
+  PQ_KEY_VERSION,
+  REPO,
+  freshPqKeyPair,
+  keyPair,
+  pqKeyPair,
+  startVmServer,
+  type PqKeyPair,
+  type VmServer,
+} from "./fakes.js";
 
 const run = promisify(execFile);
 const PULLER = `${TEMPLATE_DIR}deploy/globalhost-pull.mjs`;
@@ -31,6 +45,7 @@ interface World {
   loaded: string;
   systemctlLog: string;
   key: { privateKey: KeyObject; publicPem: string };
+  pq: PqKeyPair;
   server: VmServer;
   env: Record<string, string>;
 }
@@ -54,6 +69,8 @@ beforeEach(async () => {
   chmodSync(join(bin, "systemctl"), 0o755);
   const key = keyPair();
   writeFileSync(join(dir, "release-signing.pem"), key.publicPem);
+  const pq = pqKeyPair();
+  writeFileSync(join(dir, "release-signing-slhdsa.pem"), pq.publicPem);
   const server = await startVmServer(bucketDir, loaded, (p) => (existsSync(p) ? readFileSync(p) : undefined));
   w = {
     dir,
@@ -62,6 +79,7 @@ beforeEach(async () => {
     loaded,
     systemctlLog,
     key,
+    pq,
     server,
     env: {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
@@ -69,6 +87,7 @@ beforeEach(async () => {
       GLOBALHOST_REPO: REPO,
       GLOBALHOST_BUCKET: BUCKET,
       GLOBALHOST_PUBLIC_KEY: join(dir, "release-signing.pem"),
+      GLOBALHOST_PQ_PUBLIC_KEY: join(dir, "release-signing-slhdsa.pem"),
       GLOBALHOST_RELEASE_ROOT: root,
       GLOBALHOST_HEALTH_URL: `${server.url}/api/health`,
       GLOBALHOST_HEALTH_TIMEOUT_SECONDS: "10",
@@ -88,11 +107,11 @@ interface PullResult {
   events: Array<Record<string, unknown>>;
 }
 
-async function pull(cmd = "check", env: Record<string, string> = {}): Promise<PullResult> {
+async function pull(cmd = "check", env: Record<string, string> = {}, nodeArgs: string[] = []): Promise<PullResult> {
   let stdout: string;
   let code = 0;
   try {
-    stdout = (await run(process.execPath, [PULLER, cmd], { env: { ...w.env, ...env }, timeout: HEAVY })).stdout;
+    stdout = (await run(process.execPath, [...nodeArgs, PULLER, cmd], { env: { ...w.env, ...env }, timeout: HEAVY })).stdout;
   } catch (e) {
     const err = e as { code?: number; stdout?: string };
     code = typeof err.code === "number" ? err.code : -1;
@@ -139,7 +158,10 @@ function put(name: string, body: Buffer | string) {
   writeFileSync(file, body);
 }
 
-/** Hand-built release, signed like KMS would (DER ECDSA P-256 over SHA-256), with knobs for every way to get it wrong. */
+/**
+ * Hand-built release, signed like KMS would (DER ECDSA P-256 over SHA-256, and pure SLH-DSA-SHA2-128s over the same
+ * bytes), with knobs for every way to get it wrong.
+ */
 async function release(
   sha: string,
   seq: number,
@@ -149,6 +171,10 @@ async function release(
     manifest?: Partial<Manifest>;
     signer?: KeyObject;
     unsigned?: boolean;
+    pqSigner?: KeyObject;
+    pqUnsigned?: boolean;
+    /** The SLH-DSA signature covers these bytes instead of the manifest. */
+    pqSignOver?: Buffer;
     tamper?: boolean;
     /** A hand-built archive instead of one from the system `tar`. */
     tgz?: Buffer;
@@ -169,6 +195,7 @@ async function release(
   put(`releases/${sha}/release.tgz`, opts.tamper ? Buffer.concat([tgz, Buffer.from("x")]) : tgz);
   put(`releases/${sha}/manifest.json`, bytes);
   if (!opts.unsigned) put(`releases/${sha}/manifest.sig`, sign("sha256", bytes, opts.signer ?? w.key.privateKey));
+  if (!opts.pqUnsigned) put(`releases/${sha}/manifest.sig.slhdsa`, sign(null, opts.pqSignOver ?? bytes, opts.pqSigner ?? w.pq.privateKey));
   put("current.json", pointerBytes({ repo: REPO, sha, seq, ...opts.pointer }));
 }
 
@@ -183,7 +210,7 @@ describe("VM puller: merge-shaped flow", () => {
         writeFileSync(tarPath, tgz);
         cloud.preimages.push(manifestBytes({ v: 1, repo: REPO, sha, sha256: createHash("sha256").update(tgz).digest("hex"), seq, previous }));
         return publishRelease(
-          { repo: REPO, sha, tarballPath: tarPath, bucket: BUCKET, keyVersion: KEY_VERSION },
+          { repo: REPO, sha, tarballPath: tarPath, bucket: BUCKET, keyVersion: KEY_VERSION, pqKeyVersion: PQ_KEY_VERSION },
           { githubToken: GH_TOKEN, accessToken: async () => GCP_TOKEN, fetch: cloud.fetch, log: () => undefined },
         );
       };
@@ -240,6 +267,30 @@ describe("VM puller: refusals", () => {
   const cases: Array<[string, () => Promise<void>, string]> = [
     ["unsigned", () => release(SHA_B, 2, { unsigned: true }), "unsigned"],
     ["signed by another key", () => release(SHA_B, 2, { signer: keyPair().privateKey }), "bad-signature"],
+    // Post-quantum: both signatures are required, each against its own key (ADR-0022 §8a).
+    ["missing its SLH-DSA signature", () => release(SHA_B, 2, { pqUnsigned: true }), "unsigned-pq"],
+    ["SLH-DSA-signed over different bytes", () => release(SHA_B, 2, { pqSignOver: Buffer.from("{}") }), "bad-pq-signature"],
+    ["SLH-DSA-signed by another key", () => release(SHA_B, 2, { pqSigner: freshPqKeyPair().privateKey }), "bad-pq-signature"],
+    ["validly SLH-DSA-signed but with a bad classical signature", () => release(SHA_B, 2, { signer: keyPair().privateKey }), "bad-signature"],
+    ["validly SLH-DSA-signed but with no classical signature", () => release(SHA_B, 2, { unsigned: true }), "unsigned"],
+    [
+      "carrying the classical signature in the SLH-DSA slot",
+      async () => {
+        await release(SHA_B, 2);
+        put(`releases/${SHA_B}/manifest.sig.slhdsa`, readFileSync(join(w.bucketDir, `releases/${SHA_B}/manifest.sig`)));
+      },
+      "bad-pq-signature",
+    ],
+    [
+      "a corrupted SLH-DSA signature",
+      async () => {
+        await release(SHA_B, 2);
+        const sig = readFileSync(join(w.bucketDir, `releases/${SHA_B}/manifest.sig.slhdsa`));
+        sig.writeUInt8(sig.readUInt8(100) ^ 0x01, 100);
+        put(`releases/${SHA_B}/manifest.sig.slhdsa`, sig);
+      },
+      "bad-pq-signature",
+    ],
     ["signed for another repo", () => release(SHA_B, 2, { manifest: { repo: "example-owner/other" } }), "wrong-repo"],
     ["pointed at by another repo's current.json", () => release(SHA_B, 2, { pointer: { repo: "example-owner/other" } }), "wrong-repo"],
     ["signed for another commit", () => release(SHA_B, 2, { manifest: { sha: SHA_C } }), "wrong-sha"],
@@ -321,6 +372,87 @@ describe("VM puller: refusals", () => {
     },
     HEAVY,
   );
+});
+
+describe("VM puller: post-quantum key and runtime (ADR-0022 §8a)", () => {
+  it(
+    "won't verify anything with the installed keys swapped or the post-quantum key missing, and marks nothing bad",
+    async () => {
+      await release(SHA_A, 1);
+      const classical = w.env.GLOBALHOST_PUBLIC_KEY!;
+      const pq = w.env.GLOBALHOST_PQ_PUBLIC_KEY!;
+      const swaps: Array<Record<string, string>> = [
+        { GLOBALHOST_PQ_PUBLIC_KEY: classical },
+        { GLOBALHOST_PUBLIC_KEY: pq },
+        { GLOBALHOST_PUBLIC_KEY: pq, GLOBALHOST_PQ_PUBLIC_KEY: classical },
+        { GLOBALHOST_PQ_PUBLIC_KEY: join(w.dir, "missing.pem") },
+      ];
+      for (const env of swaps) {
+        const r = await pull("check", env);
+        expect(r.code).toBe(1);
+        expect(events(r)).toEqual(["pull.error"]);
+      }
+      expect(bad()).toBe("");
+      expect(running()).toBeNull();
+      expect(restarts()).toEqual([]);
+    },
+    HEAVY,
+  );
+
+  it(
+    "refuses to run at all on a Node without SLH-DSA, before reading config or touching the release root",
+    async () => {
+      await release(SHA_A, 1);
+      // Node 22 (what the VM ran before) can't import an SLH-DSA key; this preload makes Node 24 behave the same.
+      const preload = join(w.dir, "no-slh-dsa.mjs");
+      writeFileSync(
+        preload,
+        [
+          'import crypto from "node:crypto";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          "const real = crypto.createPublicKey;",
+          "crypto.createPublicKey = (k, ...rest) => {",
+          "  const key = real(k, ...rest);",
+          '  if (key.asymmetricKeyType?.startsWith("slh-dsa")) throw new Error("Failed to read asymmetric key");',
+          "  return key;",
+          "};",
+          "syncBuiltinESMExports();",
+        ].join("\n"),
+      );
+      for (const cmd of ["check", "rollback", "pq-key-pem"]) {
+        const r = await pull(cmd, { GLOBALHOST_REPO: "not a repo" }, ["--import", preload]);
+        expect(r.code).toBe(1);
+        expect(r.events).toEqual([
+          {
+            event: "pull.runtime_unsupported",
+            error: "this Node runtime has no SLH-DSA support; the puller needs Node 24 LTS or later and installs nothing until then",
+            node: process.versions.node,
+          },
+        ]);
+      }
+      expect(existsSync(w.root)).toBe(false);
+      expect(restarts()).toEqual([]);
+    },
+    HEAVY,
+  );
+
+  it("turns the key Cloud KMS exports (NIST_PQC, base64) into the PEM it installs, and nothing else", async () => {
+    const convert = async (stdin: string) => {
+      const child = execFile(process.execPath, [PULLER, "pq-key-pem"], { env: {}, timeout: HEAVY });
+      const out = new Promise<{ code: number | null; stdout: string }>((resolve) => {
+        let stdout = "";
+        child.stdout!.on("data", (d: Buffer) => (stdout += d.toString()));
+        child.on("close", (code) => resolve({ code, stdout }));
+      });
+      child.stdin!.end(stdin);
+      return out;
+    };
+    const ok = await convert(`${w.pq.raw.toString("base64")}\n`);
+    expect(ok).toEqual({ code: 0, stdout: w.pq.publicPem });
+    for (const bad of ["", "not base64!", Buffer.alloc(31, 1).toString("base64"), Buffer.alloc(1952, 1).toString("base64"), w.key.publicPem]) {
+      expect(await convert(bad)).toEqual({ code: 1, stdout: "" });
+    }
+  });
 });
 
 describe("VM puller: broken releases and rollback", () => {

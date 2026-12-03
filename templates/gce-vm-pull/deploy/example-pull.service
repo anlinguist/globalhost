@@ -13,6 +13,7 @@ Environment=GLOBALHOST_REPO=example-owner/example
 Environment=GLOBALHOST_BUCKET=example-prod-example-releases
 Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:3000/api/health
 Environment=GLOBALHOST_PUBLIC_KEY=/etc/example/release-signing.pem
+Environment=GLOBALHOST_PQ_PUBLIC_KEY=/etc/example/release-signing-slhdsa.pem
 Environment=GLOBALHOST_RELEASE_ROOT=/opt/example
 ExecStart=/usr/bin/node /usr/local/lib/globalhost/globalhost-pull.mjs check
 # 75: a network error, retried on the next tick; not a failed unit.

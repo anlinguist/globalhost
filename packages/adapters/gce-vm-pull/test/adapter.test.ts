@@ -39,6 +39,12 @@ describe("config", () => {
     ["a health URL with credentials", { healthUrl: "https://u:p@app.example.com/api/health" }],
     ["a bucket with uppercase", { bucket: "Releases" }],
     ["a key without a version", { signingKey: "projects/example-prod/locations/us-central1/keyRings/r/cryptoKeys/k" }],
+    ["no post-quantum key", { pqSigningKey: undefined }],
+    ["a post-quantum key without a version", { pqSigningKey: "projects/example-prod/locations/us-central1/keyRings/r/cryptoKeys/k" }],
+    [
+      "the classical key as the post-quantum one",
+      { pqSigningKey: "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing/cryptoKeyVersions/2" },
+    ],
     ["a privileged port", { port: 80 }],
     ["an unknown field", { deployCommand: "ssh vm" }],
   ])("refuses %s", (_name, over) => {

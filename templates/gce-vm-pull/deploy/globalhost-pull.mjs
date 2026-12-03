@@ -5,8 +5,10 @@
 //
 // `<product>-pull.timer` runs `node globalhost-pull.mjs check` as root every minute. When the bucket's `current.json`
 // names a commit that isn't running and isn't in `state/bad-releases`, it:
-//   1. downloads `releases/<sha>/manifest.json` and `manifest.sig` and verifies the signature (ECDSA P-256, SHA-256)
-//      against the public key installed on the VM;
+//   1. downloads `releases/<sha>/manifest.json`, `manifest.sig` and `manifest.sig.slhdsa` and requires both
+//      signatures to verify, each against its own public key installed on the VM: ECDSA P-256 / SHA-256, and
+//      post-quantum SLH-DSA-SHA2-128s (FIPS 205, hash-based; ADR-0022 §8a). Forging a release takes breaking both;
+//      a missing or failing signature of either kind refuses it;
 //   2. checks the signed repo and SHA equal `current.json`'s and the configured repo, and the signed sequence number is
 //      higher than any this VM has installed (a replayed older release is refused);
 //   3. downloads `release.tgz` and checks its SHA-256 equals the signed one;
@@ -22,6 +24,13 @@
 //
 // `node globalhost-pull.mjs rollback` (owner, over SSH) is the one path back to an older release: it marks the running
 // release bad and points `current` at the newest earlier release still on disk.
+//
+// `node globalhost-pull.mjs pq-key-pem < key.b64` (owner, once) turns the SLH-DSA key's public half as Cloud KMS
+// exports it (`publicKey.data` for `publicKeyFormat=NIST_PQC`: base64 of the raw 32-byte key) into the PEM file the
+// puller reads. It reads no file and makes no network call.
+//
+// Needs Node 24 LTS or later: older Node has no SLH-DSA, and the puller then refuses to run (`runtime_unsupported`)
+// rather than accept a release on one signature.
 //
 // Single dependency-free file on purpose: the VM already runs Node for the app, and Node gives strict JSON parsing,
 // streaming SHA-256 and signature verification in-process. A shell script would need jq and openssl and quote every
@@ -60,6 +69,14 @@ const RESOLVE_STEPS_TOTAL = 5_000_000;
 const HISTORY_MAX = 50;
 /** Exit code for a failure worth retrying on the next tick (EX_TEMPFAIL). */
 const TEMPFAIL = 75;
+/**
+ * DER SubjectPublicKeyInfo header for SLH-DSA-SHA2-128s (RFC 9909, OID 2.16.840.1.101.3.4.3.20), then a 32-byte BIT
+ * STRING: the FIPS 205 public key. Same bytes as the adapter's SLH_DSA_SHA2_128S_SPKI_PREFIX.
+ */
+const SLH_DSA_SPKI_PREFIX = Buffer.from("3030300b0609608648016503040314032100", "hex");
+const SLH_DSA_KEY_TYPE = "slh-dsa-sha2-128s";
+const SLH_DSA_PUBLIC_KEY_BYTES = 32;
+const RUNTIME_UNSUPPORTED = "this Node runtime has no SLH-DSA support; the puller needs Node 24 LTS or later and installs nothing until then";
 
 /** A release that will never be accepted: the SHA goes to bad-releases. `code` is fixed text. */
 class Refusal extends Error {
@@ -103,6 +120,7 @@ export function loadConfig(env) {
     repo: need(env, "GLOBALHOST_REPO", REPO),
     bucket: need(env, "GLOBALHOST_BUCKET", BUCKET),
     publicKey: env.GLOBALHOST_PUBLIC_KEY || `/etc/${product}/release-signing.pem`,
+    pqPublicKey: env.GLOBALHOST_PQ_PUBLIC_KEY || `/etc/${product}/release-signing-slhdsa.pem`,
     root: env.GLOBALHOST_RELEASE_ROOT || `/opt/${product}`,
     service: `${product}.service`,
     healthUrl: httpUrl(env, "GLOBALHOST_HEALTH_URL"),
@@ -214,6 +232,37 @@ function loadPublicKey(cfg) {
   return key;
 }
 
+function loadPqPublicKey(cfg) {
+  const key = createPublicKey(fs.readFileSync(cfg.pqPublicKey));
+  if (key.asymmetricKeyType !== SLH_DSA_KEY_TYPE) throw new Error("the installed post-quantum release key isn't an SLH-DSA-SHA2-128s public key");
+  return key;
+}
+
+/** An SLH-DSA-SHA2-128s public key from its raw FIPS 205 bytes, or null. */
+function slhDsaKeyFromRaw(raw) {
+  if (raw.length !== SLH_DSA_PUBLIC_KEY_BYTES) return null;
+  try {
+    const key = createPublicKey({ key: Buffer.concat([SLH_DSA_SPKI_PREFIX, raw]), format: "der", type: "spki" });
+    return key.asymmetricKeyType === SLH_DSA_KEY_TYPE ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this Node can verify SLH-DSA at all (Node 24 LTS can; 22 can't). */
+export function slhDsaSupported() {
+  return slhDsaKeyFromRaw(Buffer.alloc(SLH_DSA_PUBLIC_KEY_BYTES, 1)) !== null;
+}
+
+/** Verifies `sig` over `data`; any error (a malformed signature, a mismatched key type) is a failed check. */
+function verifies(alg, data, key, sig) {
+  try {
+    return verifySignature(alg, data, key, sig);
+  } catch {
+    return false;
+  }
+}
+
 async function metadataToken(cfg) {
   let r;
   try {
@@ -290,18 +339,16 @@ async function download(cfg, token, name, file) {
 }
 
 /** Every check that decides whether this release is trusted. Throws Refusal for anything that won't change. */
-async function fetchAndVerify(cfg, key, token, ptr) {
+async function fetchAndVerify(cfg, keys, token, ptr) {
   if (ptr.repo !== cfg.repo) throw new Refusal("wrong-repo");
   const manifestBytes = await getSmall(cfg, token, `releases/${ptr.sha}/manifest.json`);
   const sig = await getSmall(cfg, token, `releases/${ptr.sha}/manifest.sig`);
+  const pqSig = await getSmall(cfg, token, `releases/${ptr.sha}/manifest.sig.slhdsa`);
   if (!manifestBytes || !sig) throw new Refusal("unsigned");
-  let valid;
-  try {
-    valid = verifySignature("sha256", manifestBytes, key, sig);
-  } catch {
-    valid = false;
-  }
-  if (!valid) throw new Refusal("bad-signature");
+  if (!pqSig) throw new Refusal("unsigned-pq");
+  // Both, each against its own key: neither signature alone is enough.
+  if (!verifies("sha256", manifestBytes, keys.classical, sig)) throw new Refusal("bad-signature");
+  if (!verifies(null, manifestBytes, keys.pq, pqSig)) throw new Refusal("bad-pq-signature");
   const m = parseManifest(manifestBytes);
   if (!m) throw new Refusal("bad-manifest");
   if (m.repo !== cfg.repo || m.repo !== ptr.repo) throw new Refusal("wrong-repo");
@@ -690,7 +737,7 @@ async function resumePending(cfg) {
 async function check(cfg) {
   const resumed = await resumePending(cfg);
   if (resumed !== null) return resumed;
-  const key = loadPublicKey(cfg);
+  const keys = { classical: loadPublicKey(cfg), pq: loadPqPublicKey(cfg) };
   const token = await metadataToken(cfg);
   const raw = await getSmall(cfg, token, "current.json");
   if (!raw) {
@@ -706,7 +753,7 @@ async function check(cfg) {
   if (ptr.sha === running || badReleases(cfg).has(ptr.sha)) return 0;
   log("new_release", { sha: ptr.sha, seq: ptr.seq, running });
   try {
-    const release = await fetchAndVerify(cfg, key, token, ptr);
+    const release = await fetchAndVerify(cfg, keys, token, ptr);
     return await install(cfg, release, running);
   } catch (e) {
     if (!(e instanceof Refusal)) throw e;
@@ -748,12 +795,31 @@ function lock(cfg) {
   return () => fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/** Owner, once: base64 of the raw SLH-DSA public key (Cloud KMS `publicKey.data`) on stdin, PEM on stdout. */
+function pqKeyPem(input) {
+  const text = input.toString("utf8").trim();
+  const raw = /^[A-Za-z0-9+/]+={0,2}$/.test(text) ? Buffer.from(text, "base64") : Buffer.alloc(0);
+  const key = slhDsaKeyFromRaw(raw);
+  if (!key) {
+    process.stderr.write("pq-key-pem: stdin isn't the base64 of a 32-byte SLH-DSA-SHA2-128s public key\n");
+    return 1;
+  }
+  process.stdout.write(key.export({ type: "spki", format: "pem" }));
+  return 0;
+}
+
 async function main(argv, env) {
   const cmd = argv[0] ?? "check";
-  if (argv.length > 1 || (cmd !== "check" && cmd !== "rollback")) {
-    process.stderr.write("usage: globalhost-pull.mjs [check|rollback]\n");
+  if (argv.length > 1 || (cmd !== "check" && cmd !== "rollback" && cmd !== "pq-key-pem")) {
+    process.stderr.write("usage: globalhost-pull.mjs [check|rollback|pq-key-pem]\n");
     return 2;
   }
+  // Before anything else: without SLH-DSA a release could be checked against one signature only, so nothing runs.
+  if (!slhDsaSupported()) {
+    log("runtime_unsupported", { error: RUNTIME_UNSUPPORTED, node: process.versions.node });
+    return 1;
+  }
+  if (cmd === "pq-key-pem") return pqKeyPem(fs.readFileSync(0));
   let cfg;
   try {
     cfg = loadConfig(env);

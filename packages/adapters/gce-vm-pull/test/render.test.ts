@@ -100,6 +100,7 @@ describe("release workflow", () => {
     expect(p.steps[2]!.env).toMatchObject({
       GLOBALHOST_RELEASE_BUCKET: "example-prod-example-releases",
       GLOBALHOST_RELEASE_KMS_KEY: "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing/cryptoKeyVersions/1",
+      GLOBALHOST_RELEASE_PQ_KMS_KEY: "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing-slhdsa/cryptoKeyVersions/1",
     });
     // Nothing from the repo is checked out or executed, and no secret is read.
     expect(JSON.stringify(p)).not.toMatch(/checkout|secrets\.|npm|node |\.\/|working-directory/);
@@ -137,6 +138,9 @@ describe("VM units", () => {
     expect(svc).toContain("InaccessiblePaths=-/var/lib/example");
     expect(svc).toContain("InaccessiblePaths=-/etc/example/app.env");
     expect(svc).toContain("Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:3000/api/health");
+    // Both installed public keys: the puller requires a signature from each (ADR-0022 §8a).
+    expect(svc).toContain("Environment=GLOBALHOST_PUBLIC_KEY=/etc/example/release-signing.pem");
+    expect(svc).toContain("Environment=GLOBALHOST_PQ_PUBLIC_KEY=/etc/example/release-signing-slhdsa.pem");
     expect(files["deploy/example-pull.timer"]).toContain("OnUnitInactiveSec=1min");
   });
 

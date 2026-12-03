@@ -8,12 +8,36 @@ import { dirname, join } from "node:path";
 export const REPO = "example-owner/example";
 export const BUCKET = "example-prod-example-releases";
 export const KEY_VERSION = "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing/cryptoKeyVersions/1";
+export const PQ_KEY_VERSION =
+  "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing-slhdsa/cryptoKeyVersions/1";
 export const GH_TOKEN = "ghs_workflowtoken";
 export const GCP_TOKEN = "ya29.release-token";
 
 export function keyPair(): { privateKey: KeyObject; publicPem: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   return { privateKey, publicPem: publicKey.export({ type: "spki", format: "pem" }).toString() };
+}
+
+export interface PqKeyPair {
+  privateKey: KeyObject;
+  publicKey: KeyObject;
+  publicPem: string;
+  /** The raw FIPS 205 public key: what Cloud KMS returns as `publicKey.data` for `publicKeyFormat=NIST_PQC`. */
+  raw: Buffer;
+}
+
+/** A fresh SLH-DSA-SHA2-128s key pair (Node 24). */
+export function freshPqKeyPair(): PqKeyPair {
+  const { privateKey, publicKey } = generateKeyPairSync("slh-dsa-sha2-128s");
+  const der = publicKey.export({ type: "spki", format: "der" });
+  return { privateKey, publicKey, publicPem: publicKey.export({ type: "spki", format: "pem" }).toString(), raw: der.subarray(der.length - 32) };
+}
+
+let sharedPq: PqKeyPair | undefined;
+/** One SLH-DSA key pair per test file: generating and signing are slow by design (that's the 128s trade-off). */
+export function pqKeyPair(): PqKeyPair {
+  sharedPq ??= freshPqKeyPair();
+  return sharedPq;
 }
 
 export interface StoredObject {
@@ -34,6 +58,15 @@ export class FakeCloud {
   kmsAlgorithm = "EC_SIGN_P256_SHA256";
   /** When set, KMS signs with this key instead (a misconfigured key version). */
   signWith?: KeyObject;
+  /** The post-quantum key version's answers. */
+  pq: PqKeyPair = pqKeyPair();
+  pqAlgorithm = "PQ_SIGN_SLH_DSA_SHA2_128S";
+  /** Overrides `publicKey.data` (base64) in the post-quantum getPublicKey answer. */
+  pqPublicData?: string;
+  /** When set, the post-quantum key signs with this key instead. */
+  pqSignWith?: KeyObject;
+  /** When set, the post-quantum key signs these bytes instead of what it was sent. */
+  pqSignOver?: Buffer;
   private nextGeneration = 1000;
 
   constructor(
@@ -67,6 +100,25 @@ export class FakeCloud {
   private kms(url: URL, method: string, init: RequestInit): Response {
     if (method === "GET" && url.pathname === `/v1/${KEY_VERSION}/publicKey`) {
       return Response.json({ pem: this.publicPem, algorithm: this.kmsAlgorithm, name: KEY_VERSION, protectionLevel: "SOFTWARE" });
+    }
+    // PQC keys, as Cloud KMS documents them: getPublicKey needs publicKeyFormat (NIST_PQC gives the raw key in
+    // `publicKey.data`; no PEM for SLH-DSA), and a pure algorithm signs `data`, never a `digest`.
+    if (method === "GET" && url.pathname === `/v1/${PQ_KEY_VERSION}/publicKey`) {
+      const format = url.searchParams.get("publicKeyFormat");
+      if (format !== "NIST_PQC") return Response.json({ error: { code: 400 } }, { status: 400 });
+      return Response.json({
+        name: PQ_KEY_VERSION,
+        algorithm: this.pqAlgorithm,
+        protectionLevel: "SOFTWARE",
+        publicKeyFormat: format,
+        publicKey: { data: this.pqPublicData ?? this.pq.raw.toString("base64"), crc32cChecksum: "1" },
+      });
+    }
+    if (method === "POST" && url.pathname === `/v1/${PQ_KEY_VERSION}:asymmetricSign`) {
+      const body = JSON.parse(String(init.body)) as { data?: string; digest?: unknown };
+      if (typeof body.data !== "string" || body.digest !== undefined) return Response.json({ error: { code: 400 } }, { status: 400 });
+      const data = this.pqSignOver ?? Buffer.from(body.data, "base64");
+      return Response.json({ signature: sign(null, data, this.pqSignWith ?? this.pq.privateKey).toString("base64"), name: PQ_KEY_VERSION, verifiedDataCrc32c: false });
     }
     if (method === "POST" && url.pathname === `/v1/${KEY_VERSION}:asymmetricSign`) {
       const digest = (JSON.parse(String(init.body)) as { digest: { sha256: string } }).digest.sha256;
