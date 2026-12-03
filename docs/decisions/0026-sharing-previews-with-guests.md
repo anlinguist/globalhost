@@ -1,7 +1,7 @@
 # ADR-0026: Sharing one PR's preview with a guest
 
 - Status: proposed
-- Date: 2026-12-03 (decisions 5 and 9 amended the same day: the owner chose shares that follow the PR, and automatic seat cleanup)
+- Date: 2026-12-03 (decisions 5 and 9 amended the same day: the owner chose shares that follow the PR, and automatic seat cleanup; decision 2's gate run the same day, results recorded there)
 - Amends: ADR-0007 and ARCHITECTURE §2.6 (previews were owner-only), ADR-0025 §4 (the ship page and the ship passkey also confirm shares)
 - Builds: ADR-0021 (MCP tools act as the owner), ADR-0016 (preview identities)
 
@@ -24,6 +24,14 @@ Three constraints shape the design:
    - a 24-hour session, no app-launcher entry, and no service-token policy (screenshots use owner hosts).
 
    **Who may sign in.** Preferred: an Access **External Evaluation** rule that calls an endpoint on the preview router, which answers allow only when a valid share (decision 4) exists for that email. Strangers then never get a guest JWT, and don't take one of the free plan's 50 seats. Fallback, only if External Evaluation can't see which host is being signed in to: include **everyone**, so Access proves only that the guest controls an email address and the router and guard decide what they may see. With the fallback, anyone can sign in on a `-share` host (and see a 403), each such sign-in takes a free seat until the hourly cleanup (decision 9) frees it, and the login page can be used to send one-time codes to arbitrary addresses within Cloudflare's own rate limits. A burst of strangers could still fill the 50 seats until the next hourly cleanup.
+
+   **Gate results (2026-12-03).** Both checks passed:
+   - **Precedence.** With the guest application applied, `x-pr-1-share.globalhost.ai` and `numu-know-web-pr-58-share.globalhost.ai` redirect to the guest application's login (its AUD as `kid`), and `x-pr-1.globalhost.ai` and the owner's preview hosts still redirect to the owner application's. `mcp.globalhost.ai` still bypasses Access. The stage-1 guest policy admits the owner alone until stage 2.
+   - **External Evaluation sees the host.** A temporary evaluator, since removed, logged only claim names while the owner signed in once on a guest host. Access called it twice per sign-in, both times with the guest AUD and a `request_url` claim:
+     - first at login, with the application's pattern (`*-share.globalhost.ai/`);
+     - then for the host itself (`numu-know-web-pr-58-share.globalhost.ai/`).
+
+     So the evaluator is the preferred design, in two steps: the login call passes only if the email has at least one share that passes the router's full check, and the host call passes only if it has one for that exact host. The router and guard still check every request (decisions 4 and 6). The everyone fallback isn't used. Still unproven: whether a stranger refused at the login call takes a seat. That needs a sign-in from a non-owner address, and the hourly cleanup (decision 9) frees such a seat anyway.
 
    **Gate before anything else is built:** Cloudflare's documentation allows a partial wildcard (`*-share`), but doesn't say which application wins when it overlaps `*.globalhost.ai`. The first implementation PR applies the guest application alone and checks from outside that `x-pr-1-share.globalhost.ai` redirects to a login for the guest application's AUD and `x-pr-1.globalhost.ai` still redirects to the owner application's; the same PR settles External Evaluation versus the fallback. If the owner application wins, guests are simply locked out (fail closed) and this ADR comes back to the owner before any other change.
 

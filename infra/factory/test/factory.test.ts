@@ -523,6 +523,7 @@ describe("previews (P1-11)", () => {
     // Stage 1 admits nobody but the owner: no `everyone`, no service token, no External Evaluation yet.
     expect(gate.inputs).toMatchObject({ decision: "allow", includes: [{ email: { email: "owner@example.com" } }] });
     expect(JSON.stringify(gate.inputs.includes)).not.toMatch(/everyone|serviceToken|externalEvaluation/);
+    expect(gate.inputs.requires).toEqual([]);
     // The guard still accepts only the owner application's AUD; the guest AUD isn't wired anywhere yet.
     const service = one("gcp:cloudrunv2/service:Service", "numu-know-web-preview");
     const guard = (service.inputs.template as { containers: Array<{ name: string; envs: Array<{ name: string; value: string }> }> }).containers.find((x) => x.name === "guard")!;
