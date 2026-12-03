@@ -10,7 +10,9 @@
 import * as cloudflare from "@pulumi/cloudflare";
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
+import * as tls from "@pulumi/tls";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
+import { evalKeyForRouter, hopKeyForRouter, SHARE_CRON, SHARE_EVAL_LABEL, SHARES_KV_TITLE } from "./sharing.js";
 
 /** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
 export const SHIP_PAGE_PAGES_HOST = "anlinguist.github.io";
@@ -110,10 +112,69 @@ export interface PreviewInputs {
   routerScript: string;
   /** sa:globalhost-gh-cleanup, which sweeps closed PRs' tags and authorized domains (ADR-0020). */
   cleanupMember: pulumi.Input<string>;
+  /** Secret: emails seat cleanup never frees besides the owner's (ADR-0026 §9). */
+  previewSeatKeepEmails?: pulumi.Input<string[]>;
+  /** Secret: the seat-cleanup API token; without it the cron frees no seats. */
+  previewSeatToken?: pulumi.Input<string>;
 }
 
-export function createPreviews({ config, factoryRepoName, pool, afterApis, cloudflare: cf, routerScript, cleanupMember }: PreviewInputs) {
+export interface Sharing {
+  kvNamespaceId: pulumi.Output<string>;
+  hopPrivateKey: pulumi.Output<string>;
+  hopPublicKeyPem: pulumi.Output<string>;
+  evalPrivateJwk: pulumi.Output<string>;
+  evaluateUrl: pulumi.Output<string>;
+  keysUrl: pulumi.Output<string>;
+}
+
+/**
+ * The router's guest-path bindings (packages/preview-router README, Bindings). Keys, emails and the seat token are
+ * secret_text and Pulumi secrets whatever their source, so none is ever stored or shown in plain text.
+ */
+export function routerGuestBindings(a: {
+  config: FactoryConfig;
+  cf: pulumi.Output<CloudflareConfig>;
+  guestAud: pulumi.Input<string>;
+  sharing: Pick<Sharing, "kvNamespaceId" | "hopPrivateKey" | "evalPrivateJwk">;
+  keepEmails?: pulumi.Input<string[]>;
+  seatToken?: pulumi.Input<string>;
+}) {
+  const { config, cf: c, sharing } = a;
+  const repos = Object.fromEntries(config.previews.map((p) => [p.product, p.repo.name]));
+  const plain = (name: string, text: pulumi.Input<string>) => ({ type: "plain_text", name, text });
+  const secret = (name: string, text: pulumi.Input<string>) => ({ type: "secret_text", name, text: pulumi.secret(text) });
+  return [
+    { type: "kv_namespace", name: "SHARES", namespaceId: sharing.kvNamespaceId },
+    secret("SHARE_HOP_KEY", sharing.hopPrivateKey),
+    plain("GUEST_ACCESS_AUD", a.guestAud),
+    plain("ACCESS_TEAM_DOMAIN", c.teamDomain),
+    plain("SHARE_EPOCH", String(config.shareEpoch)),
+    plain("SHIP_PASSKEYS", JSON.stringify(config.shipPasskeys)),
+    plain("PREVIEW_REPOS", JSON.stringify(repos)),
+    secret("EVAL_SIGNING_KEY", sharing.evalPrivateJwk),
+    // Emails are kept out of the repo and out of the dashboard's plain view.
+    secret("OWNER_EMAILS", c.ownerEmails.apply((e) => JSON.stringify(e))),
+    secret("KEEP_EMAILS", pulumi.output(a.keepEmails ?? []).apply((e) => JSON.stringify(e))),
+    ...(a.seatToken !== undefined ? [secret("SEAT_TOKEN", a.seatToken)] : []),
+    plain("SEAT_CLEANUP", config.previewSeatCleanup),
+    plain("ACCOUNT_ID", c.accountId),
+    plain("GUARD_HEALTH_PATH", GUARD_HEALTH_PATH),
+  ];
+}
+
+export function createPreviews({
+  config,
+  factoryRepoName,
+  pool,
+  afterApis,
+  cloudflare: cf,
+  routerScript,
+  cleanupMember,
+  previewSeatKeepEmails,
+  previewSeatToken,
+}: PreviewInputs) {
   const { project, region } = config;
+  if (config.previewSharing !== "off" && !cf) throw new Error("previewSharing needs the cloudflare config: the guest path lives on the edge");
   const labels = { system: "globalhost", "managed-by": "pulumi" };
 
   // ── Factory: access-guard image registry + its publisher ──────────────────────────────────────────
@@ -189,20 +250,43 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     const services = pulumi
       .all(products.map((x) => x.serviceHosts))
       .apply((maps) => JSON.stringify(Object.assign({}, ...maps)));
+    const sharing = edge.sharing;
     const script = new cloudflare.WorkersScript("preview-router", {
       accountId: cf.accountId,
       scriptName: ROUTER_SCRIPT,
       content: routerScript,
       mainModule: "index.js",
       compatibilityDate: "2026-10-01",
-      bindings: [{ type: "plain_text", name: "PREVIEW_SERVICES", text: services }],
-      observability: { enabled: true },
+      bindings: [
+        { type: "plain_text", name: "PREVIEW_SERVICES", text: services },
+        ...(sharing
+          ? routerGuestBindings({
+              config,
+              cf,
+              guestAud: edge.guestAud,
+              sharing,
+              ...(previewSeatKeepEmails ? { keepEmails: previewSeatKeepEmails } : {}),
+              ...(previewSeatToken !== undefined ? { seatToken: previewSeatToken } : {}),
+            })
+          : []),
+      ],
+      // Guest requests carry a guest's Access JWT and email: with sharing on, invocation logs (request metadata) are
+      // off so they're never stored; the router's own log lines carry counts and hosts only (ADR-0026, Consequences).
+      observability: sharing ? { enabled: true, logs: { enabled: true, invocationLogs: false } } : { enabled: true },
     });
     new cloudflare.WorkersRoute("preview-route", {
       zoneId: cf.zoneId,
       pattern: pulumi.interpolate`*.${cf.zone}/*`,
       script: script.scriptName,
     });
+    if (sharing) {
+      // The hourly record and seat cleanup (ADR-0026 §9). Its own resource: the script resource has no schedules.
+      new cloudflare.WorkersCronTrigger("preview-router-cron", {
+        accountId: cf.accountId,
+        scriptName: script.scriptName,
+        schedules: [{ cron: SHARE_CRON }],
+      });
+    }
   }
 
   return {
@@ -211,6 +295,7 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     imagesWorkloadIdentityProvider: imagesProvider.name,
     previews: pulumi.all(products.map((x) => x.outputs)),
     previewProjectNumbers: pulumi.all(products.map((x) => x.projectNumber)),
+    previewSharesKvNamespaceId: edge?.sharing?.kvNamespaceId,
   };
 
   function createEdge(c: pulumi.Output<CloudflareConfig>) {
@@ -294,15 +379,32 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     // alone, so nobody else can sign in (no strangers, no seats) until stage 2's External Evaluation
     // replaces it, and the router still refuses every -share host. The one-time PIN is the only login method here;
     // the account's existing one is named in config (Cloudflare allows one per account), and the owner application keeps its own.
-    const guestGate = new cloudflare.ZeroTrustAccessPolicy("preview-guests-gate", {
-      accountId: c.accountId,
-      name: "globalhost previews: guests (stage 1, owner only)",
-      decision: "allow",
-      includes: c.ownerEmails.apply((emails) => emails.map((email) => ({ email: { email } }))),
-      // Explicitly empty: the stage-1 probe's External Evaluation rule is cleared, not left behind (omitted lists can persist).
-      requires: [],
-      sessionDuration: "24h",
-    });
+    // With previewSharing `on` (ADR-0026 stage 2) the gate admits anyone the router's External Evaluation says has a
+    // valid share: the login call passes only for an email with some valid share, the host call only for that host's.
+    // The router and guard check every request again. `off` and `router` keep stage 1's owner-only policy, unchanged:
+    // `router` deploys the evaluator first, so the policy never names one that isn't answering yet.
+    const sharing = config.previewSharing !== "off" ? createSharing(c) : undefined;
+    const guestGate = new cloudflare.ZeroTrustAccessPolicy(
+      "preview-guests-gate",
+      sharing && config.previewSharing === "on"
+        ? {
+            accountId: c.accountId,
+            name: "globalhost previews: guests (External Evaluation)",
+            decision: "allow",
+            includes: [{ everyone: {} }],
+            requires: [{ externalEvaluation: { evaluateUrl: sharing.evaluateUrl, keysUrl: sharing.keysUrl } }],
+            sessionDuration: "24h",
+          }
+        : {
+            accountId: c.accountId,
+            name: "globalhost previews: guests (stage 1, owner only)",
+            decision: "allow",
+            includes: c.ownerEmails.apply((emails) => emails.map((email) => ({ email: { email } }))),
+            // Explicitly empty: the stage-1 probe's External Evaluation rule is cleared, not left behind (omitted lists can persist).
+            requires: [],
+            sessionDuration: "24h",
+          },
+    );
     const guestApp = new cloudflare.ZeroTrustAccessApplication("preview-guests", {
       accountId: c.accountId,
       name: "globalhost previews: guests (ADR-0026)",
@@ -315,11 +417,52 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       policies: [{ id: guestGate.id, precedence: 1 }],
     });
     return {
+      sharing,
       aud: app.aud,
       guestAud: guestApp.aud,
       teamDomain: c.teamDomain,
       tokenClientId: token.clientId,
       tokenClientSecret: token.clientSecret,
+    };
+  }
+
+  /**
+   * The guest path's edge pieces (ADR-0026 decisions 2, 4, 7, 9): the hop and evaluator keys, the share records' KV
+   * namespace, and an Access bypass for the evaluator host so Access's own call to it isn't challenged.
+   */
+  function createSharing(c: pulumi.Output<CloudflareConfig>): Sharing {
+    // Ed25519 hop key: the router signs each guest request's hop with the private half, the guard checks the public.
+    const hop = new tls.PrivateKey("share-hop-key", { algorithm: "ED25519" });
+    // RS256 key the evaluator signs its answers with; Access fetches the public half from https://share-eval.<zone>/keys.
+    const evalKey = new tls.PrivateKey("share-eval-key", { algorithm: "RSA", rsaBits: 2048 });
+    const kv = new cloudflare.WorkersKvNamespace("preview-shares", { accountId: c.accountId, title: SHARES_KV_TITLE });
+    // share-eval.<zone> already reaches the router (its `*.<zone>/*` route over the proxied wildcard record), but sits
+    // under the owner application's `*.<zone>`. Bypass skips identity only: the router verifies Access's signed call.
+    const bypass = new cloudflare.ZeroTrustAccessPolicy("share-eval-bypass", {
+      accountId: c.accountId,
+      name: "globalhost share evaluator: bypass (verifies Access's signed calls itself)",
+      decision: "bypass",
+      includes: [{ everyone: {} }],
+    });
+    const bypassApp = new cloudflare.ZeroTrustAccessApplication("share-eval", {
+      accountId: c.accountId,
+      name: "globalhost share evaluator (ADR-0026, own auth)",
+      type: "self_hosted",
+      domain: pulumi.interpolate`${SHARE_EVAL_LABEL}.${c.zone}`,
+      appLauncherVisible: false,
+      policies: [{ id: bypass.id, precedence: 1 }],
+    });
+    // The policy names the evaluator only once its bypass and the KV namespace exist. It can't also wait for the router
+    // script: the script needs the guest application's AUD, and that application needs this policy (a cycle). Hence
+    // the two-step flag: `router` deploys the script with EVAL_SIGNING_KEY before `on` points the policy at it.
+    const host = pulumi.all([bypassApp.id, kv.id, c.zone]).apply(([, , zone]) => `${SHARE_EVAL_LABEL}.${zone}`);
+    return {
+      kvNamespaceId: kv.id,
+      hopPrivateKey: pulumi.secret(hop.privateKeyPemPkcs8.apply(hopKeyForRouter)),
+      hopPublicKeyPem: hop.publicKeyPem,
+      evalPrivateJwk: pulumi.secret(evalKey.privateKeyPem.apply(evalKeyForRouter)),
+      evaluateUrl: pulumi.interpolate`https://${host}/`,
+      keysUrl: pulumi.interpolate`https://${host}/keys`,
     };
   }
 
@@ -566,6 +709,13 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
                     { name: "ACCESS_TEAM_DOMAIN", value: edge.teamDomain },
                     { name: "ACCESS_AUD", value: edge.aud },
                     { name: "HEALTH_PATH", value: GUARD_HEALTH_PATH },
+                    // The guest path (ADR-0026 §6): both or neither. Never in ACCESS_AUD, which stays the owner's.
+                    ...(edge.sharing
+                      ? [
+                          { name: "GUEST_ACCESS_AUD", value: edge.guestAud },
+                          { name: "SHARE_HOP_PUBLIC_KEY", value: edge.sharing.hopPublicKeyPem },
+                        ]
+                      : []),
                   ],
                   resources: { limits: { cpu: "1", memory: "256Mi" }, cpuIdle: true },
                   startupProbe: { httpGet: { path: GUARD_HEALTH_PATH, port: GUARD_PORT } },

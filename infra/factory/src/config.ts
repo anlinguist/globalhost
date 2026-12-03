@@ -1,3 +1,4 @@
+import { OwnerPasskeySchema } from "@globalhost/core";
 import { z } from "zod";
 
 /** Immutable numeric IDs only: names can be renamed and re-registered (ADR-0013). */
@@ -215,9 +216,32 @@ export const FactoryConfigSchema = z
       .string()
       .regex(/^[a-z0-9-]+-docker\.pkg\.dev\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+@sha256:[a-f0-9]{64}$/)
       .optional(),
+    /**
+     * Rollout flag (ADR-0026 stage 2, README "Preview sharing"). `off`: nothing below is used. `router`: the keys, the
+     * KV namespace, the evaluator's bypass, every router binding, the cron and the guards' guest settings, while the
+     * guests' policy stays owner-only. `on`: also the guests' policy admits a guest only through External Evaluation.
+     * Two steps because the policy can't wait on the router script (a cycle through the guest application's AUD), so
+     * `router` must be applied, and `https://share-eval.<zone>/keys` seen serving a JWKS, before `on`.
+     */
+    previewSharing: z.enum(["off", "router", "on"]).default("off"),
+    /** The router's share epoch (ADR-0026 §4): raising it ends every share at once. */
+    shareEpoch: z.number().int().nonnegative().max(1_000_000).default(1),
+    /**
+     * The ship passkey public keys the router verifies share records against: the same JSON array as the MCP Worker's
+     * `SHIP_PASSKEYS` (packages/mcp/wrangler.jsonc). Public keys, so not secret. Required unless previewSharing is off.
+     */
+    shipPasskeys: z.array(OwnerPasskeySchema).min(1).max(5).optional(),
+    /** Seat cleanup (ADR-0026 §9): `dry-run` logs what it would free; `apply` frees. Record cleanup always runs. */
+    previewSeatCleanup: z.enum(["dry-run", "apply"]).default("dry-run"),
   })
   .strict();
 export type FactoryConfig = z.infer<typeof FactoryConfigSchema>;
+
+/** `previewSeatKeepEmails` (secret config): other people seat cleanup must never free. */
+export const SeatKeepEmailsSchema = z.array(z.email()).max(50);
+
+/** The router's `PREVIEW_REPOS` accepts only lowercase `owner/name` (packages/preview-router, parseRepoMap). */
+const ROUTER_REPO = /^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/;
 export type FactoryConfigInput = z.input<typeof FactoryConfigSchema>;
 
 export function parseFactoryConfig(input: unknown): FactoryConfig {
@@ -290,6 +314,24 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   }
   if (config.previews.length > 0 && config.previewActorIds.length === 0) {
     throw new Error("previews need previewActorIds (the owner and the factory bot)");
+  }
+  if (config.previewSharing !== "off") {
+    // Each of these would deploy a guest path that can never admit anyone, or (the guard) one that ignores it.
+    if (!config.shipPasskeys) {
+      throw new Error("previewSharing needs shipPasskeys: the same JSON array as SHIP_PASSKEYS in packages/mcp/wrangler.jsonc");
+    }
+    if (!config.shipPasskeys.some((k) => k.jwk.kty === "EC")) {
+      throw new Error("previewSharing needs an EC P-256 key in shipPasskeys: the router verifies only those");
+    }
+    if (!config.accessGuardImage) {
+      throw new Error("previewSharing needs accessGuardImage: a guard image built from main after #95 (README, Preview sharing)");
+    }
+    if (config.previews.length === 0) throw new Error("previewSharing needs at least one entry in previews");
+    for (const p of config.previews) {
+      if (!ROUTER_REPO.test(p.repo.name)) {
+        throw new Error(`previewSharing: ${p.product}'s repo ${p.repo.name} must be lowercase for the router's PREVIEW_REPOS`);
+      }
+    }
   }
   return config;
 }

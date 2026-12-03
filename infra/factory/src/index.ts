@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as pulumi from "@pulumi/pulumi";
-import { CloudflareConfigSchema, parseFactoryConfig } from "./config.js";
+import { CloudflareConfigSchema, SeatKeepEmailsSchema, parseFactoryConfig } from "./config.js";
 import { createFactory, type FunctionSource } from "./factory.js";
 
 // dist/src/index.js → project root (infra/factory)
@@ -51,9 +51,16 @@ const config = parseFactoryConfig({
   ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
   removeDirectAppKeyAccess: cfg.getBoolean("removeDirectAppKeyAccess") ?? false,
   ...(cfg.get("bucketPrincipals") ? { bucketPrincipals: cfg.get("bucketPrincipals") } : {}),
+  ...(cfg.get("previewSharing") ? { previewSharing: cfg.get("previewSharing") } : {}),
+  ...(cfg.getNumber("shareEpoch") !== undefined ? { shareEpoch: cfg.getNumber("shareEpoch") } : {}),
+  ...(cfg.getObject("shipPasskeys") ? { shipPasskeys: cfg.getObject("shipPasskeys") } : {}),
+  ...(cfg.get("previewSeatCleanup") ? { previewSeatCleanup: cfg.get("previewSeatCleanup") } : {}),
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));
+// Seat cleanup (ADR-0026 §9): emails and the seat token stay secret. The token is created and set by the owner.
+const previewSeatKeepEmails = cfg.getSecretObject<unknown>("previewSeatKeepEmails")?.apply((v) => SeatKeepEmailsSchema.parse(v));
+const previewSeatToken = cfg.getSecret("previewSeatToken");
 
 const out = createFactory({
   config,
@@ -62,6 +69,8 @@ const out = createFactory({
   factoryRepoName: cfg.require("factoryRepoName"),
   routerScript,
   ...(cloudflare ? { cloudflare } : {}),
+  ...(previewSeatKeepEmails ? { previewSeatKeepEmails } : {}),
+  ...(previewSeatToken ? { previewSeatToken } : {}),
 });
 
 export const projectNumber = out.projectNumber;
@@ -88,3 +97,5 @@ export const cleanupServiceAccount = out.cleanupServiceAccount;
 export const cleanupWorkloadIdentityProvider = out.cleanupWorkloadIdentityProvider;
 export const tokenBrokerUrl = out.tokenBrokerUrl;
 export const tokenBrokerServiceAccount = out.tokenBrokerServiceAccount;
+/** The share records' KV namespace (ADR-0026), once previewSharing is on: the MCP Worker's wrangler.jsonc needs it. */
+export const previewSharesKvNamespaceId = out.previewSharesKvNamespaceId;
