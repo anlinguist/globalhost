@@ -106,5 +106,6 @@ config:
   globalhost-factory:previewSeatToken:
     secure: v1:4Zt4CkbrZN3zEAmq:tXWzgX0KNkhcNbJ4jSpT0BI0SQU9CxlES/Cb+m5l1dDTPfn5udgf3SDIdgy1NJAl9lMYAcCDbVqLKcA5VCEVmgan3lyY
   globalhost-factory:previewSeatCleanup: apply
+  globalhost-factory:bucketPrincipals: both
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=
