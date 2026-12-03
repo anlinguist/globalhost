@@ -63,11 +63,18 @@ export const previewServiceName = (p: PreviewProduct, part: string) => `${p.prod
 export const screenshotBucketName = (p: PreviewProduct) => `${p.devProject}-previews`;
 
 /**
+ * Bump when an apply failed after Cloud Run had created the revision: its name is then taken ("Revision named ... with
+ * different configuration already exists"), and the same template would ask for it again. 2: #99's attempt took the
+ * first name with a stale app image.
+ */
+export const PREVIEW_REVISION_GENERATION = 2;
+
+/**
  * The revision name for a preview service's Pulumi-owned template: `<service>-g<10 hex>`, the hash of that template
  * (everything but the revision name). gcloud names the preview workflow's revisions `<service>-<number>-<random>`, so the two never collide.
  */
-export function previewRevisionName(service: string, template: unknown): string {
-  const h = createHash("sha256").update(JSON.stringify(template)).digest("hex").slice(0, 10);
+export function previewRevisionName(service: string, template: unknown, generation = PREVIEW_REVISION_GENERATION): string {
+  const h = createHash("sha256").update(JSON.stringify({ generation, template })).digest("hex").slice(0, 10);
   return `${service}-g${h}`;
 }
 
