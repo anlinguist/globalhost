@@ -64,6 +64,27 @@ export interface VerifyStep {
   image?: string;
 }
 
+/**
+ * How the acceptance-tests-first check (P2-02, ADR-0029) runs a part. Built from the part's config (owner-authored) and
+ * detection at the PR's base commit, never from the PR head.
+ */
+export interface TestsFirstSpec {
+  /** Part-relative globs (FACTORY-YAML glob syntax) for test files: what a builder's first commit may touch. */
+  testGlobs: string[];
+  /** Shell command, run from the part path, that installs dependencies. */
+  install: string;
+  /**
+   * Shell command, run from the part path, that runs the part's tests; exit 0 means they pass. Resolve it from the
+   * base commit's files, not as an indirection the PR head can redefine: every phase, the head's included, runs this
+   * exact text.
+   */
+  test: string;
+  /** Part-relative directories put first on PATH for both commands, nearest first (e.g. a local tool bin directory). */
+  binDirs?: string[];
+  /** Extra environment for both commands; non-secret values only. */
+  env?: Record<string, string>;
+}
+
 /** The network environment agent runs for this profile use (ADR-0011: one `limited` environment per profile). */
 export interface EnvironmentSpec {
   name: string;
@@ -169,6 +190,12 @@ export interface Profile<Cfg = unknown, D extends Detection<Cfg> = Detection<Cfg
     /** Step ids the runner executes before publishing. */
     localSubset: string[];
   };
+
+  /**
+   * The acceptance-tests-first check for this part. Optional; return undefined when the part has no test command,
+   * which leaves the part out of the check.
+   */
+  testsFirst?(part: PartCtx<Cfg, D>): TestsFirstSpec | undefined;
 
   /** What the owner receives on the PR. */
   preview: PreviewContract<Cfg>;

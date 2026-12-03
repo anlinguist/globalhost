@@ -1,0 +1,62 @@
+# globalhost acceptance-tests-first check (rendered into product repos by `globalhost install`; PLAN P2-02, ADR-0029).
+# On a factory PR, checks that the builder's first commit holds only test files, that those tests fail on the PR's
+# merge base (and the merge base's own tests pass), and that the PR head still has them and passes them. The job's
+# name is the check: `globalhost/tests-first`. It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0029).
+# This job runs agent-written code (the PR's tests and implementation), like the product's own CI. So it has no
+# secrets, no environment, no OIDC and a read-only token that no step but checkout gets. factory.yaml and the test
+# command are read at the PR's base commit; the factory step runs from the pinned action, not from the PR.
+# No repo variables.
+name: globalhost-tests-first
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+# One check per PR at a time; a new push supersedes the old run.
+concurrency:
+  group: globalhost-tests-first-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests-first:
+    name: globalhost/tests-first
+    # Same-repo factory PRs into the default branch only (the App pushes factory/* branches; forks can't).
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'factory/issue-')
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    # Up to three phases, each an install plus the test command. The step limits each command to phase-minutes and the
+    # whole check to total-minutes, and reports `timeout` itself; keep timeout-minutes at least 10 above total-minutes
+    # so setup fits and the job isn't cancelled before the report is written.
+    timeout-minutes: 90
+    permissions:
+      contents: read # checkout, including a private repo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0 # the base, the first commit and the head
+          persist-credentials: false
+      # The product's toolchain, as its own CI sets it up: edit these two steps to match it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # no dependency caches written from PR runs
+      - id: toolchain
+        name: Remember the product's toolchain
+        # The factory action puts its own Node first on PATH; the tests run with this PATH instead.
+        run: |
+          corepack enable
+          echo "path=$PATH" >> "$GITHUB_OUTPUT"
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: tests-first
+          phase-minutes: "15"
+          total-minutes: "80"
+        env:
+          GLOBALHOST_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GLOBALHOST_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GLOBALHOST_PRODUCT_PATH: ${{ steps.toolchain.outputs.path }}

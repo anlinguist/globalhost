@@ -28,6 +28,8 @@ export interface WebAppDetection extends Detection<WebAppConfig> {
   packageManager: PackageManager;
   /** Which of KNOWN_SCRIPTS package.json defines. */
   scripts: Record<KnownScript, boolean>;
+  /** The `test` script's text, when it is a string: the tests-first check runs it as read at the base commit. */
+  testScript?: string;
   typescript: boolean;
   playwright: boolean;
 }
@@ -253,7 +255,9 @@ export async function detectWebApp(repo: RepoSnapshot, path: string): Promise<We
     routes: routes.length > 0 ? routes : ["/"],
   });
 
-  return { confidence, evidence, suggestedConfig, framework, packageManager, scripts, typescript, playwright };
+  const rawTest = isRecord(pkg?.scripts) ? pkg.scripts.test : undefined;
+  const testScript = typeof rawTest === "string" && rawTest.trim() !== "" ? rawTest : undefined;
+  return { confidence, evidence, suggestedConfig, framework, packageManager, scripts, ...(testScript === undefined ? {} : { testScript }), typescript, playwright };
 }
 
 function escapeRe(s: string): string {
