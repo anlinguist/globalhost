@@ -31,7 +31,11 @@
         "$TURBO_ROOT$/docs/ONBOARDING.md",
         "$TURBO_ROOT$/docs/decisions/0005-first-profile-and-pilot.md",
         "$TURBO_ROOT$/packages/runner/test/**",
-        "$TURBO_ROOT$/packages/assess/test/fixtures/**"
+        "$TURBO_ROOT$/packages/assess/test/fixtures/**",
+        "$TURBO_ROOT$/evals/reviewer/cases/**",
+        "$TURBO_ROOT$/evals/reviewer/repos/**",
+        "$TURBO_ROOT$/evals/reviewer/thresholds.json",
+        "$TURBO_ROOT$/evals/reviewer/test/fixtures/**"
       ]
     },
     "@globalhost/mcp#test": {

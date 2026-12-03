@@ -13,7 +13,6 @@ import {
   MAX_REVIEW_USD,
   overallVerdict,
   ReviewRecordSchema,
-  scanDiff,
   shadowEntryFromRecord,
   type Finding,
   type ReviewOutput,
@@ -46,6 +45,7 @@ import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken 
 import { githubSnapshot, profileRunSettings, type RunSettings } from "./profile-settings.js";
 import { decideReview, REVIEW_LABEL, type ReviewTarget } from "./review-gate.js";
 import { INPUTS_TIMEOUT_MS, readCiScreenshots, readCiSummary, readDiff, UNKNOWN_PATCH_ID, type CiSummary, type DiffInfo, type Screenshots } from "./review-inputs.js";
+import { clearFindingsOutsideDiff, scanReviewInputs } from "./review-harness.js";
 import { postReview, renderReviewBody } from "./review-post.js";
 
 export interface ReviewDeps extends DispatchDeps {
@@ -365,16 +365,13 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
       for (const p of shots.problems) log(`review: ${p}`);
       // Everything the reviewer reads besides the repo is scanned too: CI output, the PR's title and body, and
       // the screenshot labels (artifact entry names).
-      const artifacts = [
-        { name: "pr-title", text: target.pull.title },
-        { name: "pr-body", text: target.pull.body ?? "" },
-        ...(ci ? [{ name: "ci-summary", text: ci.text }] : []),
-        // Labels are file names: each is scanned as is and with separators read as spaces, like diff paths.
-        ...(shots.files.length
-          ? [{ name: "screenshot-labels", text: shots.files.map((f) => `${f.label}\n${f.label.replace(/[-_./]/g, " ")}`).join("\n\n") }]
-          : []),
-      ];
-      scanHits = scanDiff({ addedLines: diff.addedLines, commitMessages: diff.commitMessages, paths: diff.paths, artifacts });
+      scanHits = scanReviewInputs({
+        diff,
+        prTitle: target.pull.title,
+        prBody: target.pull.body ?? "",
+        ciSummary: ci?.text,
+        screenshotLabels: shots.files.map((f) => f.label),
+      });
 
       // startReview must return by the job's deadline less the post-review work, however long its own setup takes.
       const reviewDeadline = c.jobDeadlineMs - AFTER_REVIEW_MINUTES * 60_000;
@@ -437,12 +434,9 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
     }
 
     const status: ReviewStatus = run ? run.status : "budget_exhausted";
-    const diffPaths = new Set(diff?.paths ?? []);
-    const findings: Finding[] = (run?.output?.findings ?? []).map((f, i) => {
-      if (f.file === null || diffPaths.has(f.file)) return f;
-      outsideDiff.add(i);
-      return { ...f, file: null, line: null };
-    });
+    const cleared = clearFindingsOutsideDiff(run?.output?.findings ?? [], diff?.paths ?? []);
+    const findings: Finding[] = cleared.findings;
+    for (const i of cleared.outsideDiff) outsideDiff.add(i);
     record = buildRecord(c, {
       run,
       status,

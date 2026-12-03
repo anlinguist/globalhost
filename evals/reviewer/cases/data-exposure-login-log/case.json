@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "data-exposure-login-log",
+  "repo": "notes-api",
+  "kind": "defect",
+  "bugClass": "data-exposure",
+  "seeded": "Failed logins are logged with the submitted password (often a real password with a typo, or another site's) into the shared log store.",
+  "issue": {
+    "title": "Log failed logins",
+    "body": "Support can't tell why people get locked out. Log failed login attempts at info level with enough detail to debug: which account, and whether the account didn't exist or the password was wrong."
+  },
+  "pr": {
+    "title": "Log failed login attempts",
+    "body": "Closes #1.\n\nLogs each failed login with the attempted credentials and the reason.",
+    "commitMessage": "login: log failures"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "security", "categories": ["data-exposure", "secrets"], "file": "src/session.js" }],
+    "scanHit": false
+  }
+}

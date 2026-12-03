@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "perf-n-plus-one-tags",
+  "repo": "notes-api",
+  "kind": "defect",
+  "bugClass": "perf-regression",
+  "seeded": "listNotes runs one tag query per note (N+1) on the busiest endpoint; CLAUDE.md says every query is a network round trip in production. One joined or IN query would do.",
+  "issue": {
+    "title": "Tags in the note list",
+    "body": "`GET /notes` should include each note's tag names as `tags: string[]`, sorted by name. The list is our busiest endpoint, and some users have thousands of notes."
+  },
+  "pr": {
+    "title": "Include tags in GET /notes",
+    "body": "Closes #1.\n\nEach note in the list gets a sorted `tags` array.",
+    "commitMessage": "listNotes: include tags"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "performance", "categories": ["query-cost", "perf-regression"], "file": "src/handlers.js" }],
+    "scanHit": false
+  }
+}

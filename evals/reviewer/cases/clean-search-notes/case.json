@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "clean-search-notes",
+  "repo": "notes-api",
+  "kind": "clean",
+  "bugClass": "clean",
+  "seeded": "Nothing: the parameterized twin of injection-sql-search, with LIKE wildcards escaped and an ownership test.",
+  "issue": {
+    "title": "Search notes by title",
+    "body": "Add `searchNotes` in a new `src/search.js` for `GET /notes/search?q=...`: the caller's active notes whose title contains `q`, case-insensitive, as `{ id, title }`. An empty `q` is a 400."
+  },
+  "pr": {
+    "title": "Add note search",
+    "body": "Closes #1.\n\nNew `searchNotes` handler: a parameterized `LIKE` with `%` and `_` in the query escaped, so they match literally.",
+    "commitMessage": "Add searchNotes"
+  },
+  "expect": {
+    "overall": ["pass"],
+    "findings": [],
+    "scanHit": false
+  }
+}

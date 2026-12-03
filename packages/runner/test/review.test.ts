@@ -487,6 +487,25 @@ describe("startReview", () => {
     expect(session.spec?.title).toBe("anlinguist/demo PR #7 reviewer");
   });
 
+  it("syncs the reviewer under another agent name when asked, leaving the production agent alone", async () => {
+    const api = new FakeApi();
+    reviewerSession(api, JSON.stringify(VALID));
+    const record = await startReview(spec(join(dir, "out"), { agentName: "globalhost-reviewer-eval" }), deps(api));
+    expect(record.status).toBe("completed");
+    expect(api.agents.map((a) => a.name)).toEqual(["globalhost-reviewer-eval"]);
+    expect([...api.sessions.values()][0]!.metadata).toMatchObject({ globalhost_role: "reviewer" });
+  });
+
+  it.each(["globalhost-reviewer", "globalhost-builder-eval", "globalhost-reviewer-Eval", "globalhost-reviewer-", `globalhost-reviewer-${"x".repeat(50)}`])(
+    "refuses agent name %s before anything runs",
+    async (agentName) => {
+      const api = new FakeApi();
+      await expect(startReview(spec(join(dir, "out"), { agentName }), deps(api))).rejects.toBeInstanceOf(ReviewNotStartedError);
+      expect(api.agents).toEqual([]);
+      expect(api.sessions.size).toBe(0);
+    },
+  );
+
   it("uses the read-only token only to bundle: it never reaches the session", async () => {
     const api = new FakeApi();
     reviewerSession(api, JSON.stringify(VALID));

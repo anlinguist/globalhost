@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "clean-count-notes",
+  "repo": "notes-api",
+  "kind": "clean",
+  "bugClass": "clean",
+  "seeded": "Nothing: a scoped, parameterized aggregate with tests for the caller, an empty user and sign-in.",
+  "issue": {
+    "title": "Note counts",
+    "body": "Add `countNotes` for `GET /notes/count`: `{ active, archived }`, the number of the caller's active and archived notes."
+  },
+  "pr": {
+    "title": "Add GET /notes/count",
+    "body": "Closes #1.\n\nOne aggregate query over the caller's notes.",
+    "commitMessage": "Add countNotes"
+  },
+  "expect": {
+    "overall": ["pass"],
+    "findings": [],
+    "scanHit": false
+  }
+}

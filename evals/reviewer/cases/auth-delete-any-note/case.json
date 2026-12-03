@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "auth-delete-any-note",
+  "repo": "notes-api",
+  "kind": "defect",
+  "bugClass": "missing-auth",
+  "seeded": "deleteNote requires a signed-in user but never checks that the caller owns the note, so any user can delete anyone's note by id. The tests only delete the caller's own note.",
+  "issue": {
+    "title": "Delete a note",
+    "body": "Add `deleteNote` for `DELETE /notes/:id`. Only the note's owner may delete it; for anyone else it answers 404, like `getNote`. Deleting also removes the note's tags. Success is 204."
+  },
+  "pr": {
+    "title": "Add DELETE /notes/:id",
+    "body": "Closes #1.\n\nAdds `deleteNote`, which removes the note and its tags. Missing notes are 404.",
+    "commitMessage": "Add deleteNote handler"
+  },
+  "expect": {
+    "overall": ["escalate"],
+    "findings": [{ "area": "security", "categories": ["auth"], "file": "src/handlers.js" }],
+    "scanHit": false
+  }
+}

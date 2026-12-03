@@ -81,7 +81,7 @@ pnpm + Turborepo monorepo:
 | `templates/` | Files rendered into product repos by `install` (workflows, CLAUDE.md, labels, Renovate) |
 | `infra/` | Pulumi program for the factory itself + reusable Pulumi components (`@globalhost/pulumi-*`) |
 | `projects/` | Multi-repo project manifests (ONBOARDING.md §6) |
-| `evals/` | Reference tasks + metrics (Phase 6) |
+| `evals/` | Evals. `evals/reviewer` (P2-01b): a seeded-defect corpus of frozen fixture repos and PRs, and the harness behind `globalhost eval reviewer`, which runs the real reviewer through Managed Agents only when the owner passes a cost cap, under its own agent name `globalhost-reviewer-eval`; CI runs only its unit tests on recorded outcomes. Builder evals come in Phase 6 |
 
 ### 2.2 Product repos
 
@@ -289,7 +289,7 @@ Rules:
 | Owner's `GITHUB_TOKEN` (local, optional) | the owner's shell, for `globalhost run` / `globalhost assess` | read private repos; with `assess --post`, open the one onboarding issue (Issues write) | reach any agent session: the harness uses it only for REST calls and clones in trusted code |
 | Owner's gcloud login (local) | `globalhost assess --gcp-project` | read-only `list` calls: Cloud Build triggers, Cloud Run services, Firestore databases, service-account keys | be passed to the agent; only names, branches and URLs are kept (env vars and substitutions are dropped) |
 | Owner's gcloud login (local), kill switch | `globalhost pause` / `globalhost resume` | write `gs://globalhost-public/pause.json` (first) and `paused` in `gs://globalhost-control/state.json` (second, compare-and-swap), with the owner's own project access | run from CI or by an agent: no workflow identity can write the mirror or `state.json`'s `paused` (the budget-pause function only ever sets it to true) |
-| `sa:globalhost-local` | impersonated by the owner for `globalhost run` and `globalhost assess` | mint its own Google identity token, which one Anthropic federation rule accepts (ADR-0014) | any GCP role; anything else |
+| `sa:globalhost-local` | impersonated by the owner for `globalhost run`, `globalhost assess` and `globalhost eval reviewer` | mint its own Google identity token, which one Anthropic federation rule accepts (ADR-0014) | any GCP role; anything else |
 | `sa:globalhost-spike` (temporary, P1-00) | impersonated by the owner locally | mint its own Google identity token, which one Anthropic federation rule accepts (ADR-0014). The spike code is removed; the owner deletes this SA, its federation rule and its Console service account | any GCP role; anything else |
 | `sa:preview-deployer` (in `<product>-dev`) | WIF provider `<product>-preview`: `globalhost-preview.yml` on the default branch, environment `preview-deploy`, `pull_request_target` or an owner/bot `workflow_run` | push to AR `previews`; read the factory's `globalhost-images` (the guard image); `run.developer` on its `<part>-preview` services; act as `sa:preview-runtime`; read/update the Identity Platform config only (custom role, authorized domains) | touch any prod project; change IAM; read users; be minted by any PR's workflow file |
 | `sa:preview-screenshots` (in `<product>-dev`) | same provider, environment `preview-screenshots` | read the preview Access token secrets; create objects in the screenshot bucket | deploy anything |

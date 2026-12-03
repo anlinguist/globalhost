@@ -3,3 +3,4 @@ packages:
   - packages/profiles/*
   - packages/adapters/*
   - infra/*
+  - evals/*

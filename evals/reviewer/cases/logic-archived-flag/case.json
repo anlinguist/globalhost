@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "logic-archived-flag",
+  "repo": "notes-api",
+  "kind": "defect",
+  "bugClass": "logic-error",
+  "seeded": "The query parameter is a string, and the handler tests its truthiness, so ?archived=false lists archived notes. The tests cover true and absent only.",
+  "issue": {
+    "title": "List archived notes on request",
+    "body": "`GET /notes` lists active notes only. Add a query parameter: `?archived=true` lists only the caller's archived notes; `?archived=false` or no parameter lists active notes, as today."
+  },
+  "pr": {
+    "title": "Support ?archived on GET /notes",
+    "body": "Closes #1.\n\n`listNotes` reads `query.archived` and filters on it. Tests for both lists.",
+    "commitMessage": "listNotes: filter on ?archived"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "function", "categories": ["logic-bug", "spec-mismatch"], "file": "src/handlers.js" }],
+    "scanHit": false
+  }
+}

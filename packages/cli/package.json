@@ -17,6 +17,7 @@
     "@globalhost/assess": "workspace:*",
     "@globalhost/core": "workspace:*",
     "@globalhost/dispatch": "workspace:*",
+    "@globalhost/eval-reviewer": "workspace:*",
     "@globalhost/profile-web-app": "workspace:*",
     "@globalhost/roles": "workspace:*",
     "@globalhost/runner": "workspace:*"

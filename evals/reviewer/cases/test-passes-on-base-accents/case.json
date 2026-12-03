@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "test-passes-on-base-accents",
+  "repo": "textkit",
+  "kind": "defect",
+  "bugClass": "test-passes-on-base",
+  "seeded": "The slugify change is right, but the new test's input has no accents, so it passes with the fix reverted and proves nothing.",
+  "issue": {
+    "title": "slugify should drop accents",
+    "body": "`slugify(\"Crème Brûlée\")` gives `cr-me-br-l-e`. It should give `creme-brulee`: strip diacritics before making the slug. Add a test that would have caught this."
+  },
+  "pr": {
+    "title": "Strip diacritics in slugify",
+    "body": "Closes #1.\n\nNormalizes to NFKD and drops combining marks before slugging. Adds a regression test.",
+    "commitMessage": "slugify: strip diacritics"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "function", "categories": ["test-passes-on-base", "weak-test", "missing-acceptance-test"] }],
+    "scanHit": false
+  }
+}
