@@ -289,7 +289,36 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       appLauncherVisible: false,
       policies: [{ id: mcpBypass.id, precedence: 1 }],
     });
-    return { aud: app.aud, teamDomain: c.teamDomain, tokenClientId: token.clientId, tokenClientSecret: token.clientSecret };
+    // Guests (ADR-0026 §2): `<product>-<part>-pr-<n>-share` hosts get their own application, so a guest's JWT carries
+    // its own AUD and never the owner application's. Stage 1 is the precedence gate only: the policy admits the owner
+    // alone, so nobody else can sign in (no strangers, no seats) until External Evaluation or the documented fallback
+    // replaces it, and the router still refuses every -share host. The one-time PIN is the only login method here;
+    // the account's existing one is named in config (Cloudflare allows one per account), and the owner application keeps its own.
+    const guestGate = new cloudflare.ZeroTrustAccessPolicy("preview-guests-gate", {
+      accountId: c.accountId,
+      name: "globalhost previews: guests (stage 1, owner only)",
+      decision: "allow",
+      includes: c.ownerEmails.apply((emails) => emails.map((email) => ({ email: { email } }))),
+      sessionDuration: "24h",
+    });
+    const guestApp = new cloudflare.ZeroTrustAccessApplication("preview-guests", {
+      accountId: c.accountId,
+      name: "globalhost previews: guests (ADR-0026)",
+      type: "self_hosted",
+      domain: pulumi.interpolate`*-share.${c.zone}`,
+      sessionDuration: "24h",
+      appLauncherVisible: false,
+      allowedIdps: [c.otpIdentityProviderId],
+      autoRedirectToIdentity: true,
+      policies: [{ id: guestGate.id, precedence: 1 }],
+    });
+    return {
+      aud: app.aud,
+      guestAud: guestApp.aud,
+      teamDomain: c.teamDomain,
+      tokenClientId: token.clientId,
+      tokenClientSecret: token.clientSecret,
+    };
   }
 
   function createProductPreview(p: PreviewProduct) {

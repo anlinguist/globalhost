@@ -266,6 +266,7 @@ In each product repo, create the GitHub environment `globalhost` and restrict it
    pulumi config set --secret --path 'cloudflare.zone' globalhost.ai
    pulumi config set --secret --path 'cloudflare.teamDomain' <team>.cloudflareaccess.com
    pulumi config set --secret --path 'cloudflare.ownerEmails[0]' <owner email>
+   pulumi config set --secret --path 'cloudflare.otpIdentityProviderId' <the account's one-time PIN identity provider ID>
    ```
 2. `pulumi up` creates the image registry, identities, buckets, edge and Access app (no Cloud Run services yet).
 3. Set repo variables on this repo from `pulumi stack output`: `GCP_IMAGES_WIF_PROVIDER`, `GCP_IMAGES_SA`, `GCP_IMAGES_REPOSITORY`. Run `gh workflow run access-guard-image.yml --ref main`; its summary prints the digest.
