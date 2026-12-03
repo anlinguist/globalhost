@@ -252,15 +252,15 @@ async function withGitHub<T extends object>(ctx: Ctx, fn: (gh: GitHubReader) => 
 }
 
 /** CORS for the ship page's origin only, on every answer to it. Never credentials, never another origin. */
-function shipCors(ctx: Ctx, resp: Response): Response {
+export function shipCors(ctx: Ctx, resp: Response): Response {
   const r = new Response(resp.body, resp);
   r.headers.set("access-control-allow-origin", ctx.cfg.shipOrigin);
   r.headers.set("vary", "Origin");
   return r;
 }
 
-/** The CORS preflight for `POST /ship/confirm`: only from the ship page's exact origin, only POST with content-type. */
-export function shipPreflight(ctx: Ctx, req: Request): Response {
+/** The CORS preflight for `POST /ship/confirm` and `POST /share/confirm`: only from the ship page's exact origin, only POST with content-type. */
+export function shipPreflight(ctx: Ctx, req: Request, event: "ship" | "share" = "ship"): Response {
   const origin = req.headers.get("origin");
   const method = req.headers.get("access-control-request-method");
   const headers = (req.headers.get("access-control-request-headers") ?? "")
@@ -268,7 +268,7 @@ export function shipPreflight(ctx: Ctx, req: Request): Response {
     .map((h) => h.trim().toLowerCase())
     .filter((h) => h !== "");
   if (origin !== ctx.cfg.shipOrigin || method !== "POST" || headers.some((h) => h !== "content-type")) {
-    ctx.deps.log({ event: "ship", step: "preflight", outcome: "refused", reason: "cross_origin" });
+    ctx.deps.log({ event, step: "preflight", outcome: "refused", reason: "cross_origin" });
     return new Response(null, { status: 403, headers: { vary: "Origin", "cache-control": "no-store" } });
   }
   return new Response(null, {

@@ -174,7 +174,7 @@ describe("guest hosts: the share record", () => {
       { ...r, assertion: { ...r.assertion, signature: "AAAA" } },
       await new SoftPasskey().share(),
       await passkey.share({ epoch: 2 }),
-      await passkey.share({ iat: NOW, exp: NOW + 8 * 86_400 }),
+      await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 + 1 }),
       await passkey.share({}, { origin: "https://mcp.globalhost.ai" }),
       await passkey.share({}, { flags: 0x01 }),
     ];
@@ -436,7 +436,7 @@ describe("cron: record cleanup", () => {
     const good = await passkey.share({ email: "good@example.com" });
     await kv.putAll(good);
     await kv.putRecord(await passkey.share({ email: "x@example.com", iat: NOW - 4 * 86_400, exp: NOW - 1 })); // expired
-    await kv.putRecord(await passkey.share({ email: "l@example.com", iat: NOW, exp: NOW + 8 * 86_400 })); // too-long
+    await kv.putRecord(await passkey.share({ email: "l@example.com", iat: NOW, exp: NOW + 30 * 86_400 + 1 })); // too-long
     await kv.putRecord(await passkey.share({ email: "p@example.com", hosts: ["numu-know-web-pr-57-share.globalhost.ai", HOST] }), HOST); // host-wrong-pr
     await kv.putRecord(await passkey.share({ email: "m@example.com" }), HOST, "other@example.com"); // key email ≠ record
     await kv.putRecord(await passkey.share({ email: "h@example.com" }), HOST_59); // key host ≠ record
@@ -529,6 +529,27 @@ describe("cron: record cleanup", () => {
     quiet.puts = 0;
     await runCleanup(env(quiet), cronFetch().fetch, NOW);
     expect(quiet.puts).toBe(0);
+  });
+
+  it("keeps a dropped host whose record appears between the cron's check and its index write (review L2)", async () => {
+    const appearing = await passkey.share({ hosts: [API_HOST], email: GUEST });
+    class AppearingKv extends FakeKv {
+      checked = false;
+      override async get(key: string): Promise<string | null> {
+        const v = await super.get(key);
+        if (key === `v1:${API_HOST}:${GUEST}` && !this.checked) {
+          // The MCP Worker writes a new share's record right after the cron saw none (its merge comes next).
+          this.checked = true;
+          this.data.set(key, { value: JSON.stringify(appearing) });
+        }
+        return v;
+      }
+    }
+    const kv = new AppearingKv();
+    await kv.putRecord(await passkey.share({ hosts: [HOST] }));
+    await kv.put(`e1:${GUEST}`, JSON.stringify([HOST, API_HOST]));
+    await runCleanup(env(kv), cronFetch().fetch, NOW);
+    expect(JSON.parse(kv.data.get(`e1:${GUEST}`)!.value)).toEqual([HOST, API_HOST]);
   });
 
   it("deletes every record when the epoch is raised", async () => {

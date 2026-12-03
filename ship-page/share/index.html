@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- The share confirmation (ADR-0026 §3). Published only from the factory repo's main by .github/workflows/ship-page.yml.
+     It computes the WebAuthn challenge itself from the guest email, hosts, PR and expiry shown here, for the RP ID
+     ship.globalhost.ai (the ship passkey), so the MCP Worker that relays the result can't choose what it signs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://mcp.globalhost.ai; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Confirm share</title>
+<link rel="stylesheet" href="/ship.css">
+<script type="module" src="/share/share.js"></script>
+</head>
+<body data-route="share">
+<main>
+<h1>Share a preview with a guest</h1>
+<p class="warn">Confirm only if you just asked to share this PR with this person. Your passkey lets exactly the email below open exactly the hosts below, until the expiry.</p>
+<p class="bad">The preview runs unreviewed, agent-written code on dev data. Share it only with someone you'd trust with that.</p>
+<div id="details" hidden>
+<dl>
+<dt>Guest email</dt><dd class="big"><span id="email-local"></span><span class="muted">@</span><span class="domain" id="email-domain"></span></dd>
+<dt>Guest's email domain (check this)</dt><dd><code class="domain big" id="domain"></code></dd>
+<dt>Guest hosts (what they can open)</dt><dd><code class="hosts" id="hosts"></code></dd>
+<dt>Expires</dt><dd id="expiry"></dd>
+<dt>Repository</dt><dd id="repo"></dd>
+<dt>Pull request</dt><dd><span id="pr"></span> <a id="pr-link" rel="noreferrer noopener" target="_blank"></a></dd>
+<dt>Link issued</dt><dd id="issued"></dd>
+<dt>Result sent to</dt><dd><code id="endpoint"></code></dd>
+</dl>
+<p class="warn" id="follows"></p>
+<p class="muted">Your passkey signs the email, hosts, PR, expiry and a random nonce, computed on this page. The MCP server checks it again, records the share on the PR (a comment naming no person), and only then lets the guest in. You can end it early with <code>revoke_share</code>.</p>
+</div>
+<p><button id="confirm" type="button" disabled>Confirm with passkey</button></p>
+<p id="msg" role="status"></p>
+<div id="result" hidden>
+<p>Shared. Send the guest this link (they sign in with a one-time code sent to their email):</p>
+<textarea id="links" readonly aria-label="Guest links"></textarea>
+</div>
+</main>
+</body>
+</html>

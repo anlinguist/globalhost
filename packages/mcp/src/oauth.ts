@@ -6,7 +6,7 @@
 //   -> consent page -> passkey -> /consent -> code -> client -> /token.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { z } from "zod";
-import type { ClientConfig, Config } from "./config.js";
+import type { ClientConfig, Config, SharesKv } from "./config.js";
 import { redirectAllowed } from "./config.js";
 import { isTrustedClient } from "./config.js";
 import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeGrant, revokeToken, TokenExpiredError } from "./github.js";
@@ -19,6 +19,8 @@ export interface Ctx {
   cfg: Config;
   state: StateApi;
   deps: Deps;
+  /** The `SHARES` KV binding (ADR-0026), when bound. */
+  shares?: SharesKv;
 }
 
 const FLOW_COOKIE = "__Host-mcp_flow";
@@ -40,6 +42,8 @@ const LIMITS = {
   signin: { limit: 20, windowS: 600 },
   // The ship page's confirm POST (P25-04, ADR-0025 §4): every request, per IP.
   ship: { limit: 20, windowS: 600 },
+  // The share page's confirm POST (ADR-0026 §3): every request, per IP.
+  share: { limit: 20, windowS: 600 },
   // Failures only.
   token: { limit: 60, windowS: 600 },
   setup: { limit: 5, windowS: 3600 },

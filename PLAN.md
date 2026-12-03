@@ -290,6 +290,8 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   AC: a guest sees only the shared PR's hosts until the expiry, a revoke or the PR's preview being removed, and their seat is freed afterwards without the owner; a share record without the owner's passkey, a guest JWT sent straight to a `*.run.app` URL, and a hop assertion replayed on another PR's revision are each refused (adversarial tests); the guest application's precedence over `*.globalhost.ai` is checked live before the rest is built.
 
+  Status (2026-12-03): stages 1 (guest Access application, gate passed) and 2 (router guest path, hop key, KV, hourly cleanup) are in. Stage 3 is built: the share page (`ship-page/share/`), `/share/confirm`, the audit comment, `share_preview`/`revoke_share`, and `item`'s list of shares; a share lasts until its PR closes, capped at 30 days (owner, 2026-12-03). Live once the owner deploys the MCP Worker (Wrangler), the ship page publishes from `main`, and the router is redeployed with the 30-day cap. Stage 4 (authorized domains for guest hosts) remains.
+
 ## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.

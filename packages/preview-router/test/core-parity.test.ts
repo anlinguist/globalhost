@@ -100,7 +100,8 @@ describe("router ≡ core: verification verdicts", () => {
       await t({ signWith: other.priv }),
       await passkey.share({ epoch: 2 }),
       await passkey.share({ iat: NOW - 86_400, exp: NOW }),
-      await passkey.share({ iat: NOW, exp: NOW + 8 * 86_400 }),
+      await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 }),
+      await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 + 1 }),
       await passkey.share({ iat: NOW + 400, exp: NOW + 86_400 }),
       await passkey.share({ iat: NOW + 10, exp: NOW + 10 }),
       await passkey.share({ hosts: ["numu-know-web-pr-57-share.globalhost.ai", HOST] }),
@@ -131,6 +132,10 @@ describe("router ≡ core: verification verdicts", () => {
     }
     expect(compared).toBe(records.length * optionSets.length);
     // Sanity: the vectors cover both outcomes.
+    // The 30-day cap (owner, 2026-12-03): exactly 30 days passes in the router, one second more fails.
+    const cap = { passkeys: [passkey.config], epoch: 3, now: NOW, repos };
+    expect((await router.verifyShareRecord(await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 }), cap)).ok).toBe(true);
+    expect(await router.verifyShareRecord(await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 + 1 }), cap)).toEqual({ ok: false, reason: "too-long" });
     expect((await router.verifyShareRecord(r, { passkeys: [passkey.config], epoch: 3, now: NOW, repos })).ok).toBe(true);
   });
 

@@ -1,6 +1,6 @@
 // Worker configuration: plain vars from wrangler.jsonc and secrets set by the owner. Validated with zod on
 // every request (cheap), so a bad value fails closed with a 500 instead of half-working.
-import { parseOwnerPasskeys, type OwnerPasskey } from "@globalhost/core";
+import { parseOwnerPasskeys, SHARE_ORIGIN, type OwnerPasskey } from "@globalhost/core";
 import { z } from "zod";
 import { fromB64 } from "./util.js";
 
@@ -10,8 +10,22 @@ export interface StateNamespace {
   get(id: unknown): { fetch(req: Request): Promise<Response> };
 }
 
+/** The subset of a Workers KV namespace `SHARES` uses (ADR-0026; the router's KvLike). */
+export interface SharesKv {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expiration?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list(options: { prefix: string; cursor?: string; limit?: number }): Promise<{ keys: Array<{ name: string; expiration?: number }>; list_complete: boolean; cursor?: string }>;
+}
+
 export interface Env {
   STATE: StateNamespace;
+  /** KV `globalhost-preview-shares` (ADR-0026 §3): the share records the preview router verifies. */
+  SHARES?: SharesKv;
+  /** The share epoch; must equal the router's (Pulumi `shareEpoch`). Unset: sharing is off. */
+  SHARE_EPOCH?: string;
+  /** JSON `{ "<product>": { "repo": "owner/name", "parts": ["web", ...] } }`: the products whose previews can be shared. */
+  SHARE_PREVIEWS?: string;
   PUBLIC_ORIGIN?: string;
   RP_ID?: string;
   OWNER_GITHUB_ID?: string;
@@ -82,6 +96,10 @@ export interface Config {
   shipRpId: string;
   /** The ship passkey(s) public keys. Empty: `ship` refuses. */
   shipPasskeys: OwnerPasskey[];
+  /** The share epoch (ADR-0026 §4), or null when SHARE_EPOCH is unset (sharing off). */
+  shareEpoch: number | null;
+  /** Lowercase `owner/name` -> its product and hosted preview parts, as the router serves them. */
+  sharePreviews: Map<string, SharePreview>;
   clients: Map<string, ClientConfig>;
   pauseMirrorUrl: string | null;
   notifyIssue: { repo: string; number: number } | null;
@@ -93,6 +111,25 @@ export interface Config {
   trustedCidrs: Array<{ base: number; mask: number }>;
   allowedOrigins: Set<string>;
 }
+
+export interface SharePreview {
+  product: string;
+  repo: string;
+  parts: string[];
+}
+
+const SharePreviewsSchema = z.record(
+  z.string().regex(/^[a-z][a-z0-9-]{0,39}$/).refine((p) => !p.includes("--") && !p.endsWith("-"), "not a product name"),
+  z.strictObject({
+    // Lowercase, as the router's PREVIEW_REPOS requires.
+    repo: z.string().regex(/^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/),
+    parts: z
+      .array(z.string().regex(/^[a-z][a-z0-9]{0,19}$/))
+      .min(1)
+      .max(16)
+      .refine((ps) => new Set(ps).size === ps.length, "duplicate part"),
+  }),
+);
 
 export class ConfigError extends Error {
   override name = "ConfigError";
@@ -134,6 +171,24 @@ export function loadConfig(env: Env): Config {
   } catch {
     throw new ConfigError("SHIP_PASSKEYS");
   }
+
+  let shareEpoch: number | null = null;
+  if (env.SHARE_EPOCH !== undefined && env.SHARE_EPOCH !== "") {
+    if (!/^(?:0|[1-9][0-9]{0,6})$/.test(env.SHARE_EPOCH)) throw new ConfigError("SHARE_EPOCH");
+    shareEpoch = Number(env.SHARE_EPOCH);
+  }
+  const sharePreviews = new Map<string, SharePreview>();
+  try {
+    const parsed = SharePreviewsSchema.parse(JSON.parse(env.SHARE_PREVIEWS || "{}"));
+    for (const [product, p] of Object.entries(parsed)) {
+      if (sharePreviews.has(p.repo)) throw new Error("duplicate repo");
+      sharePreviews.set(p.repo, { product, repo: p.repo, parts: p.parts });
+    }
+  } catch {
+    throw new ConfigError("SHARE_PREVIEWS");
+  }
+  // Share records are verified for the ship page's fixed origin (core SHARE_ORIGIN), as the router verifies them.
+  if (sharePreviews.size > 0 && shipOriginRaw !== SHARE_ORIGIN) throw new ConfigError("SHARE_PREVIEWS");
 
   let rawClients: unknown;
   try {
@@ -204,6 +259,8 @@ export function loadConfig(env: Env): Config {
     shipOrigin: shipOriginRaw,
     shipRpId,
     shipPasskeys,
+    shareEpoch,
+    sharePreviews,
     clients,
     pauseMirrorUrl,
     notifyIssue,

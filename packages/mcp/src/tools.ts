@@ -18,6 +18,7 @@ import {
   type Issue,
 } from "./github.js";
 import { ownerToken, type Ctx } from "./oauth.js";
+import { REVOKE_ARGS, runRevokeShare, runSharePreview, SHARE_ARGS, SHARE_TOOLS, shareLines } from "./share.js";
 import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
 
@@ -78,8 +79,13 @@ export const TOOLS = [
   },
 ] as const;
 
-/** Every tool the server lists: the reads, the writes (P25-03), then ship (P25-04). */
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL];
+/** Every tool the server lists: the reads, the writes (P25-03), ship (P25-04), then share_preview and revoke_share (ADR-0026). */
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL, ...SHARE_TOOLS];
+
+/** The tools outside TOOLS and WRITE_ARGS, with their argument schemas. */
+const OTHER_ARGS = { ship: SHIP_ARGS, share_preview: SHARE_ARGS, revoke_share: REVOKE_ARGS } as const;
+type OtherTool = keyof typeof OTHER_ARGS;
+const isOtherTool = (name: string): name is OtherTool => Object.hasOwn(OTHER_ARGS, name);
 
 export type ToolName = (typeof TOOLS)[number]["name"];
 
@@ -152,10 +158,10 @@ function resignIn(ctx: Ctx, why: "missing" | "expired"): ToolResult {
 }
 
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
-  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && name !== "ship") throw new UnknownToolError();
-  const tool = name as ToolName | WriteTool | "ship";
-  const writes = tool === "ship" || isWriteTool(tool);
-  const schema: z.ZodType = tool === "ship" ? SHIP_ARGS : isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
+  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && !isOtherTool(name)) throw new UnknownToolError();
+  const tool = name as ToolName | WriteTool | OtherTool;
+  const writes = isOtherTool(tool) || isWriteTool(tool);
+  const schema: z.ZodType = isOtherTool(tool) ? OTHER_ARGS[tool] : isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
   const args = schema.safeParse(rawArgs ?? {});
   if (!args.success) {
     // Fixed text: the arguments themselves are never echoed.
@@ -166,7 +172,8 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   const log = (outcome: "ok" | "refused" | "error" | "expired" | "rate_limited", reason?: string, status?: number) =>
     ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number ?? a.pr, outcome, reason, status });
 
-  if (writes) {
+  // revoke_share only removes access, so it works while paused (or while the mirror can't be read).
+  if (writes && tool !== "revoke_share") {
     // The pause mirror first: no GitHub call at all while paused or unknown.
     try {
       await assertNotPaused(ctx);
@@ -186,6 +193,21 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   }
 
   const tok = await ownerToken(ctx);
+  // revoke_share removes access from KV and needs no GitHub sign-in; without one it just can't post its audit comment.
+  if (tool === "revoke_share") {
+    try {
+      const text = await runRevokeShare(ctx, tok.ok ? new GitHubReader(tok.token, ctx.deps.fetch) : null, args.data as z.infer<typeof REVOKE_ARGS>);
+      log("ok");
+      return textResult(text);
+    } catch (err) {
+      if (err instanceof WriteRefused) {
+        log("refused", err.reason);
+        return textResult(err.userText, true);
+      }
+      log("error", "internal");
+      return textResult("The revoke failed: the share records couldn't be read or deleted. Try again.", true);
+    }
+  }
   if (!tok.ok) {
     log("expired", tok.reason);
     return resignIn(ctx, tok.reason);
@@ -198,6 +220,11 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       log("ok");
       return textResult(text);
     }
+    if (tool === "share_preview") {
+      const text = await runSharePreview(ctx, gh, args.data as z.infer<typeof SHARE_ARGS>);
+      log("ok");
+      return textResult(text);
+    }
     if (isWriteTool(tool)) {
       const text = await runWrite(ctx, gh, tool, args.data as Record<string, unknown>);
       log("ok");
@@ -205,7 +232,7 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
     }
     if (tool === "products") await products(gh, out);
     else if (tool === "inbox") await inbox(gh, out, a.repo);
-    else await item(gh, out, a.repo!, a.number!);
+    else await item(ctx, gh, out, a.repo!, a.number!);
     log("ok");
     return out.result();
   } catch (err) {
@@ -321,7 +348,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined): Prom
 
 const RECENT_COMMENTS = 10;
 
-async function item(gh: GitHubReader, out: Out, repo: string, number: number): Promise<void> {
+async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: number): Promise<void> {
   const issue = await gh.get(`/repos/${repo}/issues/${number}`, IssueSchema);
   const isPr = !!issue.pull_request;
   const comments = await gh.get(`/repos/${repo}/issues/${number}/comments?per_page=100`, z.array(CommentSchema));
@@ -353,6 +380,8 @@ async function item(gh: GitHubReader, out: Out, repo: string, number: number): P
     const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
     const links = info ? previewLinks(info, number) : [];
     out.line(links.length ? `Preview: ${links.join(", ")} (live once the preview workflow has deployed this PR)` : "Preview: none for this product");
+    // Guest shares (ADR-0026): owner-facing only, from KV; never written to GitHub.
+    if (factoryIssue) for (const l of await shareLines(ctx, repo, number)) out.line(l);
 
     const checks = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
     const runs = checks.check_runs;

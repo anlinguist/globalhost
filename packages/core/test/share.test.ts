@@ -201,8 +201,9 @@ describe("verifyShareRecord", () => {
     expect(await reason(await pk.share({ epoch: 2 }))).toBe("stale-epoch");
     expect(await reason(await pk.share({ iat: NOW - 4 * 86_400, exp: NOW }))).toBe("expired");
     expect(await reason(await pk.share({ iat: NOW - 86_400, exp: NOW - 1 }))).toBe("expired");
-    expect(await reason(await pk.share({ iat: NOW, exp: NOW + 8 * 86_400 }))).toBe("too-long");
-    expect(await reason(await pk.share({ iat: NOW, exp: NOW + 7 * 86_400 }))).toBe("ok");
+    expect(await reason(await pk.share({ iat: NOW, exp: NOW + 30 * 86_400 + 1 }))).toBe("too-long");
+    // The 30-day cap (owner, 2026-12-03): exactly 30 days passes, one second more fails.
+    expect(await reason(await pk.share({ iat: NOW, exp: NOW + 30 * 86_400 }))).toBe("ok");
     expect(await reason(await pk.share({ iat: NOW + 301, exp: NOW + 86_400 }))).toBe("iat-in-future");
     expect(await reason(await pk.share({ iat: NOW + 300, exp: NOW + 86_400 }))).toBe("ok");
     expect(await reason(await pk.share({ iat: NOW + 100, exp: NOW + 100 }))).toBe("bad-times");

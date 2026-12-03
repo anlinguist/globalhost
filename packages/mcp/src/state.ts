@@ -23,6 +23,8 @@ export const CHALLENGE_TTL_S = 300;
 export const USED_CODE_TTL_S = 3600;
 /** A ship link (the ship page's challenge inputs) lasts 10 minutes, the ship page's LINK_MAX_AGE_S. */
 export const SHIP_CONFIRM_TTL_S = 600;
+/** A share link (the share page's fields) lasts 10 minutes, core SHARE_LINK_MAX_AGE_S. */
+export const SHARE_CONFIRM_TTL_S = 600;
 const MAX_RETIRED = 400;
 
 export type ChallengeKind = "consent" | "register";
@@ -108,7 +110,7 @@ interface Expiring<T> {
 
 type TokenIndex = { clientId: string; grantId: string };
 
-const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:"];
+const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:", "sharelink:"];
 
 /**
  * A pending ship (ADR-0021 §6, ADR-0025 §4): what `ship` validated, and the issue time and nonce it put in the link to
@@ -121,6 +123,21 @@ export interface ShipLink {
   /** Seconds since epoch. */
   iat: number;
   /** Random, base64url: the link's key here. */
+  nonce: string;
+}
+
+/**
+ * A pending share (ADR-0026 §3): every field the share page signs. /share/confirm accepts an assertion only for
+ * exactly these, once, within SHARE_CONFIRM_TTL_S.
+ */
+export interface PendingShare {
+  epoch: number;
+  repo: string;
+  pr: number;
+  hosts: string[];
+  email: string;
+  iat: number;
+  exp: number;
   nonce: string;
 }
 
@@ -264,6 +281,23 @@ export class StateLogic {
   /** Single use: a link approves at most one ship. */
   takeShipLink(nonce: string): Promise<ShipLink | undefined> {
     return this.takeTemp<ShipLink>(`shiplink:${nonce}`);
+  }
+
+  // ---- share confirmations (ADR-0026 §3) -----------------------------------------------------------------
+
+  /** A pending share, keyed by its nonce. It holds the guest's email until it's used or expires (10 minutes). */
+  async createShareLink(l: PendingShare): Promise<void> {
+    await this.sweep();
+    await this.putTemp<PendingShare>(`sharelink:${l.nonce}`, l, SHARE_CONFIRM_TTL_S);
+  }
+
+  getShareLink(nonce: string): Promise<PendingShare | undefined> {
+    return this.getTemp<PendingShare>(`sharelink:${nonce}`);
+  }
+
+  /** Single use: a link confirms at most one share. Atomic (one Durable Object request, no outside call). */
+  takeShareLink(nonce: string): Promise<PendingShare | undefined> {
+    return this.takeTemp<PendingShare>(`sharelink:${nonce}`);
   }
 
   // ---- passkeys ------------------------------------------------------------------------------------------
@@ -479,6 +513,9 @@ const OPS = [
   "createShipLink",
   "getShipLink",
   "takeShipLink",
+  "createShareLink",
+  "getShareLink",
+  "takeShareLink",
   "listPasskeys",
   "registrationOpen",
   "addFirstPasskey",

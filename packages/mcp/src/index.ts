@@ -7,6 +7,7 @@
 //   /signin                                      renew the GitHub user token
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
 //   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
+//   /share/confirm                               the share page's passkey POST, same rules (ADR-0026 §3)
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
 import { handleMcp } from "./mcp.js";
@@ -24,6 +25,7 @@ import {
   token,
   type Ctx,
 } from "./oauth.js";
+import { shareConfirm } from "./share.js";
 import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
 import { errorPage } from "./pages.js";
@@ -98,7 +100,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
   const url = new URL(req.url);
   // Only the configured origin is served (no workers.dev or other host reaching the same code).
   if (url.origin !== cfg.origin) return notFound();
-  const ctx: Ctx = { cfg, state: stateClient(env.STATE), deps };
+  const ctx: Ctx = { cfg, state: stateClient(env.STATE), deps, ...(env.SHARES ? { shares: env.SHARES } : {}) };
   const path = url.pathname;
   const m = req.method;
 
@@ -161,6 +163,10 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       // Cross-origin from the static ship page only (ADR-0025 §4); the ship page itself is never served here.
       if (m === "OPTIONS") return shipPreflight(ctx, req);
       return m === "POST" ? shipConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
+    case "/share/confirm":
+      // The share page's passkey POST (ADR-0026 §3): the same origin and CORS rules as /ship/confirm.
+      if (m === "OPTIONS") return shipPreflight(ctx, req, "share");
+      return m === "POST" ? shareConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
     default:
       return notFound();
   }

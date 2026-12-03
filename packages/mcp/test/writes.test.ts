@@ -46,11 +46,13 @@ describe("tools/list", () => {
       result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> };
     };
     const byName = Object.fromEntries(r.result.tools.map((t) => [t.name, t.annotations]));
-    expect(Object.keys(byName)).toEqual(["products", "inbox", "item", "status", "file_idea", "plan", "build", "steer", "discard", "ship"]);
+    expect(Object.keys(byName)).toEqual(["products", "inbox", "item", "status", "file_idea", "plan", "build", "steer", "discard", "ship", "share_preview", "revoke_share"]);
     for (const w of ["file_idea", "plan", "build", "steer", "discard"]) expect(byName[w]!.readOnlyHint).toBe(false);
     expect(byName.discard!.destructiveHint).toBe(true);
     expect(byName.steer!.destructiveHint).toBe(false);
     expect(byName.ship!.readOnlyHint).toBe(false);
+    expect(byName.share_preview!.readOnlyHint).toBe(false);
+    expect(byName.revoke_share!.destructiveHint).toBe(true);
   });
 });
 

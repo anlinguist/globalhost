@@ -20,6 +20,9 @@
   },
   // SQLite-backed Durable Objects are the kind the Workers free plan offers.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["McpState"] }],
+  // ADR-0026 §3: the share records the preview router verifies. The namespace is `globalhost-preview-shares`,
+  // created by Pulumi (infra/factory); its ID is not a secret.
+  "kv_namespaces": [{ "binding": "SHARES", "id": "daf29dc7ccbb40b2b0b1a363f12a0c13" }],
   "vars": {
     "PUBLIC_ORIGIN": "https://mcp.globalhost.ai",
     "RP_ID": "mcp.globalhost.ai",
@@ -36,6 +39,15 @@
     // The ship passkey's public key, as https://ship.globalhost.ai/register prints it: the same JSON array as
     // owner-passkeys in each globalhost-ship.yml. Empty: `ship` refuses. Public values, safe to commit.
     "SHIP_PASSKEYS": "[{\"id\":\"9jURnfGhC0QB9tBtgg-lHEsq2iQ\",\"jwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"tYzcWvbftLUjQpnwcu6goUCBsCyJHJpgJBhj6TKerGU\",\"y\":\"KxPK-3P9eHABTe1AEwVZFFqu279DfL_ObEZB1CmDq98\"}}]",
+    // The share epoch (ADR-0026 §4). MUST equal the preview router's SHARE_EPOCH (Pulumi `shareEpoch` in
+    // infra/factory/Pulumi.prod.yaml, default 1): the router accepts only its own value, so a mismatch makes every new
+    // share fail there. When the owner raises the router's epoch to end all shares, raise this too.
+    "SHARE_EPOCH": "1",
+    // Products whose previews can be shared (ADR-0026 §3): product -> its repo (lowercase) and hosted preview parts.
+    // Keep in step with Pulumi `previews` (product, repo.name, parts), the source of the router's PREVIEW_SERVICES and
+    // PREVIEW_REPOS: guest hosts are `<product>-<part>-pr-<n>-share.globalhost.ai`, and the router refuses any host whose
+    // product isn't mapped to the record's repo there.
+    "SHARE_PREVIEWS": "{\"numu-know\":{\"repo\":\"anlinguist/numu-know\",\"parts\":[\"web\"]}}",
     // Pre-registered OAuth clients. No dynamic registration: a client or redirect URI not listed here is
     // refused before any sign-in. Claude's hosted apps (web, desktop, mobile) share this one callback.
     "MCP_CLIENTS": "{\"claude-ai\":{\"name\":\"Claude\",\"redirect_uris\":[\"https://claude.ai/api/mcp/auth_callback\"]}}",

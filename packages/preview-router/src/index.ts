@@ -305,7 +305,7 @@ function isObject(x: unknown): x is Record<string, unknown> {
 
 const SHARE_RP_ID = "ship.globalhost.ai";
 const SHARE_ORIGIN = `https://${SHARE_RP_ID}`;
-const SHARE_MAX_LIFETIME_S = 7 * 24 * 60 * 60;
+const SHARE_MAX_LIFETIME_S = 30 * 24 * 60 * 60;
 const SHARE_MAX_FUTURE_IAT_S = 5 * 60;
 const SHARE_MAX_HOSTS = 16;
 const NONCE = /^[A-Za-z0-9_-]{22,128}$/;
@@ -1284,6 +1284,12 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
     if (drop.size === 0) continue;
     try {
       const fresh = parseJson((await cfg.kv.get(name)) ?? "[]");
+      // The MCP Worker writes a host's record before merging it into the index: a dropped host whose record exists
+      // again now (a new share since this run read it) stays.
+      for (const h of [...drop]) {
+        if (isGuestHost(h) && (await cfg.kv.get(shareRecordKey(h, email))) !== null) drop.delete(h);
+      }
+      if (drop.size === 0) continue;
       const left = Array.isArray(fresh) ? fresh.filter((h) => !drop.has(h)) : [];
       if (left.length === 0) await cfg.kv.delete(name);
       else await cfg.kv.put(name, JSON.stringify(left), expiration !== undefined && expiration > now + 60 ? { expiration } : undefined);
