@@ -16,10 +16,32 @@ describe("share-eval probe", () => {
     expect(cfg.shareEvalProbe).toBe(false);
   });
 
-  it("logs claim shapes, never identity values, and verifies Access's signature first", () => {
-    // Values are kept only for host-like keys, and never when they contain an @.
-    expect(PROBE_SCRIPT).toMatch(/HOSTISH\.test\(k\) && typeof v === "string" && !v\.includes\("@"\)/);
-    expect(PROBE_SCRIPT).not.toMatch(/console\.log\([^)]*(email|identity|token)/i);
+  it("logs claim shapes, never identity values", () => {
+    // Run the probe's own shape() on a hostile fixture, extracted from the script text.
+    const src = (name: string) => {
+      const start = PROBE_SCRIPT.indexOf(`function ${name}(`);
+      const end = PROBE_SCRIPT.indexOf("\n}\n", start);
+      return PROBE_SCRIPT.slice(start, end + 2);
+    };
+    const hostish = /const HOSTISH = (\/.*\/i);/.exec(PROBE_SCRIPT)![1]!;
+    const shape = new Function(`const HOSTISH = ${hostish};\n${src("hostOnly")}\n${src("shape")}\nreturn shape;`)() as (o: unknown) => unknown;
+    const out = JSON.stringify(
+      shape({
+        email: "guest@example.com",
+        identity: { email: "guest@example.com", name: "Guest", groups: ["a"] },
+        redirect_url: "https://numu-know-web-pr-58-share.globalhost.ai/x?login_hint=guest%40example.com",
+        app_domain: "guest%40example.com",
+        aud: ["aud-tag"],
+        nonce: "n",
+      }),
+    );
+    expect(out).not.toMatch(/guest|example\.com|%40|login_hint/);
+    expect(out).toContain('"redirect_url":"url:numu-know-web-pr-58-share.globalhost.ai"');
+    expect(out).toContain('"app_domain":"redacted"');
+    expect(out).toContain('"email":"string"');
+  });
+
+  it("verifies Access's signature before it ever answers yes", () => {
     const verifyAt = PROBE_SCRIPT.indexOf("await verifyAccess(");
     const successAt = PROBE_SCRIPT.indexOf("success: true");
     expect(verifyAt).toBeGreaterThan(0);

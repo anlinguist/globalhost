@@ -301,7 +301,8 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
       name: "globalhost previews: guests (stage 1, owner only)",
       decision: "allow",
       includes: c.ownerEmails.apply((emails) => emails.map((email) => ({ email: { email } }))),
-      ...(probe ? { requires: [{ externalEvaluation: { evaluateUrl: probe.evaluateUrl, keysUrl: probe.keysUrl } }] } : {}),
+      // Always set, so turning the probe off clears the rule instead of leaving it behind (omitted lists can persist).
+      requires: probe ? [{ externalEvaluation: { evaluateUrl: probe.evaluateUrl, keysUrl: probe.keysUrl } }] : [],
       sessionDuration: "24h",
     });
     const guestApp = new cloudflare.ZeroTrustAccessApplication("preview-guests", {

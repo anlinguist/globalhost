@@ -47,11 +47,23 @@ async function verifyAccess(env, token) {
   return claims;
 }
 
+// A URL is reduced to its host (query strings and paths can carry an email, encoded or not); anything else that could
+// hold one is dropped.
+function hostOnly(v) {
+  try {
+    const u = new URL(v);
+    if (/@|%40/i.test(u.host)) return "redacted";
+    return "url:" + u.host;
+  } catch {
+    return /@|%40/i.test(v) ? "redacted" : v.slice(0, 200);
+  }
+}
+
 function shape(obj, depth = 0) {
   const out = {};
   for (const [k, v] of Object.entries(obj ?? {})) {
     if (v && typeof v === "object" && !Array.isArray(v) && depth < 1) out[k] = shape(v, depth + 1);
-    else if (HOSTISH.test(k) && typeof v === "string" && !v.includes("@")) out[k] = v.slice(0, 200);
+    else if (HOSTISH.test(k) && typeof v === "string") out[k] = hostOnly(v);
     else out[k] = Array.isArray(v) ? "array" : typeof v;
   }
   return out;
@@ -108,7 +120,7 @@ export function createShareEvalProbe(c: pulumi.Output<CloudflareConfig>): ShareE
     ],
     observability: { enabled: true },
   });
-  // More specific than the preview router's `*.<zone>/*`, so it wins for this host (as `mcp.<zone>/*` does).
+  // More specific than the preview router's `*.<zone>/*`, so Cloudflare picks it for this host.
   const route = new cloudflare.WorkersRoute("share-eval-probe", {
     zoneId: c.zoneId,
     pattern: pulumi.interpolate`${PROBE_HOST_LABEL}.${c.zone}/*`,
