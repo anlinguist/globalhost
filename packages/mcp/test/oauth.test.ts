@@ -143,15 +143,18 @@ describe("GitHub sign-in", () => {
     expect((await browser.request(`/github/callback?code=ok&state=${githubState(a)}`)).status).toBe(403);
   });
 
-  it("stores only the encrypted user token and drops GitHub's refresh token", async () => {
+  it("stores the user token and GitHub's refresh token only encrypted, with their expiries (ADR-0021 §3, 2026-12-03)", async () => {
     const { env, storage } = makeEnv();
     const world = makeWorld();
     await registerOwnerPasskey(env, world);
     const dump = JSON.stringify([...storage.map]);
     expect(dump).not.toContain(GH_USER_TOKEN);
     expect(dump).not.toContain("ghr_TESTREFRESH");
-    const sealed = storage.map.get("ghtoken") as { exp: number };
-    expect(sealed.exp - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(8 * 3600);
+    const sealed = storage.map.get("ghtoken") as { exp: number; refresh: { iv: string; ct: string; exp: number } };
+    const now = Math.floor(Date.now() / 1000);
+    expect(sealed.exp - now).toBeLessThanOrEqual(8 * 3600);
+    expect(sealed.refresh.exp - now).toBe(15897600);
+    expect(sealed.refresh.ct).not.toBe((sealed as unknown as { ct: string }).ct);
   });
 
   it("refuses a replayed callback state and one opened in another browser", async () => {

@@ -11,7 +11,7 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
                          │ yes
                          ▼
                    GitHub sign-in (globalhost-owner App) ──▶ /github/callback: user id 47403803? ──no──▶ refused, token revoked
-                         │ yes: user token sealed (AES-GCM) and stored, refresh token dropped
+                         │ yes: user token (8 h) and refresh token (~6 months, rotated) sealed (AES-GCM) and stored
                          ▼
                    consent page: client name, redirect host, "continue only if you just pressed Connect"
                          │ passkey (WebAuthn, user verification required, RP ID mcp.globalhost.ai)
@@ -22,7 +22,24 @@ Claude ──/authorize──▶ client + redirect URI on the allowlist? ──n
 - **Clients** are pre-registered in `MCP_CLIENTS` (`wrangler.jsonc`). There's no registration endpoint and no client ID metadata documents, so a client or redirect URI that isn't listed is refused before anything else happens. The default lists Claude's hosted-app callback, `https://claude.ai/api/mcp/auth_callback` (from Anthropic's connector docs). Clients are public: PKCE, no secret.
 - **One live grant per client.** A new grant revokes the old one. Presenting any refresh token the grant has already rotated out revokes the grant, because some copy was stolen. Reusing an authorization code revokes the grant that code issued. A code is bound to the `resource` sent to `/authorize`: if `/token` sends one, it must match. `status` lists live grants. When `GRANT_NOTIFY_ISSUE` is set, each new grant comments there with fixed text, so GitHub notifies the owner.
 - **Passkeys:** the first registration needs `SETUP_SECRET` and then the owner's GitHub sign-in. Registration closes after one passkey. The Durable Object records the setup secret as used, so that value never opens registration again: replacing a passkey needs `/admin/reopen-registration` and a new `SETUP_SECRET`. Challenges are single use, expire after 5 minutes, and are bound to their purpose and flow.
-- **The GitHub token** lasts at most 8 hours. When it has expired, tools return a link to `/signin`, which renews it through GitHub (owner only). Signing in there doesn't create a grant, so it needs no passkey. A new sign-in revokes the token it replaces at GitHub, so only one owner token is ever alive. A non-owner's sign-in deletes their whole authorization of the App.
+- **The GitHub tokens** (ADR-0021 §3, amended 2026-12-03): the Worker keeps the 8-hour user token and GitHub's refresh token, each AES-GCM sealed under `TOKEN_ENC_KEY` with its own associated data, in one Durable Object record.
+  - **Refresh:** the Worker refreshes when the user token has under 5 minutes left, or once after a 401 from GitHub, then retries the call once.
+  - **Single-flight:** a lease in the Durable Object lets one caller refresh at a time. The others wait for the rotated pair. GitHub invalidates a refresh token on use.
+  - **Disconnect-proof:** the refresh runs under `waitUntil`. The record is marked uncertain while a request is out, and stays marked if the answer is lost.
+  - **Refresh token rejected:** GitHub's `error` field says `bad_refresh_token` or `invalid_grant`. A bare 401 there means bad client credentials and doesn't count.
+    - Both tokens are deleted and the reason recorded, with no retry.
+    - Tools and `status` say the App authorization was revoked at GitHub or the token was used elsewhere. They say to revoke it at github.com/settings/apps/authorizations if the owner didn't, then sign in again at `/signin`.
+    - While our user token is still live, the Worker deletes the App authorization itself, ending a thief's chain.
+    - If the record was marked uncertain, the rejection is a broken chain (`chain_broken`): plain sign-in text, no theft warning.
+  - **When tools link to `/signin`:**
+    - Only when there are no tokens, the refresh token has expired, GitHub rejected it, or a 401 a refresh didn't fix left no refresh token.
+    - A 401 with a live refresh token drops only the user token, and the next call renews it.
+    - Signing in there renews both tokens through GitHub (owner only). It doesn't create a grant, so it needs no passkey. It revokes the user token it replaces at GitHub.
+  - **Lifetime binding:**
+    - A replayed MCP refresh token or authorization code deletes the GitHub tokens and revokes them at GitHub, unless a newer sign-in already replaced them. So does `/admin/revoke-all`.
+    - A Durable Object alarm deletes the tokens once no grant is live, unless the owner signed in after that. It doesn't revoke at GitHub, since it makes no outside call.
+  - **Non-owners:** a non-owner's sign-in deletes their whole authorization of the App.
+  - **GitHub App setting:** needs "User-to-server token expiration" opted in, the default for new Apps. Without it GitHub issues no refresh token, and the user token is kept for 8 hours at most, as before.
 - **State:** one SQLite-backed Durable Object (`McpState`) holds grants (token hashes only), pending flows, challenges, codes, the passkey, the sealed GitHub token and rate-limit counters.
 - **Rate limits** are per client IP only, never global, so a stranger can't lock the owner out:
   - `/authorize`, `/github/callback`, `/consent` and `/signin` count every request: 20 per 10 minutes.
@@ -219,7 +236,7 @@ The page publishes no `/.well-known/webauthn` (related origins) file, and must n
 curl -X POST -H "Authorization: Bearer $ADMIN_SECRET" https://mcp.globalhost.ai/admin/revoke-all
 ```
 
-This revokes every grant, revokes the stored GitHub token at GitHub, and deletes it. The response says what happened: `githubToken` is `revoked`, `revoke_failed` or `none`. On `revoke_failed`, revoke the App's authorization yourself (GitHub → Settings → Applications → Authorized GitHub Apps).
+This revokes every grant and deletes the stored GitHub tokens. Then it deletes the owner's whole authorization of the `globalhost-owner` App at GitHub, which is the only way to end a refresh token. If the user token has expired, it first refreshes once to get a live one. The next sign-in asks GitHub to authorize the App again. The response says what happened: `githubToken` is `revoked`, `revoke_failed` or `none`. `refreshInFlight` is true when a refresh was running. That refresh's result isn't stored, and it deletes the authorization with its own new token when it lands. On `revoke_failed`, revoke the App's authorization yourself (GitHub → Settings → Applications → Authorized GitHub Apps).
 
 `/admin/reopen-registration` does the same, deletes the passkey, and posts a fixed-text notice on `GRANT_NOTIFY_ISSUE` first (`noticePosted` in the response). Then set a new `SETUP_SECRET` and register at `/setup`.
 

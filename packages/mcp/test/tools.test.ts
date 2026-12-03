@@ -166,8 +166,10 @@ describe("status", () => {
 });
 
 describe("GitHub sign-in expiry", () => {
-  it("returns a re-sign-in link once the 8-hour token expires", async () => {
+  it("returns a re-sign-in link once the 8-hour token expires and its refresh token has lapsed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
+    const sealed = storage.map.get("ghtoken") as { refresh: { exp: number } };
+    sealed.refresh.exp = Math.floor(Date.now() / 1000) + 3600;
     // Keep the MCP grant alive by refreshing after the token's 8 hours.
     vi.setSystemTime(Date.now() + 8 * 3600_000 + 1000);
     const r = await (await import("./helpers.js")).tokenRequest(env, world, { grant_type: "refresh_token", client_id: "claude-ai", refresh_token: refresh });
@@ -180,12 +182,14 @@ describe("GitHub sign-in expiry", () => {
     expect(world.logs.at(-1)).toMatchObject({ event: "tool", tool: "inbox", outcome: "expired" });
   });
 
-  it("treats a 401 from GitHub as expired and drops the stored token", async () => {
+  it("treats a 401 a refresh doesn't fix as expired: drops the user token, keeps the refresh token", async () => {
     world.routes.unshift((url) => (url.origin === "https://api.github.com" ? jsonResp({ message: "Bad credentials" }, 401) : undefined));
     const res = await callTool(env, world, access, "products");
     expect(res.isError).toBe(true);
     expect(res.text).toContain("/signin");
-    expect(storage.map.has("ghtoken")).toBe(false);
+    const sealed = storage.map.get("ghtoken") as { exp: number; refresh?: unknown };
+    expect(sealed.exp).toBe(0);
+    expect(sealed.refresh).toBeDefined();
   });
 
   it("the /signin link renews the token through GitHub, owner only", async () => {

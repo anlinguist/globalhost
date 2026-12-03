@@ -7,6 +7,10 @@ const API = "https://api.github.com";
 const WEB = "https://github.com";
 /** GitHub's user-to-server tokens last 8 hours; never keep one longer, whatever the response says. */
 export const MAX_USER_TOKEN_S = 8 * 3600;
+/** GitHub's refresh tokens last 6 months (15,897,600 s); never keep one longer, whatever the response says. */
+export const MAX_REFRESH_TOKEN_S = 15_897_600;
+/** How long a call to GitHub's token endpoint may take before it counts as a transient failure. */
+const TOKEN_ENDPOINT_TIMEOUT_MS = 10_000;
 
 export class GitHubError extends Error {
   override name = "GitHubError";
@@ -30,36 +34,109 @@ export function authorizeUrl(clientId: string, redirectUri: string, state: strin
   return u.toString();
 }
 
-const TokenResponse = z.union([
-  z.object({ access_token: z.string().min(1).max(500), token_type: z.string(), expires_in: z.number().int().positive().optional() }),
-  z.object({ error: z.string() }),
-]);
+const TOKEN = z.string().min(1).max(500);
+const SECONDS = z.number().int().positive();
 
 /**
- * Exchanges the callback code for a user token. The refresh token GitHub returns is dropped here and never
- * leaves this function (ADR-0021 §3), so a stolen Worker state is good for 8 hours at most.
+ * A user-to-server token pair: what GitHub returns when the App's "Expire user authorization tokens" setting is on
+ * (an 8-hour access token, plus a 6-month refresh token GitHub rotates on every use).
+ */
+const TokenPair = z.object({
+  access_token: TOKEN,
+  token_type: z.string(),
+  expires_in: SECONDS,
+  refresh_token: TOKEN,
+  refresh_token_expires_in: SECONDS,
+});
+/** Without expiring tokens there's no refresh token; then the access token is still kept for 8 hours at most. */
+const TokenResponse = z.union([
+  TokenPair,
+  z.object({ access_token: TOKEN, token_type: z.string(), expires_in: SECONDS.optional() }),
+  z.object({ error: z.string().max(100) }),
+]);
+
+export interface UserTokens {
+  token: string;
+  expiresIn: number;
+  refresh?: { token: string; expiresIn: number };
+}
+
+const capped = (p: z.infer<typeof TokenPair>): UserTokens => ({
+  token: p.access_token,
+  expiresIn: Math.min(p.expires_in, MAX_USER_TOKEN_S),
+  refresh: { token: p.refresh_token, expiresIn: Math.min(p.refresh_token_expires_in, MAX_REFRESH_TOKEN_S) },
+});
+
+function tokenEndpoint(fetchImpl: FetchLike, form: Record<string, string>): Promise<Response> {
+  return fetchImpl(`${WEB}/login/oauth/access_token`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": "globalhost-mcp" },
+    body: new URLSearchParams(form).toString(),
+    signal: AbortSignal.timeout(TOKEN_ENDPOINT_TIMEOUT_MS),
+  });
+}
+
+/**
+ * Exchanges the callback code for the owner's tokens: the user token and, when GitHub issues one, its refresh token
+ * (kept since ADR-0021's 2026-12-03 amendment, sealed like the user token).
  */
 export async function exchangeCode(
   fetchImpl: FetchLike,
   opts: { clientId: string; clientSecret: string; code: string; redirectUri: string; verifier: string },
-): Promise<{ token: string; expiresIn: number } | undefined> {
-  const resp = await fetchImpl(`${WEB}/login/oauth/access_token`, {
-    method: "POST",
-    redirect: "manual",
-    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": "globalhost-mcp" },
-    body: new URLSearchParams({
-      client_id: opts.clientId,
-      client_secret: opts.clientSecret,
-      code: opts.code,
-      redirect_uri: opts.redirectUri,
-      code_verifier: opts.verifier,
-    }).toString(),
+): Promise<UserTokens | undefined> {
+  const resp = await tokenEndpoint(fetchImpl, {
+    client_id: opts.clientId,
+    client_secret: opts.clientSecret,
+    code: opts.code,
+    redirect_uri: opts.redirectUri,
+    code_verifier: opts.verifier,
   });
   if (!resp.ok) return undefined;
   const parsed = TokenResponse.safeParse(await resp.json().catch(() => null));
   if (!parsed.success || "error" in parsed.data) return undefined;
-  const expiresIn = Math.min(parsed.data.expires_in ?? MAX_USER_TOKEN_S, MAX_USER_TOKEN_S);
-  return { token: parsed.data.access_token, expiresIn };
+  const pair = TokenPair.safeParse(parsed.data);
+  if (pair.success) return capped(pair.data);
+  return { token: parsed.data.access_token, expiresIn: Math.min(parsed.data.expires_in ?? MAX_USER_TOKEN_S, MAX_USER_TOKEN_S) };
+}
+
+/** GitHub's token-endpoint errors that mean the refresh token itself is no good (used, revoked or expired). */
+const REJECTED = new Set(["bad_refresh_token", "invalid_grant"]);
+
+export type RefreshResult =
+  | { ok: true; tokens: UserTokens & { refresh: { token: string; expiresIn: number } } }
+  /** GitHub's `error` says the refresh token is no good (used, revoked or expired). Never retried. */
+  | { ok: false; kind: "rejected" }
+  /** GitHub answered and didn't use the token (another `error`, a 4xx such as bad client credentials): it's still good. */
+  | { ok: false; kind: "refused" }
+  /** No answer, a 5xx, or an answer that doesn't parse: GitHub may have used (and so invalidated) the refresh token. */
+  | { ok: false; kind: "uncertain" };
+
+/**
+ * Trades the refresh token for a new pair (grant_type=refresh_token). GitHub invalidates the old refresh token on
+ * success, so the caller must store the new one before anything else uses the old. Only GitHub's `error` field can
+ * say the token was rejected; a bare HTTP status can't (a 401 there means the client credentials, not the token).
+ */
+export async function refreshUserToken(fetchImpl: FetchLike, opts: { clientId: string; clientSecret: string; refreshToken: string }): Promise<RefreshResult> {
+  let resp: Response;
+  try {
+    resp = await tokenEndpoint(fetchImpl, {
+      client_id: opts.clientId,
+      client_secret: opts.clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: opts.refreshToken,
+    });
+  } catch {
+    return { ok: false, kind: "uncertain" };
+  }
+  const body: unknown = await resp.json().catch(() => null);
+  const err = z.object({ error: z.string().max(100) }).safeParse(body);
+  if (err.success) return { ok: false, kind: REJECTED.has(err.data.error) ? "rejected" : "refused" };
+  if (resp.status >= 400 && resp.status < 500) return { ok: false, kind: "refused" };
+  if (!resp.ok) return { ok: false, kind: "uncertain" };
+  const pair = TokenPair.safeParse(body);
+  if (!pair.success) return { ok: false, kind: "uncertain" };
+  return { ok: true, tokens: capped(pair.data) as UserTokens & { refresh: { token: string; expiresIn: number } } };
 }
 
 async function appDelete(fetchImpl: FetchLike, clientId: string, clientSecret: string, what: "token" | "grant", token: string): Promise<boolean> {
@@ -154,19 +231,52 @@ export const CombinedStatusSchema = z.object({ statuses: z.array(z.object({ cont
 export const RepoSchema = z.object({ full_name: z.string(), private: z.boolean(), html_url: z.string(), archived: z.boolean().optional() });
 export type Repo = z.infer<typeof RepoSchema>;
 
-/** Thrown when GitHub says the user token is no longer good. */
+/**
+ * Why the server has no usable GitHub sign-in. "github_401": GitHub refused the token and a refresh didn't fix it (or
+ * wasn't possible). "rejected": GitHub refused the refresh token. "chain_broken": GitHub refused it after an earlier
+ * refresh's answer was lost (so that refresh may have used it): not a theft signal. "unavailable": a refresh couldn't
+ * finish just now.
+ */
+export type SignedOutReason = "missing" | "expired" | "rejected" | "chain_broken" | "unavailable" | "github_401";
+
+/** Thrown when GitHub says the user token is no longer good, and renewing it didn't help. */
 export class TokenExpiredError extends Error {
   override name = "TokenExpiredError";
+  constructor(readonly reason: SignedOutReason = "github_401") {
+    super(`GitHub sign-in: ${reason}`);
+  }
 }
+
+/** Called once per reader on a 401: returns a renewed token, or throws TokenExpiredError with the reason it can't. */
+export type Renew = (rejectedToken: string) => Promise<string>;
 
 export class GitHubReader {
   /** Subrequest budget per tool call: Workers' free plan allows 50 per request. */
   private remaining = 40;
+  private renewed = false;
 
   constructor(
-    private readonly token: string,
+    private token: string,
     private readonly fetchImpl: FetchLike,
+    private readonly renew?: Renew,
   ) {}
+
+  /**
+   * One request with a 401 retry: the first 401 renews the token (a refresh, single-flight in the Durable Object) and
+   * retries once; a second 401, or a reader without `renew`, throws TokenExpiredError. A 401 means GitHub didn't act
+   * on the request, so retrying a write is safe.
+   */
+  private async authed(init: (token: string) => Promise<Response>): Promise<Response> {
+    let resp = await init(this.token);
+    if (resp.status !== 401) return resp;
+    if (!this.renew || this.renewed) throw new TokenExpiredError();
+    this.renewed = true;
+    this.token = await this.renew(this.token);
+    if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
+    resp = await init(this.token);
+    if (resp.status === 401) throw new TokenExpiredError();
+    return resp;
+  }
 
   async get<T>(path: string, schema: z.ZodType<T>, accept = "application/vnd.github+json"): Promise<T> {
     const resp = await this.raw(path, accept);
@@ -197,17 +307,18 @@ export class GitHubReader {
 
   private async raw(path: string, accept: string): Promise<Response> {
     if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
-    const resp = await this.fetchImpl(`${API}${path}`, {
-      method: "GET",
-      redirect: "manual",
-      headers: {
-        accept,
-        authorization: `Bearer ${this.token}`,
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "globalhost-mcp",
-      },
-    });
-    if (resp.status === 401) throw new TokenExpiredError();
+    const resp = await this.authed((token) =>
+      this.fetchImpl(`${API}${path}`, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          accept,
+          authorization: `Bearer ${token}`,
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "globalhost-mcp",
+        },
+      }),
+    );
     if (!resp.ok) throw new GitHubError(path.split("?")[0]!, resp.status);
     return resp;
   }
@@ -215,19 +326,20 @@ export class GitHubReader {
   /** A write (POST/PATCH/DELETE) with the owner's token, inside the same subrequest budget. */
   async send<T>(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
     if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
-    const resp = await this.fetchImpl(`${API}${path}`, {
-      method,
-      redirect: "manual",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${this.token}`,
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "globalhost-mcp",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    if (resp.status === 401) throw new TokenExpiredError();
+    const resp = await this.authed((token) =>
+      this.fetchImpl(`${API}${path}`, {
+        method,
+        redirect: "manual",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "globalhost-mcp",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
     if (!resp.ok) throw new GitHubError(path.split("?")[0]!, resp.status);
     return schema.parse(resp.status === 204 ? {} : await resp.json());
   }

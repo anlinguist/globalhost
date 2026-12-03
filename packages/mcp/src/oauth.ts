@@ -9,10 +9,11 @@ import { z } from "zod";
 import type { ClientConfig, Config, SharesKv } from "./config.js";
 import { redirectAllowed } from "./config.js";
 import { isTrustedClient } from "./config.js";
-import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeGrant, revokeToken, TokenExpiredError } from "./github.js";
+import { ownerToken, revokeAtGitHub, revokeGrantUnlessNewer } from "./ghsession.js";
+import { authorizeUrl, exchangeCode, GitHubReader, postComment, revokeGrant, revokeToken } from "./github.js";
 import { consentPage, errorPage, registerPage, setupFormPage, signedInPage } from "./pages.js";
-import type { ChallengeKind, OAuthState, StateApi } from "./state.js";
-import { openToken, sealToken } from "./tokenbox.js";
+import type { ChallengeKind, EncryptedToken, OAuthState, StateApi } from "./state.js";
+import { openToken, sealTokens } from "./tokenbox.js";
 import { b64url, clientIp, constantTimeEqual, fromB64url, getCookie, json, randomToken, readBody, sha256b64url, type Deps } from "./util.js";
 
 export interface Ctx {
@@ -215,11 +216,14 @@ export async function githubCallback(ctx: Ctx, req: Request): Promise<Response> 
     ctx.deps.log({ event: "oauth", step: "callback", outcome: "refused", reason: gone ? "not_owner" : "not_owner_revoke_failed" });
     return errorPage("Not allowed", "This server only accepts its owner's GitHub account.", 403);
   }
-  const exp = Math.floor(ctx.deps.now() / 1000) + exchanged.expiresIn;
-  // The token being replaced is revoked at GitHub first, so only one owner token is ever alive.
+  const now = Math.floor(ctx.deps.now() / 1000);
+  const exp = now + exchanged.expiresIn;
+  // The user token being replaced is revoked at GitHub first, so only one owner user token is ever alive. The new
+  // pair replaces both stored tokens (a replaced refresh token can't be revoked on its own at GitHub; it's dropped).
   const replaced = await revokeStoredToken(ctx, exchanged.token);
   if (replaced === "revoke_failed") ctx.deps.log({ event: "oauth", step: "callback", outcome: "error", reason: "old_token_revoke_failed" });
-  await ctx.state.putGitHubToken(await sealToken(ctx.cfg.tokenKey, exchanged.token, exp, user.login));
+  const refresh = exchanged.refresh ? { token: exchanged.refresh.token, exp: now + exchanged.refresh.expiresIn } : undefined;
+  await ctx.state.putGitHubToken(await sealTokens(ctx.cfg.tokenKey, { token: exchanged.token, exp, login: user.login, refresh }));
   ctx.deps.log({ event: "oauth", step: "callback", outcome: "ok" });
 
   if (st.purpose === "signin") return signedInPage(new Date(exp * 1000));
@@ -404,7 +408,10 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
     const resource = canonicalResource(ctx, f.get("resource"));
     if (resource === undefined) return refused("invalid_target", "The resource doesn't name this server.", "invalid_target");
     const r = await ctx.state.redeemCode(code, { clientId, redirectUri: f.get("redirect_uri") ?? "", codeVerifier: f.get("code_verifier") ?? "", resource });
-    if (!r.ok) return refused(`code_${r.reason}`, "The code is invalid, expired, already used, or doesn't match this request.");
+    if (!r.ok) {
+      revokeDropped(ctx, r.droppedGitHub);
+      return refused(`code_${r.reason}`, "The code is invalid, expired, already used, or doesn't match this request.");
+    }
     ctx.deps.log({ event: "oauth", step: "token", outcome: "ok", reason: r.tokens.replaced ? "grant_replaced" : "grant_new" });
     notifyNewGrant(ctx, client);
     return tokenResponse(r.tokens, r.scope);
@@ -412,9 +419,23 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
   const rt = f.get("refresh_token") ?? "";
   if (!TOKEN_SHAPE.test(rt)) return refused("refresh_malformed", "The refresh token is invalid, expired or revoked.");
   const r = await ctx.state.refresh(clientId, rt);
-  if (!r.ok) return refused(`refresh_${r.reason}`, "The refresh token is invalid, expired or revoked.");
+  if (!r.ok) {
+    revokeDropped(ctx, r.droppedGitHub);
+    return refused(`refresh_${r.reason}`, "The refresh token is invalid, expired or revoked.");
+  }
   ctx.deps.log({ event: "oauth", step: "token", outcome: "ok", reason: "refreshed" });
   return tokenResponse(r.tokens, SCOPE);
+}
+
+/**
+ * A grant that ended by theft (a replayed refresh token or code) or by expiry with no other live grant took the GitHub
+ * tokens with it (ADR-0021 §3, 2026-12-03): revoke them at GitHub too, in the background.
+ */
+function revokeDropped(ctx: Ctx, dropped: EncryptedToken | undefined): void {
+  if (!dropped) return;
+  // Skipped if a fresh sign-in already replaced the dropped tokens: deleting the authorization would kill it.
+  const work = revokeGrantUnlessNewer(ctx, dropped, "grant_end").catch(() => ctx.deps.log({ event: "oauth", step: "grant_end_github", outcome: "error" }));
+  if (ctx.deps.waitUntil) ctx.deps.waitUntil(work);
 }
 
 function tokenResponse(t: { accessToken: string; refreshToken: string; expiresIn: number }, scope: string | null): Response {
@@ -430,8 +451,8 @@ async function postNotice(ctx: Ctx, step: string, body: string): Promise<boolean
   const target = ctx.cfg.notifyIssue;
   if (!target) return false;
   try {
-    const sealed = await ctx.state.getGitHubToken();
-    const tok = sealed && sealed.exp > Math.floor(ctx.deps.now() / 1000) ? await openToken(ctx.cfg.tokenKey, sealed) : undefined;
+    const owner = await ownerToken(ctx);
+    const tok = owner.ok ? owner.token : undefined;
     const ok = tok ? await postComment(ctx.deps.fetch, tok, target.repo, target.number, body) : false;
     ctx.deps.log({ event: "oauth", step, outcome: ok ? "ok" : "error", reason: tok ? undefined : "no_github_token" });
     return ok;
@@ -599,25 +620,16 @@ export async function admin(ctx: Ctx, req: Request, action: "revoke-all" | "reop
       ? await postNotice(ctx, "reopen_notice", `globalhost MCP: passkey registration was reopened with the admin secret at ${when}. Every grant was revoked and the passkey deleted. If this wasn't you, rotate ADMIN_SECRET and SETUP_SECRET now.`)
       : false;
   }
-  const githubToken = await revokeStoredToken(ctx);
+  // The tokens leave the Durable Object first (no tool call can use or refresh them after this), then GitHub revokes
+  // them: the owner's whole authorization of the App when a live token can be had, which ends the refresh token too.
+  // A refresh in flight can't store its result after this. When it lands, it deletes the authorization with its new
+  // token (ghsession), since its refresh token is alive at GitHub; the response says one was in flight.
+  const refreshInFlight = await ctx.state.gitHubRefreshInFlight();
+  const sealed = await ctx.state.wipeGitHubToken();
   const revoked = await ctx.state.revokeAll();
+  const githubToken = sealed ? await revokeAtGitHub(ctx, sealed) : "none";
   let passkeysRemoved = 0;
   if (action === "reopen-registration") passkeysRemoved = await ctx.state.deletePasskeys();
   ctx.deps.log({ event: "admin", step: action, outcome: githubToken === "revoke_failed" ? "error" : "ok", reason: `github_token_${githubToken}` });
-  return json({ grantsRevoked: revoked, githubToken, passkeysRemoved, ...(noticePosted === null ? {} : { noticePosted }) });
+  return json({ grantsRevoked: revoked, githubToken, refreshInFlight, passkeysRemoved, ...(noticePosted === null ? {} : { noticePosted }) });
 }
-
-// ---- the stored GitHub token, for tools ----------------------------------------------------------------------
-
-export type OwnerToken = { ok: true; token: string; exp: number; login: string } | { ok: false; reason: "missing" | "expired" };
-
-export async function ownerToken(ctx: Ctx): Promise<OwnerToken> {
-  const sealed = await ctx.state.getGitHubToken();
-  if (!sealed) return { ok: false, reason: "missing" };
-  if (sealed.exp <= Math.floor(ctx.deps.now() / 1000)) return { ok: false, reason: "expired" };
-  const tok = await openToken(ctx.cfg.tokenKey, sealed);
-  if (!tok) return { ok: false, reason: "missing" };
-  return { ok: true, token: tok, exp: sealed.exp, login: sealed.login };
-}
-
-export { TokenExpiredError };

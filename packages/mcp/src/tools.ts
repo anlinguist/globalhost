@@ -17,7 +17,8 @@ import {
   type Comment,
   type Issue,
 } from "./github.js";
-import { ownerToken, type Ctx } from "./oauth.js";
+import { afterSignedOut, ownerReader, signInText, type ShownReason } from "./ghsession.js";
+import type { Ctx } from "./oauth.js";
 import { REVOKE_ARGS, runRevokeShare, runSharePreview, SHARE_ARGS, SHARE_TOOLS, shareLines } from "./share.js";
 import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
@@ -151,10 +152,13 @@ class Out {
 
 const textResult = (text: string, isError = false): ToolResult => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
 
-function resignIn(ctx: Ctx, why: "missing" | "expired"): ToolResult {
-  const link = `${ctx.cfg.origin}/signin`;
-  const lead = why === "expired" ? "The server's GitHub sign-in has expired (it lasts 8 hours)." : "The server isn't signed in to GitHub.";
-  return textResult(`${lead} Ask the owner to open ${link} and sign in with their GitHub account, then try again.`, true);
+/**
+ * No usable GitHub sign-in. The user token refreshes itself (ADR-0021 §3, amended 2026-12-03), so this is left for: no
+ * tokens, a lapsed refresh token, GitHub rejecting the refresh token (which may have been used elsewhere), a 401 a
+ * refresh didn't fix, and a refresh that couldn't finish just now.
+ */
+function resignIn(ctx: Ctx, why: ShownReason): ToolResult {
+  return textResult(signInText(ctx, why), true);
 }
 
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
@@ -192,11 +196,11 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
     return r;
   }
 
-  const tok = await ownerToken(ctx);
+  const tok = await ownerReader(ctx);
   // revoke_share removes access from KV and needs no GitHub sign-in; without one it just can't post its audit comment.
   if (tool === "revoke_share") {
     try {
-      const text = await runRevokeShare(ctx, tok.ok ? new GitHubReader(tok.token, ctx.deps.fetch) : null, args.data as z.infer<typeof REVOKE_ARGS>);
+      const text = await runRevokeShare(ctx, tok.ok ? tok.gh : null, args.data as z.infer<typeof REVOKE_ARGS>);
       log("ok");
       return textResult(text);
     } catch (err) {
@@ -212,7 +216,7 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
     log("expired", tok.reason);
     return resignIn(ctx, tok.reason);
   }
-  const gh = new GitHubReader(tok.token, ctx.deps.fetch);
+  const gh = tok.gh;
   const out = new Out(ctx.cfg.ownerId, ctx.cfg.botLogin);
   try {
     if (tool === "ship") {
@@ -241,9 +245,9 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       return textResult(err.userText, true);
     }
     if (err instanceof TokenExpiredError) {
-      await ctx.state.deleteGitHubToken();
-      log("expired", "github_401");
-      return resignIn(ctx, "expired");
+      const shown = await afterSignedOut(ctx, err);
+      log("expired", shown);
+      return resignIn(ctx, shown);
     }
     if (err instanceof GitHubError) {
       log("error", "github", err.status);
@@ -452,9 +456,19 @@ async function status(ctx: Ctx): Promise<ToolResult> {
   lines.push(`Pause: ${await pauseState(ctx)}`);
   lines.push("Spend: unknown here; this server holds no GCP credentials. The nightly \"Factory metrics\" issue has spend.");
   const sealed = await ctx.state.getGitHubToken();
-  if (!sealed) lines.push(`GitHub sign-in: none. Sign in at ${ctx.cfg.origin}/signin`);
-  else if (sealed.exp <= now) lines.push(`GitHub sign-in: expired at ${iso(sealed.exp)}. Sign in again at ${ctx.cfg.origin}/signin`);
-  else lines.push(`GitHub sign-in: valid until ${iso(sealed.exp)}`);
+  const refreshUntil = sealed?.refresh && sealed.refresh.exp > now ? sealed.refresh.exp : undefined;
+  if (!sealed) {
+    const wipe = await ctx.state.getGitHubWipe();
+    lines.push(
+      wipe?.reason === "refresh_rejected" || wipe?.reason === "chain_broken"
+        ? `GitHub sign-in: none. ${signInText(ctx, wipe.reason === "refresh_rejected" ? "rejected" : "chain_broken")}`
+        : `GitHub sign-in: none${wipe ? ` (deleted at ${iso(wipe.at)}: ${wipe.reason})` : ""}. Sign in at ${ctx.cfg.origin}/signin`,
+    );
+  } else if (sealed.exp <= now && !refreshUntil) lines.push(`GitHub sign-in: expired at ${iso(sealed.exp)}. Sign in again at ${ctx.cfg.origin}/signin`);
+  else {
+    const renews = refreshUntil ? `; renews itself with a refresh token valid until ${iso(refreshUntil)}`: "; doesn't renew itself";
+    lines.push(`GitHub sign-in: ${sealed.exp > now ? `valid until ${iso(sealed.exp)}` : "expired, renewed on the next call"}${renews}`);
+  }
   const grants = await ctx.state.listGrants();
   lines.push(`Live grants (${grants.length}):`);
   for (const g of grants) {

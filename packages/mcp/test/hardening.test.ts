@@ -97,13 +97,15 @@ describe("2. GitHub tokens are revoked at GitHub", () => {
   const revokes = (world: ReturnType<typeof makeWorld>, token: string) =>
     world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/applications/Iv23liTESTCLIENT/token") && c.body?.includes(token));
 
-  it("revoke-all revokes the stored token at GitHub and says so", async () => {
+  it("revoke-all deletes the owner's whole authorization at GitHub (ending the refresh token too) and says so", async () => {
     const { env } = makeEnv();
     const world = makeWorld();
     await registerOwnerPasskey(env, world);
     const r = await adminPost(env, world, "/admin/revoke-all", ADMIN_SECRET, "203.0.113.50");
     expect(await r.json()).toMatchObject({ githubToken: "revoked" });
-    expect(revokes(world, GH_USER_TOKEN)).toHaveLength(1);
+    const grantDeletes = world.calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/applications/Iv23liTESTCLIENT/grant") && c.body?.includes(GH_USER_TOKEN));
+    expect(grantDeletes).toHaveLength(1);
+    expect(revokes(world, GH_USER_TOKEN)).toHaveLength(0);
   });
 
   it("reports a failed GitHub revoke truthfully", async () => {
