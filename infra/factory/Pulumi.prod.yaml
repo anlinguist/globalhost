@@ -93,5 +93,7 @@ config:
       secure: v1:7aKqRvRvVYd+oamr:5Ea/Kg5WPAADbsuF+Kw2CQVpj7AR4Nuh3uV5WqTDxdQyB4VkjF3eosY5YpWL7uE57uEEpK8=
     ownerEmails:
       - secure: v1:okgXoKawcm7Zye0r:InMb428O4NfU1a2vau1nult5vH38MPvYeccxHdz5/+aLs7rg6w==
+    otpIdentityProviderId:
+      secure: v1:naU/idkJQd7pUxCM:doXh+6sAjR5DDU2G5fXgv81AydG+q/+E6Os1Tr1bEuJpK8y7tmPteEgVKP7BVOAvA2SsyA==
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=

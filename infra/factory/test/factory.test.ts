@@ -137,6 +137,7 @@ beforeAll(async () => {
       zone: "globalhost.ai",
       teamDomain: "team.cloudflareaccess.com",
       ownerEmails: ["owner@example.com"],
+      otpIdentityProviderId: "00000000-0000-4000-8000-000000000001",
     }),
   });
   // Resolve every output so all resources (and their inputs) have registered.
@@ -505,6 +506,26 @@ describe("previews (P1-11)", () => {
     expect(previews.inputs.policies as unknown[]).toHaveLength(2);
     expect(previews.inputs.domain).toBe("*.globalhost.ai");
     expect(mcp.inputs.policies as unknown[]).toHaveLength(1);
+  });
+
+  it("gives guest hosts their own Access application, owner-only and one-time PIN only until ADR-0026 stage 2", () => {
+    const guests = one("cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication", "preview-guests");
+    expect(guests.inputs).toMatchObject({
+      domain: "*-share.globalhost.ai",
+      type: "self_hosted",
+      allowedIdps: ["00000000-0000-4000-8000-000000000001"],
+      appLauncherVisible: false,
+      sessionDuration: "24h",
+    });
+    expect(guests.inputs.policies as unknown[]).toHaveLength(1);
+    const gate = one("cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy", "preview-guests-gate");
+    // Stage 1 admits nobody but the owner: no `everyone`, no service token, no External Evaluation yet.
+    expect(gate.inputs).toMatchObject({ decision: "allow", includes: [{ email: { email: "owner@example.com" } }] });
+    expect(JSON.stringify(gate.inputs.includes)).not.toMatch(/everyone|serviceToken|externalEvaluation/);
+    // The guard still accepts only the owner application's AUD; the guest AUD isn't wired anywhere yet.
+    const service = one("gcp:cloudrunv2/service:Service", "numu-know-web-preview");
+    const guard = (service.inputs.template as { containers: Array<{ name: string; envs: Array<{ name: string; value: string }> }> }).containers.find((x) => x.name === "guard")!;
+    expect(guard.envs.map((e) => e.name)).not.toContain("GUEST_ACCESS_AUD");
   });
 
   it("points ship.<zone> at GitHub Pages, DNS only (never proxied through the preview Worker or Access)", () => {

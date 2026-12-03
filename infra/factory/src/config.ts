@@ -128,6 +128,11 @@ export const CloudflareConfigSchema = z
     teamDomain: z.string().regex(/^[a-z0-9-]+\.cloudflareaccess\.com$/),
     /** Who may open previews. */
     ownerEmails: z.array(z.email()).min(1),
+    /**
+     * The account's one-time PIN identity provider (ADR-0026 §2): the only login method on the guests' application.
+     * Read from the dashboard or API once; the Pulumi token isn't given identity-provider read access for it.
+     */
+    otpIdentityProviderId: z.uuid(),
   })
   .strict();
 export type CloudflareConfig = z.infer<typeof CloudflareConfigSchema>;
