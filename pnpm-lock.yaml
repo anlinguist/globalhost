@@ -205,7 +205,11 @@ importers:
         specifier: workspace:*
         version: link:../dispatch
 
-  packages/preview-router: {}
+  packages/preview-router:
+    devDependencies:
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/profiles/toolchains:
     dependencies:

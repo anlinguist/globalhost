@@ -2,7 +2,9 @@
 
 Cloudflare Worker that serves PR previews on `*.globalhost.ai` (ADR-0007, ARCHITECTURE §2.6). It runs on the route `*.globalhost.ai/*` behind one Cloudflare Access application, so by the time a request reaches it, Access has already authenticated the caller and added `Cf-Access-Jwt-Assertion`. The Worker only routes. The `access-guard` sidecar on Cloud Run checks that JWT again, so the `*.run.app` URL is not a way around Access.
 
-`pnpm build` emits one import-free ES module, `dist/index.js`. The Pulumi Cloudflare provider uploads that file as the Worker script (module syntax, `export default { fetch }`).
+`pnpm build` emits one import-free ES module, `dist/index.js`. The Pulumi Cloudflare provider uploads that file as the Worker script (module syntax, `export default { fetch, scheduled }`). Crypto is Web Crypto only.
+
+Guest hosts (`-share`, ADR-0026) are the exception to "only routes": there the Worker decides who gets in. See [Guest hosts](#guest-hosts-adr-0026).
 
 ## Routing
 
@@ -12,11 +14,14 @@ Only one label under `globalhost.ai` is served (Universal SSL covers one wildcar
 |---|---|
 | `<product>-<part>-pr-<n>.globalhost.ai` | `https://pr-<n>---<base host>` (the Cloud Run tagged revision) |
 | `<product>-<part>-dev.globalhost.ai` | `https://dev---<base host>` (reserved for a dev tag) |
+| `<product>-<part>-pr-<n>-share.globalhost.ai` | `https://pr-<n>---<base host>`, only for a guest with a verified share (below) |
+| `share-eval.globalhost.ai` | the External Evaluation endpoint (below), not proxied |
 | anything else: apex, `app.`, deeper levels, other shapes | 404 |
 
 - `product` is `[a-z][a-z0-9-]*`, `part` is `[a-z][a-z0-9]*` (part names have no hyphens, per `factory.yaml`), and `n` is 1 to 7 digits without a leading zero.
 - Because products can contain hyphens, the label is parsed from the right: `^(.+)-([a-z][a-z0-9]*)-pr-([1-9][0-9]{0,6})$`. `numu-know-web-pr-12` becomes product `numu-know`, part `web`, PR 12.
 - Uppercase, punycode (`xn--`), any `--`, labels over 63 characters and trailing dots are rejected.
+- `-dev-share` and any other label ending in `-share` that isn't `-pr-<n>-share` is rejected.
 
 The request is proxied with its method, streamed body and headers. The Worker then:
 
@@ -56,9 +61,9 @@ The key is `<product>-<part>`. The value is the base host of that part's `<part>
 
 Values that already contain a `---` tag are rejected. Invalid entries are dropped. If the variable is missing or isn't a JSON object, the map is empty and every request 404s, so a bad value fails closed. The map is parsed once per isolate into a `Map` of the JSON's own keys that match `<product>-<part>`, so a key like `__proto__` or `constructor` can't resolve to an inherited value.
 
-### Why there's no KV
+### Why routing needs no KV
 
-Tagged revision URLs are fixed once you know the service's base host. So the Worker can work out the origin for any PR from a static map that changes only when a product or part is added. The preview workflow doesn't write any routes, which keeps a Cloudflare API token out of product CI. Teardown is just removing the Cloud Run tag: after that, the same URL gets Cloud Run's 404.
+Tagged revision URLs are fixed once you know the service's base host. So the Worker can work out the origin for any PR from a static map that changes only when a product or part is added. The preview workflow doesn't write any routes, which keeps a Cloudflare API token out of product CI. Teardown is just removing the Cloud Run tag: after that, the same URL gets Cloud Run's 404. (The guest path reads share records from KV, but never routes from them.)
 
 ### Why the origin is validated
 
@@ -69,10 +74,77 @@ The Worker sits behind Access on a wildcard route, so anything it fetches is rea
 
 No path, port, userinfo or scheme ever comes from configuration.
 
+## Guest hosts (ADR-0026)
+
+A shared PR is also reachable at `<product>-<part>-pr-<n>-share.globalhost.ai`, behind its own static guest Access application (one-time PIN only). On such a host the Worker:
+
+1. verifies the `Cf-Access-Jwt-Assertion` JWT itself: RS256 under the team's keys (`https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, cached 5 minutes per isolate; an unknown `kid` refetches at most every 30 s, and a failed fetch isn't retried for 10 s), `iss` `https://<ACCESS_TEAM_DOMAIN>`, an `aud` that includes `GUEST_ACCESS_AUD` (so the owner application's JWT is refused here), and `exp`/`nbf` with 60 s skew. The email comes from the JWT's `email` claim, never from a header: a non-ASCII email is refused, and only ASCII letters are lowercased (so the Kelvin sign U+212A can't fold to `k`);
+2. reads `v1:<host>:<email>` from `SHARES` and verifies the record exactly as core's `verifyShareRecord` does (`packages/core/src/share.ts`; a test holds the two equal on shared vectors): the ship passkey's WebAuthn assertion (EC P-256 only, RP ID and origin `ship.globalhost.ai`, no frame, UP and UV) over the challenge recomputed from the record, the configured epoch, `exp` not passed, `iat` at most 5 minutes ahead, `exp − iat` ≤ 7 days, every host naming the record's PR and a product of the record's repo (`PREVIEW_REPOS`), the requested host among them, and the email equal to the JWT's. A verified result is cached per isolate for at most 60 s (never past `exp`); failures aren't cached;
+3. with no valid share, answers `403` with fixed text. The email is never echoed or logged;
+4. otherwise forwards exactly like an owner request to the same tagged origin, plus one header:
+
+   ```
+   x-globalhost-share: v1.<b64url(email)>.<exp>.<b64url(Ed25519 signature)>
+   ```
+
+   The signature is over `shareHopMessage(originHost, email, exp)`: the lines `globalhost-share-hop:v1`, the origin host (`pr-<n>---<service host>`), the email and `exp` (now + 60 s), joined by `\n` with no trailing newline. `access-guard` verifies it with the public half, so a guest JWT alone opens nothing on `*.run.app`, and an assertion for one revision fails on every other. Any client-sent `X-Globalhost-*` is stripped first, on every host.
+
+Owner hosts are unchanged: no JWT check, no KV read, no hop header.
+
+### Share records in KV
+
+| Key | Value | Written by |
+|---|---|---|
+| `v1:<guest host>:<email>` | JSON share record (core's `ShareRecordSchema`): `{ v: 1, epoch, repo, pr, hosts, email, iat, exp, nonce, assertion: { credentialId, authenticatorData, clientDataJSON, signature } }`, KV expiry `exp` | the MCP Worker after the owner confirms on the ship page (stage 3) |
+| `e1:<email>` | JSON array of that email's guest hosts, KV expiry the latest `exp` | the MCP Worker, after writing the records; it must merge into the existing array, never overwrite it |
+
+The `e1:` index exists only so the evaluator's login call can find an email's records without listing every key; it grants nothing by itself, because each listed host's record is verified in full.
+
+### External Evaluation (`share-eval.globalhost.ai`)
+
+The guest application's policy calls this endpoint (ADR-0026 §2, gate results). It needs a bypass Access application, like `mcp.globalhost.ai`.
+
+- `GET /keys` returns `{ keys: [<public JWK>] }`: the RS256 key from `EVAL_SIGNING_KEY`, `kid` its RFC 7638 thumbprint. Without a usable key, `503`.
+- `POST /` with `{ "token": "<Access's signed JWT>" }`: the token is verified against the team's keys (RS256, `exp`, `nbf`). An unverifiable token, or one without a string `nonce`, gets `400` and no answer. Otherwise the answer is `{ "token": <RS256 JWT { success, nonce, iat, exp: iat + 60 } with kid> }`, where `success` is true only if the call's `aud` includes `GUEST_ACCESS_AUD`, `identity.email` (lowercased) is a plain address, and:
+  - `request_url` names the application's pattern `*-share.globalhost.ai` (the login call): some host listed in `e1:<email>` has a record that passes the full check;
+  - `request_url` names a guest host (the host call): that host has a record for that email that passes the full check;
+  - anything else: false.
+
+### Hourly cleanup (`scheduled`)
+
+1. Lists every `v1:` record (paging through KV) and deletes only records that can never verify again, whatever the config: a malformed key or record, a key whose host or email isn't the record's, `expired`, `bad-times`, `too-long`, `host-wrong-pr`, and `stale-epoch` only when the record's epoch is below the configured one (the owner raised it). A record that fails for a reason a deploy could cause (`unknown-credential`, `bad-signature`, `unsupported-key-type`, `host-wrong-repo`, a lowered epoch, `iat-in-future`, ...) is kept and counted as `unverified`. The router still refuses it, so a typo in `SHIP_PASSKEYS` or `PREVIEW_REPOS` locks guests out until it's fixed, but doesn't wipe their shares. For each valid record it asks `https://pr-<n>---<service host><GUARD_HEALTH_PATH>` (default `/__guard/healthz`, at most 35 probes a run, one per origin). Only an HTTP 404 (Cloud Run's answer for a removed tag) deletes the record; any other answer or error keeps it. A circuit breaker stops a wrong base host from emptying KV: if at least 3 tags are probed and more than half answer 404, no record is deleted for a probe that run. Then each `e1:` index loses the hosts whose record is gone (deleted this run, or absent). The index is written only when a host is dropped, and it is re-read just before the write, so a host the MCP Worker merged in meanwhile survives.
+2. With `SEAT_TOKEN`, lists every Zero Trust user (`GET /accounts/<ACCOUNT_ID>/access/users`, paged) and frees the seat (`PATCH /accounts/<ACCOUNT_ID>/access/seats`, `access_seat` and `gateway_seat` false) of each seated user whose lowercased email isn't in `OWNER_EMAILS` or `KEEP_EMAILS` and who has no verified share. It skips the whole step on any error, a partial KV or users listing, a total that changes between pages, a malformed `OWNER_EMAILS`/`KEEP_EMAILS`/`ACCOUNT_ID`, or when no owner email is among the users. `SEAT_CLEANUP` is `dry-run` unless it is exactly `apply`; a dry run reports how many it would free. `SEAT_CLEANUP` governs only this step: record and index deletion (step 1) always runs.
+
+Without the record-verification bindings (`SHARES`, `SHARE_EPOCH`, `SHIP_PASSKEYS`, `PREVIEW_REPOS`) the cron deletes nothing and frees nothing. It logs one JSON line of counts, never an email or token.
+
+### Bindings
+
+All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts. A missing or malformed guest binding closes the guest path: every guest host 403s and the evaluator answers false (or 503 without its key); owner hosts are unaffected.
+
+| Binding | Kind | Value |
+|---|---|---|
+| `PREVIEW_SERVICES` | var | JSON `{ "<product>-<part>": "<base host>" }` |
+| `SHARES` | KV | the `globalhost-preview-shares` namespace |
+| `SHARE_HOP_KEY` | secret | Ed25519 private key, base64 of the PKCS#8 DER (`@pulumi/tls` `PrivateKey` `ED25519`: the PEM body of `privateKeyPemPkcs8` without its armor lines) |
+| `GUEST_ACCESS_AUD` | var | the guest Access application's AUD tag |
+| `ACCESS_TEAM_DOMAIN` | var | `<team>.cloudflareaccess.com` |
+| `SHARE_EPOCH` | var | non-negative integer; raising it ends every share |
+| `SHIP_PASSKEYS` | var | JSON array of `{ id, jwk }`, as core's `OwnerPasskeySchema` and the MCP Worker's `SHIP_PASSKEYS`; only EC P-256 keys verify |
+| `PREVIEW_REPOS` | var | JSON `{ "<product>": "<owner>/<name>" }` |
+| `EVAL_SIGNING_KEY` | secret | RS256 private key as a JWK (JSON) |
+| `OWNER_EMAILS` | var | JSON array of the owner's emails |
+| `KEEP_EMAILS` | var | JSON array of other emails never to free (optional) |
+| `SEAT_TOKEN` | secret | API token with exactly Access: Users Read and Zero Trust: Seats Write (optional) |
+| `SEAT_CLEANUP` | var | `dry-run` (default) or `apply`; seat step only |
+| `ACCOUNT_ID` | var | the Cloudflare account ID |
+| `GUARD_HEALTH_PATH` | var | optional, default `/__guard/healthz` |
+
+The cron trigger is hourly (`0 * * * *`).
+
 ## Develop
 
 ```
 pnpm --filter @globalhost/preview-router build typecheck test
 ```
 
-Tests run in Node with a fake `fetch` (`handle(request, env, fetchImpl)` is exported), with no miniflare.
+Tests run in Node with a fake `fetch` and a fake KV (`handle(request, env, fetchImpl, now)` and `runCleanup(env, fetchImpl, now)` are exported), with no miniflare. `test/core-parity.test.ts` holds the share logic equal to core's.
