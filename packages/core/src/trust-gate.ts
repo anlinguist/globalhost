@@ -29,6 +29,15 @@ export type GateDecision =
 export const isOwnerActor = (actor: { id: number; type: string }, ownerIds: readonly number[]) => actor.type === "User" && ownerIds.includes(actor.id);
 
 const FACTORY_BRANCH = /^factory\/issue-([1-9][0-9]{0,9})$/;
+/**
+ * A machine record: an HTML comment opening with `globalhost:` (`<!-- globalhost:share … -->`, `…:ship`, `…:run`). The
+ * MCP server posts these as the owner, so the sender check can't tell them from a steer. They also carry
+ * `[no-factory]`; this is defence in depth if a footer is ever dropped. Case and spacing inside the opener are
+ * tolerated; `globalhost:` in prose, or any other HTML comment, still steers.
+ */
+const MACHINE_RECORD = /<!--\s*globalhost:/i;
+/** True when a comment body holds a machine record, which the gate never treats as a steer. Writers share this. */
+export const isMachineRecord = (body: string): boolean => MACHINE_RECORD.test(body);
 
 export function gate(event: GateEvent, ownerIds: readonly number[]): GateDecision {
   const owner = ownerIds.includes(event.senderId);
@@ -45,6 +54,7 @@ export function gate(event: GateEvent, ownerIds: readonly number[]): GateDecisio
   if (body === "" || body.startsWith(">") || body.toLowerCase().includes("[no-factory]")) {
     return { action: "ignore", reason: "comment opted out of steering" };
   }
+  if (isMachineRecord(body)) return { action: "ignore", reason: "comment is a factory machine record" };
   if (!event.pullRequest) {
     // On an issue: only a reply to a plan (or to the planner's questions) does anything.
     if (!event.issue || !event.issue.labels.some((l) => (REPLAN_LABELS as readonly string[]).includes(l))) {

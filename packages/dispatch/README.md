@@ -28,7 +28,7 @@ issues.labeled / issue_comment
 |---|---|
 | An owner applies `factory:plan` | Planner run. The plan is posted as an issue comment, and the issue is labeled `factory:planned`. |
 | An owner applies `factory:build` | Builder run, which starts from the latest plan if there is one. It pushes `factory/issue-<n>`, opens a draft PR, and labels the issue `factory:in-review`. |
-| An owner comments on a `factory/*` PR | The builder's session resumes with the comment as feedback, plus a budget top-up of `limits.perRunUsd`. A comment starting with `>`, or containing `[no-factory]`, is ignored. |
+| An owner comments on a `factory/*` PR | The builder's session resumes with the comment as feedback, plus a budget top-up of `limits.perRunUsd`. A comment starting with `>`, containing `[no-factory]`, or carrying a machine record (`<!-- globalhost:` ... `-->`, as the MCP server's share and ship comments do), is ignored. |
 | An owner replies on an issue labeled `factory:planned` or `factory:blocked` | The planner's session resumes with the reply as feedback (same budget top-up) and posts a revised plan. Same opt-outs as PR steering. |
 | Anything by a non-owner | Nothing. No run and no comment. |
 
@@ -133,7 +133,7 @@ Env: `GITHUB_TOKEN`, `GITHUB_REPOSITORY`. `METRICS_DRY_RUN=1` writes nothing and
 
 `globalhost cleanup` is the factory repo's `cleanup.yml`, which runs before `nightly.yml`. `cleanup.ts` is the pure policy, with the adversarial tests; `cleanup-step.ts` does the I/O: it reads everything into a plan, checks the plan against the cap, and only then writes.
 
-It removes preview tags and authorized domains whose PR GitHub says closed over an hour ago, deletes a PR's claims a week after closing, and its ledger only if that's empty (one with a review in it stays until P2-01c sets its retention), releases review reservations over 24 hours old on closed PRs, and releases dispatch holds over 48 hours old. Any GitHub answer but a clean one keeps the thing and reports it. Over 20 changes, it changes nothing and exits 1. When the factory is paused, it only dry-runs.
+It removes preview tags and authorized domains (a PR's owner host and its guest host `<product>-<part>-pr-<n>-share.globalhost.ai`, ADR-0026 §8, one change between them) whose PR GitHub says closed over an hour ago, deletes a PR's claims a week after closing, and its ledger only if that's empty (one with a review in it stays until P2-01c sets its retention), releases review reservations over 24 hours old on closed PRs, and releases dispatch holds over 48 hours old. Any GitHub answer but a clean one keeps the thing and reports it. Over 20 changes, it changes nothing and exits 1. When the factory is paused, it only dry-runs.
 
 The output is public: PR numbers, amounts and fixed text, in the log and the job summary. A release also goes under `released` on its day's spend record, which the metrics issue reports.
 

@@ -119,7 +119,7 @@ export {
   type LabelActor,
   type LabelEvent,
 } from "./guardrail-approval.js";
-export { gate, isOwnerActor, REPLAN_LABELS, START_LABELS, type GateDecision, type GateEvent, type StartLabel } from "./trust-gate.js";
+export { gate, isMachineRecord, isOwnerActor, REPLAN_LABELS, START_LABELS, type GateDecision, type GateEvent, type StartLabel } from "./trust-gate.js";
 export { PROVENANCE_SOURCES, RunProvenanceSchema, taintAllowsAutoMerge, type ProvenanceSource, type RunProvenance } from "./provenance.js";
 export {
   ESCALATING_SECURITY_CATEGORIES,

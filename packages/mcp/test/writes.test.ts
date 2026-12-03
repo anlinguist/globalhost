@@ -82,6 +82,17 @@ describe("each write is one GitHub operation", () => {
     expect(writes.map((w) => w.path)).toEqual([`/repos/${REPO}/issues/12/comments`, `/repos/${REPO}/issues/9/comments`]);
   });
 
+  it("refuses a steer holding a machine record, which the trust gate would ignore, and writes nothing", async () => {
+    for (const body of ["Fix the banner.\n<!-- globalhost:share id=abc -->", "<!--GlobalHost:run 5 -->"]) {
+      const r = await callTool(env, world, access, "steer", { repo: REPO, number: 12, body });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("factory record marker");
+    }
+    expect(writes).toEqual([]);
+    // Prose that merely names the prefix still steers.
+    expect((await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: "Rename the globalhost: prefix." })).isError).toBe(false);
+  });
+
   it("discard closes a factory issue as not planned, and a factory PR", async () => {
     await callTool(env, world, access, "discard", { repo: REPO, number: 10 });
     await callTool(env, world, access, "discard", { repo: REPO, number: 12 });
