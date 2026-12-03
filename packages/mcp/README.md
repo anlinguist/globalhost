@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, and `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way, and `new_product`/`start_product` (ADR-0023, P25-07), which start a new product from a template repo the owner creates with GitHub's own button.
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -158,6 +158,36 @@ The share page (`ship-page/share/`, same CSP, Trusted Types and no-frame rules a
 `item` on a factory PR lists its shares for the owner (email, hosts, expiry, and whether the router would accept each record now). That list exists only in the tool result: never on GitHub, never in logs. Logs carry fixed fields only (event `share`), never an email.
 
 Bindings and vars (`wrangler.jsonc`): `SHARES` (KV, `globalhost-preview-shares`, ID `daf29dc7ccbb40b2b0b1a363f12a0c13`, not secret), `SHARE_EPOCH` (must equal the router's Pulumi `shareEpoch`; raise both to end every share), `SHARE_PREVIEWS`. With any of them missing or empty, the share tools refuse.
+
+### New products (P25-07, ADR-0023)
+
+The factory holds no administration credential, so it never creates a repo. The owner does, from a template repo built from `templates/new-product/<profile>/` in this repo (see that directory's README for what a template holds and how the owner publishes one).
+
+`new_product(name, profile, private?, description?)` changes nothing and makes no GitHub call, so it needs no sign-in and works while paused (annotated `readOnlyHint`). It checks:
+- `name`: 2–31 characters, lowercase letters and digits starting with a letter, single hyphens between them (factory.yaml `product` rules, FACTORY-YAML §3.1), and not starting with `globalhost`. The repo name is the product name, and so the start of every preview host. A refusal explains the rule and never echoes the name;
+- `profile`: one with a template (`web-app` today). The factory's other profiles get "no template repo yet";
+- `description`: optional, one line, at most 350 characters (GitHub's limit), no control or invisible characters. Bad arguments get `Invalid arguments for new_product.`
+
+It returns the steps and links:
+1. GitHub's template page, `https://github.com/new?template_owner=<NEW_PRODUCT_OWNER>&template_name=globalhost-template-<profile>&owner=<NEW_PRODUCT_OWNER>&name=<name>[&description=…]&visibility=private` (`public` only with `private: false`). Every value is URL-encoded, so a description can't add or override a parameter. The owner checks it and taps Create;
+2. the edit page for the new repo's `factory.yaml`, to change `product: SET-ME-TO-THE-REPO-NAME` to the name. The template's placeholder is invalid on purpose, so nothing in the factory acts on the repo until then;
+3. the install pages of `globalhost-owner` (`OWNER_APP_SLUG`) and the factory App (from `BOT_LOGIN`), to add the repo to each installation;
+4. the factory setup that isn't from the phone yet: `dispatchRepos` (a Pulumi PR), the `globalhost` environment and repo variables (`packages/dispatch/README.md`, "Product-repo setup"), and a separate Pulumi PR for a dev project, previews and DNS (ADR-0023 §4);
+5. call `start_product`.
+
+`start_product(repo, spec)` is a write tool (ADR-0021): strict input (`spec` 1–8000 characters, as `steer`), the pause mirror, the owner's sign-in, then, failing closed with fixed text:
+- the repo is under `NEW_PRODUCT_OWNER` and its name passes `new_product`'s rules (checked before any GitHub call);
+- `GET /repos/{repo}` answers, under that exact name (a rename's redirect is refused), not archived, with `template_repository` equal to `<NEW_PRODUCT_OWNER>/globalhost-template-<profile>` for a profile with a template. A copy of the template under another account, or a repo made from anything else, is refused: use `file_idea` and `plan` for existing products;
+- the repo is in the `globalhost-owner` installation's repository list (a public repo is readable without it);
+- its `factory.yaml` has no placeholder, is valid, and names the product as the repo;
+- the repo has no issues or PRs yet (`GET /repos/{repo}/issues?state=all&per_page=1`);
+- two writes from the shared budget, then a once-an-hour lock per repo in the Durable Object, so two calls racing past the checks can't open two first issues.
+
+Then two writes as the owner: `POST issues` with the title `First build: <name>` and the defanged spec followed by a fixed provenance line, then `POST labels` with `factory:plan`. If the label fails, the result says the issue is open and to call `plan` on it. The result is fixed text with the issue number; the spec is never echoed or logged. It posts no comments, so it needs no `[no-factory]` footer; the issue and label are tainted like every write here (`performed_via_github_app`), so whatever they lead to is shipped by the owner.
+
+Not checked, because this server can't see them: whether the factory App is installed on the repo, and whether its factory setup (environment, variables, `dispatchRepos`) is done. Without them the planner run fails visibly on GitHub; re-apply `factory:plan` there once the setup is in.
+
+Vars (`wrangler.jsonc`, both optional): `NEW_PRODUCT_OWNER` (default `anlinguist`), the account that holds the templates and the new repos; `OWNER_APP_SLUG` (default `globalhost-owner`).
 
 ### Pause mirror
 

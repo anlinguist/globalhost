@@ -1,0 +1,31 @@
+# factory.yaml — spec: https://github.com/anlinguist/globalhost/blob/main/docs/FACTORY-YAML.md
+# From the globalhost web-app template (ADR-0023). Only the default branch's copy counts, and agents can't edit it.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/anlinguist/globalhost/main/schemas/factory.schema.json
+version: 1
+# Set this to the repository's name before onboarding (new_product's steps link here). The placeholder is invalid on
+# purpose: nothing in the factory acts on this repo until it's replaced.
+product: SET-ME-TO-THE-REPO-NAME
+owners:
+  - { login: anlinguist, id: 47403803 }
+autonomy: L1
+
+git:
+  defaultBranch: main
+  baseBranch: main
+
+parts:
+  web:
+    path: .
+    profile: web-app
+    config:
+      port: 8080
+      routes: ["/"]
+    # Off until the product's dev project exists (a Pulumi PR in the factory repo, ADR-0023 §4): hosted previews need
+    # environments.dev and environments.prod here.
+    preview: { enabled: false }
+
+limits:
+  maxConcurrentBuilders: 1
+  perRunUsd: 4
+  perRunMinutes: 45
+  dailyUsd: 20

@@ -33,7 +33,7 @@ export const repoArg = z
   .regex(REPO)
   .refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes(".."), "not a repository name");
 export const numberArg = z.number().int().min(1).max(9_999_999_999);
-const text = (min: number, max: number) => z.string().min(min).max(max).regex(CLEAN, "control or invisible characters aren't allowed");
+export const text = (min: number, max: number) => z.string().min(min).max(max).regex(CLEAN, "control or invisible characters aren't allowed");
 
 export const WRITE_ARGS = {
   file_idea: z.strictObject({ repo: repoArg, title: text(1, 256).refine((t) => t.trim().length > 0 && !t.includes("\n"), "one non-empty line"), body: text(0, 8000).optional() }),
@@ -139,6 +139,15 @@ const InstallationRepos = z.object({ total_count: z.number().int(), repositories
  * must appear in the installation's repository list (user-to-server: only this App's installations).
  */
 export async function assertProduct(gh: GitHubReader, repo: string): Promise<ProductInfo> {
+  if (!(await isInstalled(gh, repo))) throw new WriteRefused("not_installed", NOT_A_PRODUCT);
+  const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
+  const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
+  if (!info) throw new WriteRefused("not_a_product", NOT_A_PRODUCT);
+  return info;
+}
+
+/** Whether the repo is in the owner's globalhost-owner installation repository list (user-to-server: this App's only). */
+export async function isInstalled(gh: GitHubReader, repo: string): Promise<boolean> {
   const want = repo.toLowerCase();
   let installed = false;
   const inst = await gh.get("/user/installations?per_page=100", Installations);
@@ -152,11 +161,7 @@ export async function assertProduct(gh: GitHubReader, repo: string): Promise<Pro
       if (batch.repositories.length < 100) break;
     }
   }
-  if (!installed) throw new WriteRefused("not_installed", NOT_A_PRODUCT);
-  const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
-  const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
-  if (!info) throw new WriteRefused("not_a_product", NOT_A_PRODUCT);
-  return info;
+  return installed;
 }
 
 const ZWJ = String.fromCharCode(0x200d);
@@ -236,9 +241,9 @@ export async function spendWrite(ctx: Ctx): Promise<void> {
   }
 }
 
-const Created = z.object({ number: z.number().int().positive() });
-const Ok = z.object({}).loose();
-const TAINT_NOTE = "Made through the MCP server, so the factory records it as tainted: whatever it leads to is shipped by the owner, never auto-merged.";
+export const Created = z.object({ number: z.number().int().positive() });
+export const Ok = z.object({}).loose();
+export const TAINT_NOTE = "Made through the MCP server, so the factory records it as tainted: whatever it leads to is shipped by the owner, never auto-merged.";
 
 export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args: Record<string, unknown>): Promise<string> {
   const repo = args.repo as string;
