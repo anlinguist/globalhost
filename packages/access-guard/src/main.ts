@@ -22,6 +22,7 @@ guard.server.listen(config.port, () => {
     upstreamPort: config.upstreamPort,
     issuer: config.issuer,
     audiences: config.audiences.length,
+    guestPath: config.guest ? "open" : "closed",
   });
 });
 

@@ -1,3 +1,5 @@
+import { createPublicKey, type KeyObject } from "node:crypto";
+
 /**
  * Startup configuration from the environment. Anything missing or malformed throws
  * ConfigError, and main.ts exits non-zero: a guard that can't say what it checks must
@@ -19,6 +21,18 @@ export interface GuardConfig {
   jwksUrl: string;
   /** Path the guard answers itself with 200, for Cloud Run probes. */
   healthPath: string;
+  /**
+   * The guest path (ADR-0026 §6). Absent means closed: only owner audiences are
+   * accepted, exactly as before the guest path existed.
+   */
+  guest?: GuestConfig;
+}
+
+export interface GuestConfig {
+  /** AUD tag of the guest Access application (`*-share.globalhost.ai`). Never one of `audiences`. */
+  audience: string;
+  /** Ed25519 public key the preview router signs hop assertions with. */
+  hopPublicKey: KeyObject;
 }
 
 export class ConfigError extends Error {
@@ -33,6 +47,38 @@ const TEAM_DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.co
 const AUD_TAG = /^[0-9a-f]{64}$/;
 // Health path: absolute, plain characters, no dot segments, no query/fragment.
 const HEALTH_PATH = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$/;
+
+// SPKI PEM, as `@pulumi/tls` `PrivateKey.publicKeyPem` writes it (ADR-0026 §7). Only
+// a PUBLIC KEY block: createPublicKey would happily derive a public key from a
+// private one, and a private hop key must never be handed to a preview's guard.
+const PUBLIC_KEY_PEM = /^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+\n-----END PUBLIC KEY-----$/;
+
+function hopPublicKey(raw: string): KeyObject {
+  const pem = raw.replace(/\r\n/g, "\n").trim();
+  if (!PUBLIC_KEY_PEM.test(pem)) throw new ConfigError("SHARE_HOP_PUBLIC_KEY must be an SPKI PEM block (-----BEGIN PUBLIC KEY-----)");
+  let key: KeyObject;
+  try {
+    key = createPublicKey({ key: pem, format: "pem" });
+  } catch {
+    throw new ConfigError("SHARE_HOP_PUBLIC_KEY does not parse as a public key");
+  }
+  if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") throw new ConfigError("SHARE_HOP_PUBLIC_KEY must be an Ed25519 key");
+  return key;
+}
+
+function guestConfig(env: NodeJS.ProcessEnv, audiences: readonly string[]): GuestConfig | undefined {
+  const aud = (env.GUEST_ACCESS_AUD ?? "").trim();
+  const key = (env.SHARE_HOP_PUBLIC_KEY ?? "").trim();
+  if (aud === "" && key === "") return undefined;
+  // Half a guest path is a misconfiguration, not a closed one: refuse to start so the
+  // owner notices, rather than quietly serving every guest a 403.
+  if (aud === "" || key === "") throw new ConfigError("GUEST_ACCESS_AUD and SHARE_HOP_PUBLIC_KEY must be set together, or neither");
+  if (!AUD_TAG.test(aud)) throw new ConfigError(`GUEST_ACCESS_AUD must be a 64-character lowercase hex AUD tag, got ${JSON.stringify(aud)}`);
+  // The guest application admits people who aren't the owner. Its AUD as an owner
+  // audience would let any guest JWT open every preview directly, with no hop assertion.
+  if (audiences.includes(aud)) throw new ConfigError("GUEST_ACCESS_AUD must not also appear in ACCESS_AUD");
+  return { audience: aud, hopPublicKey: hopPublicKey(key) };
+}
 
 function port(env: NodeJS.ProcessEnv, name: string, fallback?: number): number {
   const raw = env[name];
@@ -74,6 +120,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): GuardConfig {
     throw new ConfigError(`HEALTH_PATH must be an absolute path without dot segments, query or encoding, got ${JSON.stringify(healthPath)}`);
   }
 
+  const guest = guestConfig(env, audiences);
+
   return {
     port: listen,
     upstreamPort,
@@ -82,5 +130,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): GuardConfig {
     audiences: [...new Set(audiences)],
     jwksUrl: `https://${teamDomain}/cdn-cgi/access/certs`,
     healthPath,
+    ...(guest ? { guest } : {}),
   };
 }

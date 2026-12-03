@@ -140,7 +140,7 @@ Patterns borrowed (ADR-0001): label contract + handoff comment, fail-closed gate
 ### 2.6 Previews
 
 Defined by each profile's preview contract (PROFILES.md §2). Hosted parts deploy as a **tagged, no-traffic Cloud Run revision** (`pr-<n>`) of a single `<part>-preview` service in the product's **dev project**, with:
-- an `access-guard` ingress sidecar (`packages/access-guard`) that rejects requests without a valid Cloudflare Access JWT, so the `*.run.app` URL is not a bypass, and strips the Access credentials before the app (untrusted, agent-written code) sees the request;
+- an `access-guard` ingress sidecar (`packages/access-guard`) that rejects requests without a valid Cloudflare Access JWT, so the `*.run.app` URL is not a bypass, and strips the Access credentials before the app (untrusted, agent-written code) sees the request. It also has a guest path (ADR-0026 §6), closed unless both `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY` are set: a JWT for the guest application then passes only with the preview router's Ed25519 hop assertion for this exact revision host and the JWT's email, which is stripped before the app like every `x-globalhost-*` header;
 - dev/seed data only (never prod data, never prod credentials);
 - `min-instances=0`, `max-instances=1`.
 

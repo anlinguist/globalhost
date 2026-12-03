@@ -20,6 +20,23 @@ On every request except the health path:
 - `aud` (string or array) contains one of `ACCESS_AUD`;
 - `exp` is present and not passed, and `nbf` and `iat` (when present) are not in the future, each allowing 60 s of clock skew.
 
+An `aud` naming an owner audience is the owner path, and nothing more is checked, even if the token also names the guest audience (that extra AUD can't let through a token the owner AUD wouldn't).
+
+## Guest path (ADR-0026 §6)
+
+Closed unless both `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY` are set; with neither, the guest AUD isn't accepted at all and the guard behaves exactly as above. When open, a token whose only matching `aud` is the guest application's (`*-share.globalhost.ai`) passes only if all of these hold:
+
+- the token has a non-empty string `email` claim;
+- exactly one `X-Globalhost-Share` header, exactly `v1.<base64url email>.<exp>.<base64url signature>`: canonical unpadded base64url, the email printable ASCII (at most 254 characters), `exp` decimal Unix seconds with no sign or leading zero, a 64-byte signature, nothing else;
+- exactly one `Host`, a bare DNS name (no port: Cloud Run and the router send none), compared lowercased;
+- `exp` hasn't passed (60 s skew, as for the JWT) and is at most 120 s ahead (the router signs now + 60; the margin is for router clock skew);
+- the signature is Ed25519, under `SHARE_HOP_PUBLIC_KEY`, over the UTF-8 text `shareHopMessage(host, email, exp)`: the lines `globalhost-share-hop:v1`, the lowercased `Host`, the header's email and `exp`, joined by `\n` with no trailing newline. The preview router signs the same message for the `pr-<n>---<service host>` it calls, so a hop for one revision fails on every other (another PR, the untagged URL, another service). `packages/preview-router` keeps an import-free copy of `shareHopMessage` that must match;
+- the header's email equals the token's, both lowercased (A-Z only, so no Unicode folding).
+
+Rejections log `guest_no_email`, `guest_no_hop`, `guest_multiple_hops`, `guest_bad_hop`, `guest_bad_host`, `guest_hop_expired`, `guest_hop_too_far`, `guest_bad_hop_signature` (which includes a hop made for another host, since the header doesn't carry the host) or `guest_email_mismatch`, never the email, token or header. The header is removed before the app with every other `X-Globalhost-*` header.
+
+## Failures
+
 Failures get `403 Forbidden` with a fixed body. The reason never appears in the response. It goes to a structured JSON log line (`{"severity":"WARNING","message":"request rejected","reason":"bad_audience",...}`) that never includes the token.
 
 **Signing keys** are cached for 10 minutes. An unknown `kid` triggers a refetch (key rotation), but at most once every 30 s, and concurrent requests share one fetch, so a flood of made-up kids can't hammer the endpoint. If the keys can't be fetched, or the cache expires and the refetch fails, every request is rejected (fail closed).
@@ -66,6 +83,8 @@ Read from the environment at startup. A missing or malformed value logs one `ERR
 | `ACCESS_TEAM_DOMAIN` | yes | Zero Trust team domain, a bare host like `broken-haze-4579.cloudflareaccess.com`. The issuer is `https://<domain>`. |
 | `ACCESS_AUD` | yes | One or more comma-separated Access application AUD tags (64 hex characters). |
 | `HEALTH_PATH` | no (`/__guard/healthz`) | Absolute path without dot segments, query or percent-encoding. |
+| `GUEST_ACCESS_AUD` | no | The guest Access application's AUD tag. Set with `SHARE_HOP_PUBLIC_KEY` or not at all; must not appear in `ACCESS_AUD` (that would let any signed-in guest open every preview directly). |
+| `SHARE_HOP_PUBLIC_KEY` | no | The router's hop key: an Ed25519 public key as one SPKI PEM block (`-----BEGIN PUBLIC KEY-----`, as `@pulumi/tls` `publicKeyPem` writes it). Base64 DER, private keys and other key types are refused at startup. |
 
 On `SIGTERM` the guard stops accepting connections, lets in-flight requests finish for up to 8 s (Cloud Run allows 10 s), then closes what's left.
 

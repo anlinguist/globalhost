@@ -1,17 +1,22 @@
 /**
  * The guard server: answer the health path itself, require a valid Access JWT on
- * everything else, and stream authorized requests to the app on 127.0.0.1.
+ * everything else, and stream authorized requests to the app on 127.0.0.1. A JWT for
+ * the guest application also needs the router's hop assertion (share-hop.ts).
  */
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { pipeline } from "node:stream";
 import type { GuardConfig } from "./config.js";
 import { JwksCache, type KeySource } from "./jwks.js";
-import { verifyAccessJwt } from "./jwt.js";
+import { claimAudiences, verifyAccessJwt } from "./jwt.js";
 import { silentLogger, type Logger } from "./log.js";
+import { checkGuestRequest, SHARE_HOP_HEADER } from "./share-hop.js";
 
 export const TOKEN_HEADER = "cf-access-jwt-assertion";
-/** Header namespace reserved for the factory; clients can't set it. */
+/**
+ * Header namespace reserved for the factory; clients can't set it. This is also what
+ * keeps the guest path's `X-Globalhost-Share` hop assertion away from the app.
+ */
 const RESERVED_PREFIX = "x-globalhost-";
 
 // RFC 9110 §7.6.1 connection-specific fields, plus the legacy ones proxies drop.
@@ -128,7 +133,11 @@ export function rewriteSetCookie(value: string): string | undefined {
 
 function upstreamRequestHeaders(req: IncomingMessage): string[] {
   const headers = filterRaw(req.rawHeaders, connectionTokens(req.headers.connection), (lower, value) => {
-    if (lower.startsWith(RESERVED_PREFIX) || lower.startsWith(ACCESS_HEADER_PREFIX) || lower === "x-forwarded-host") return undefined;
+    // CGI-style stacks (WSGI, Rack, PHP) map `X_Globalhost_Share` and `X-Globalhost-Share` to the same variable, so
+    // underscore spellings of the reserved names are dropped too: a guest must not be able to pose as the owner to an
+    // app that trusts `HTTP_CF_ACCESS_AUTHENTICATED_USER_EMAIL`.
+    const name = lower.replace(/_/g, "-");
+    if (name.startsWith(RESERVED_PREFIX) || name.startsWith(ACCESS_HEADER_PREFIX) || name === "x-forwarded-host") return undefined;
     if (lower === "cookie") return stripAccessCookie(value);
     return value;
   });
@@ -154,6 +163,10 @@ export function createGuard(config: GuardConfig, opts: GuardOptions = {}): Guard
   const upstreamHost = opts.upstreamHost ?? "127.0.0.1";
   const upstreamTimeoutMs = opts.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
   const agent = new http.Agent({ keepAlive: true });
+  const now = opts.now ?? (() => Date.now() / 1000);
+  // The guest AUD is accepted at all only when the guest path is configured; a guest
+  // JWT then still has to pass checkGuestRequest below.
+  const acceptedAudiences = config.guest ? [...config.audiences, config.guest.audience] : config.audiences;
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? "";
@@ -181,7 +194,7 @@ export function createGuard(config: GuardConfig, opts: GuardOptions = {}): Guard
         ? ({ ok: false, reason: "multiple_tokens" } as const)
         : await verifyAccessJwt(tokens?.[0], {
             issuer: config.issuer,
-            audiences: config.audiences,
+            audiences: acceptedAudiences,
             keys,
             now: opts.now,
           });
@@ -189,6 +202,33 @@ export function createGuard(config: GuardConfig, opts: GuardOptions = {}): Guard
       log("WARNING", "request rejected", { reason: result.reason, method: req.method });
       deny(res, 403, "Forbidden\n");
       return;
+    }
+
+    // An owner audience means the owner path, exactly as before the guest path existed,
+    // even if the token also names the guest audience. That is safe: the owner AUD alone
+    // already passes, so an extra guest AUD can't let through a token that would
+    // otherwise fail. It only means Cloudflare signed this token for the owner
+    // application, whose policy admitted the holder.
+    const auds = claimAudiences(result.claims);
+    if (!auds.some((a) => config.audiences.includes(a))) {
+      // Only the guest AUD can be left (verifyAccessJwt matched one of acceptedAudiences),
+      // and that only when the guest path is configured.
+      const guest = config.guest;
+      const check = guest
+        ? checkGuestRequest({
+            hops: req.headersDistinct[SHARE_HOP_HEADER],
+            hosts: req.headersDistinct.host,
+            claims: result.claims,
+            publicKey: guest.hopPublicKey,
+            now: now(),
+          })
+        : ({ ok: false, reason: "bad_audience" } as const);
+      if (!check.ok) {
+        // The reason code only: never the email, the token or the hop header.
+        log("WARNING", "request rejected", { reason: check.reason, method: req.method });
+        deny(res, 403, "Forbidden\n");
+        return;
+      }
     }
     if (req.destroyed) return;
 
