@@ -217,16 +217,18 @@ export const FactoryConfigSchema = z
       .regex(/^[a-z0-9-]+-docker\.pkg\.dev\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+@sha256:[a-f0-9]{64}$/)
       .optional(),
     /**
-     * Rollout flag (ADR-0026 stage 2, README "Preview sharing"): when true, the guests' Access policy admits a guest
-     * only through the router's External Evaluation, and the router and guards get the guest path's keys and bindings.
-     * Off, the guest application stays owner-only and nothing below is used.
+     * Rollout flag (ADR-0026 stage 2, README "Preview sharing"). `off`: nothing below is used. `router`: the keys, the
+     * KV namespace, the evaluator's bypass, every router binding, the cron and the guards' guest settings, while the
+     * guests' policy stays owner-only. `on`: also the guests' policy admits a guest only through External Evaluation.
+     * Two steps because the policy can't wait on the router script (a cycle through the guest application's AUD), so
+     * `router` must be applied, and `https://share-eval.<zone>/keys` seen serving a JWKS, before `on`.
      */
-    previewSharing: z.boolean().default(false),
+    previewSharing: z.enum(["off", "router", "on"]).default("off"),
     /** The router's share epoch (ADR-0026 §4): raising it ends every share at once. */
     shareEpoch: z.number().int().nonnegative().max(1_000_000).default(1),
     /**
      * The ship passkey public keys the router verifies share records against: the same JSON array as the MCP Worker's
-     * `SHIP_PASSKEYS` (packages/mcp/wrangler.jsonc). Public keys, so not secret. Required when previewSharing is true.
+     * `SHIP_PASSKEYS` (packages/mcp/wrangler.jsonc). Public keys, so not secret. Required unless previewSharing is off.
      */
     shipPasskeys: z.array(OwnerPasskeySchema).min(1).max(5).optional(),
     /** Seat cleanup (ADR-0026 §9): `dry-run` logs what it would free; `apply` frees. Record cleanup always runs. */
@@ -313,7 +315,7 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   if (config.previews.length > 0 && config.previewActorIds.length === 0) {
     throw new Error("previews need previewActorIds (the owner and the factory bot)");
   }
-  if (config.previewSharing) {
+  if (config.previewSharing !== "off") {
     // Each of these would deploy a guest path that can never admit anyone, or (the guard) one that ignores it.
     if (!config.shipPasskeys) {
       throw new Error("previewSharing needs shipPasskeys: the same JSON array as SHIP_PASSKEYS in packages/mcp/wrangler.jsonc");

@@ -118,13 +118,48 @@ export interface PreviewInputs {
   previewSeatToken?: pulumi.Input<string>;
 }
 
-interface Sharing {
+export interface Sharing {
   kvNamespaceId: pulumi.Output<string>;
   hopPrivateKey: pulumi.Output<string>;
   hopPublicKeyPem: pulumi.Output<string>;
   evalPrivateJwk: pulumi.Output<string>;
   evaluateUrl: pulumi.Output<string>;
   keysUrl: pulumi.Output<string>;
+}
+
+/**
+ * The router's guest-path bindings (packages/preview-router README, Bindings). Keys, emails and the seat token are
+ * secret_text and Pulumi secrets whatever their source, so none is ever stored or shown in plain text.
+ */
+export function routerGuestBindings(a: {
+  config: FactoryConfig;
+  cf: pulumi.Output<CloudflareConfig>;
+  guestAud: pulumi.Input<string>;
+  sharing: Pick<Sharing, "kvNamespaceId" | "hopPrivateKey" | "evalPrivateJwk">;
+  keepEmails?: pulumi.Input<string[]>;
+  seatToken?: pulumi.Input<string>;
+}) {
+  const { config, cf: c, sharing } = a;
+  const repos = Object.fromEntries(config.previews.map((p) => [p.product, p.repo.name]));
+  const plain = (name: string, text: pulumi.Input<string>) => ({ type: "plain_text", name, text });
+  const secret = (name: string, text: pulumi.Input<string>) => ({ type: "secret_text", name, text: pulumi.secret(text) });
+  return [
+    { type: "kv_namespace", name: "SHARES", namespaceId: sharing.kvNamespaceId },
+    secret("SHARE_HOP_KEY", sharing.hopPrivateKey),
+    plain("GUEST_ACCESS_AUD", a.guestAud),
+    plain("ACCESS_TEAM_DOMAIN", c.teamDomain),
+    plain("SHARE_EPOCH", String(config.shareEpoch)),
+    plain("SHIP_PASSKEYS", JSON.stringify(config.shipPasskeys)),
+    plain("PREVIEW_REPOS", JSON.stringify(repos)),
+    secret("EVAL_SIGNING_KEY", sharing.evalPrivateJwk),
+    // Emails are kept out of the repo and out of the dashboard's plain view.
+    secret("OWNER_EMAILS", c.ownerEmails.apply((e) => JSON.stringify(e))),
+    secret("KEEP_EMAILS", pulumi.output(a.keepEmails ?? []).apply((e) => JSON.stringify(e))),
+    ...(a.seatToken !== undefined ? [secret("SEAT_TOKEN", a.seatToken)] : []),
+    plain("SEAT_CLEANUP", config.previewSeatCleanup),
+    plain("ACCOUNT_ID", c.accountId),
+    plain("GUARD_HEALTH_PATH", GUARD_HEALTH_PATH),
+  ];
 }
 
 export function createPreviews({
@@ -139,7 +174,7 @@ export function createPreviews({
   previewSeatToken,
 }: PreviewInputs) {
   const { project, region } = config;
-  if (config.previewSharing && !cf) throw new Error("previewSharing needs the cloudflare config: the guest path lives on the edge");
+  if (config.previewSharing !== "off" && !cf) throw new Error("previewSharing needs the cloudflare config: the guest path lives on the edge");
   const labels = { system: "globalhost", "managed-by": "pulumi" };
 
   // ── Factory: access-guard image registry + its publisher ──────────────────────────────────────────
@@ -224,7 +259,16 @@ export function createPreviews({
       compatibilityDate: "2026-10-01",
       bindings: [
         { type: "plain_text", name: "PREVIEW_SERVICES", text: services },
-        ...(sharing ? guestBindings(cf, edge.guestAud, sharing) : []),
+        ...(sharing
+          ? routerGuestBindings({
+              config,
+              cf,
+              guestAud: edge.guestAud,
+              sharing,
+              ...(previewSeatKeepEmails ? { keepEmails: previewSeatKeepEmails } : {}),
+              ...(previewSeatToken !== undefined ? { seatToken: previewSeatToken } : {}),
+            })
+          : []),
       ],
       // Guest requests carry a guest's Access JWT and email: with sharing on, invocation logs (request metadata) are
       // off so they're never stored; the router's own log lines carry counts and hosts only (ADR-0026, Consequences).
@@ -253,30 +297,6 @@ export function createPreviews({
     previewProjectNumbers: pulumi.all(products.map((x) => x.projectNumber)),
     previewSharesKvNamespaceId: edge?.sharing?.kvNamespaceId,
   };
-
-  /** The router's guest-path bindings (packages/preview-router README, Bindings). Keys and emails are secret_text. */
-  function guestBindings(c: pulumi.Output<CloudflareConfig>, guestAud: pulumi.Output<string>, sharing: Sharing) {
-    const repos = Object.fromEntries(config.previews.map((p) => [p.product, p.repo.name]));
-    const plain = (name: string, text: pulumi.Input<string>) => ({ type: "plain_text", name, text });
-    const secret = (name: string, text: pulumi.Input<string>) => ({ type: "secret_text", name, text: pulumi.secret(text) });
-    return [
-      { type: "kv_namespace", name: "SHARES", namespaceId: sharing.kvNamespaceId },
-      secret("SHARE_HOP_KEY", sharing.hopPrivateKey),
-      plain("GUEST_ACCESS_AUD", guestAud),
-      plain("ACCESS_TEAM_DOMAIN", c.teamDomain),
-      plain("SHARE_EPOCH", String(config.shareEpoch)),
-      plain("SHIP_PASSKEYS", JSON.stringify(config.shipPasskeys)),
-      plain("PREVIEW_REPOS", JSON.stringify(repos)),
-      secret("EVAL_SIGNING_KEY", sharing.evalPrivateJwk),
-      // Emails are kept out of the repo and out of the dashboard's plain view.
-      secret("OWNER_EMAILS", c.ownerEmails.apply((e) => JSON.stringify(e))),
-      secret("KEEP_EMAILS", pulumi.output(previewSeatKeepEmails ?? []).apply((e) => JSON.stringify(e))),
-      ...(previewSeatToken !== undefined ? [secret("SEAT_TOKEN", previewSeatToken)] : []),
-      plain("SEAT_CLEANUP", config.previewSeatCleanup),
-      plain("ACCOUNT_ID", c.accountId),
-      plain("GUARD_HEALTH_PATH", GUARD_HEALTH_PATH),
-    ];
-  }
 
   function createEdge(c: pulumi.Output<CloudflareConfig>) {
     // Proxied wildcard with no real origin: the Worker route answers every request.
@@ -359,13 +379,14 @@ export function createPreviews({
     // alone, so nobody else can sign in (no strangers, no seats) until stage 2's External Evaluation
     // replaces it, and the router still refuses every -share host. The one-time PIN is the only login method here;
     // the account's existing one is named in config (Cloudflare allows one per account), and the owner application keeps its own.
-    // With previewSharing (ADR-0026 stage 2) the gate admits anyone the router's External Evaluation says has a valid
-    // share: the login call passes only for an email with some valid share, the host call only for that host's. The
-    // router and guard check every request again. Off, it stays stage 1's owner-only policy, unchanged.
-    const sharing = config.previewSharing ? createSharing(c) : undefined;
+    // With previewSharing `on` (ADR-0026 stage 2) the gate admits anyone the router's External Evaluation says has a
+    // valid share: the login call passes only for an email with some valid share, the host call only for that host's.
+    // The router and guard check every request again. `off` and `router` keep stage 1's owner-only policy, unchanged:
+    // `router` deploys the evaluator first, so the policy never names one that isn't answering yet.
+    const sharing = config.previewSharing !== "off" ? createSharing(c) : undefined;
     const guestGate = new cloudflare.ZeroTrustAccessPolicy(
       "preview-guests-gate",
-      sharing
+      sharing && config.previewSharing === "on"
         ? {
             accountId: c.accountId,
             name: "globalhost previews: guests (External Evaluation)",
@@ -432,8 +453,8 @@ export function createPreviews({
       policies: [{ id: bypass.id, precedence: 1 }],
     });
     // The policy names the evaluator only once its bypass and the KV namespace exist. It can't also wait for the router
-    // script: the script needs the guest application's AUD, and that application needs this policy (a cycle). Until the
-    // script carries EVAL_SIGNING_KEY the evaluator answers 503, so Access refuses every guest sign-in: closed, not open.
+    // script: the script needs the guest application's AUD, and that application needs this policy (a cycle). Hence
+    // the two-step flag: `router` deploys the script with EVAL_SIGNING_KEY before `on` points the policy at it.
     const host = pulumi.all([bypassApp.id, kv.id, c.zone]).apply(([, , zone]) => `${SHARE_EVAL_LABEL}.${zone}`);
     return {
       kvNamespaceId: kv.id,

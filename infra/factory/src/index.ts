@@ -51,7 +51,7 @@ const config = parseFactoryConfig({
   ...(cfg.getObject("tokenBroker") ? { tokenBroker: cfg.getObject("tokenBroker") } : {}),
   removeDirectAppKeyAccess: cfg.getBoolean("removeDirectAppKeyAccess") ?? false,
   ...(cfg.get("bucketPrincipals") ? { bucketPrincipals: cfg.get("bucketPrincipals") } : {}),
-  previewSharing: cfg.getBoolean("previewSharing") ?? false,
+  ...(cfg.get("previewSharing") ? { previewSharing: cfg.get("previewSharing") } : {}),
   ...(cfg.getNumber("shareEpoch") !== undefined ? { shareEpoch: cfg.getNumber("shareEpoch") } : {}),
   ...(cfg.getObject("shipPasskeys") ? { shipPasskeys: cfg.getObject("shipPasskeys") } : {}),
   ...(cfg.get("previewSeatCleanup") ? { previewSeatCleanup: cfg.get("previewSeatCleanup") } : {}),

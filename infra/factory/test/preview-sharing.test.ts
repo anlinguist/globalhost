@@ -5,6 +5,7 @@ import * as pulumi from "@pulumi/pulumi";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseFactoryConfig, type FactoryConfigInput } from "../src/config.js";
 import { createFactory } from "../src/factory.js";
+import { routerGuestBindings } from "../src/previews.js";
 import { evalKeyForRouter, hopKeyForRouter } from "../src/sharing.js";
 
 interface Registered {
@@ -103,7 +104,16 @@ const BASE: FactoryConfigInput = {
   previewActorIds: ["47403803", "350478808"],
   accessGuardImage: GUARD_IMAGE,
 };
-const SHARING: Partial<FactoryConfigInput> = { previewSharing: true, shipPasskeys: [PASSKEY] };
+const SHARING: Partial<FactoryConfigInput> = { previewSharing: "on", shipPasskeys: [PASSKEY] };
+const ROUTER_ONLY: Partial<FactoryConfigInput> = { previewSharing: "router", shipPasskeys: [PASSKEY] };
+const OWNER_ONLY_GATE = {
+  accountId: "c".repeat(32),
+  name: "globalhost previews: guests (stage 1, owner only)",
+  decision: "allow",
+  includes: [{ email: { email: "owner@example.com" } }],
+  requires: [],
+  sessionDuration: "24h",
+};
 
 async function run(patch: Partial<FactoryConfigInput>, extra: { keep?: string[]; seatToken?: string } = {}): Promise<Registered[]> {
   resources = [];
@@ -149,15 +159,7 @@ describe("previewSharing off (today's stack)", () => {
   }, 30_000);
 
   it("keeps the guests' gate owner-only with no requirement", () => {
-    const gate = one(rs, T.policy, "preview-guests-gate");
-    expect(gate.inputs).toEqual({
-      accountId: "c".repeat(32),
-      name: "globalhost previews: guests (stage 1, owner only)",
-      decision: "allow",
-      includes: [{ email: { email: "owner@example.com" } }],
-      requires: [],
-      sessionDuration: "24h",
-    });
+    expect(one(rs, T.policy, "preview-guests-gate").inputs).toEqual(OWNER_ONLY_GATE);
   });
 
   it("creates no keys, KV, cron or evaluator bypass, and binds only the service map", () => {
@@ -170,6 +172,68 @@ describe("previewSharing off (today's stack)", () => {
 
   it("gives the guard no guest settings", () => {
     expect(guardEnvs(rs).map((e) => e.name)).toEqual(["UPSTREAM_PORT", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "HEALTH_PATH"]);
+  });
+});
+
+describe("previewSharing off, with the other sharing settings present", () => {
+  it("still adds nothing: no SEAT_TOKEN, no guest bindings, the gate unchanged", async () => {
+    const rs = await run({ shipPasskeys: [PASSKEY], shareEpoch: 2, previewSeatCleanup: "apply" }, { keep: ["friend@example.com"], seatToken: "seat-token" });
+    expect(bindings(rs).map((b) => b.name)).toEqual(["PREVIEW_SERVICES"]);
+    expect(one(rs, T.policy, "preview-guests-gate").inputs).toEqual(OWNER_ONLY_GATE);
+    expect(rs.filter((r) => r.type === T.key || r.type === T.kv || r.type === T.cron)).toEqual([]);
+    expect(guardEnvs(rs).map((e) => e.name)).not.toContain("GUEST_ACCESS_AUD");
+  }, 30_000);
+});
+
+describe("previewSharing router (step A)", () => {
+  let rs: Registered[];
+  beforeAll(async () => {
+    rs = await run(ROUTER_ONLY);
+  }, 30_000);
+
+  it("deploys the router side, the evaluator's bypass and the guard settings", () => {
+    expect(bindings(rs).map((b) => b.name)).toEqual(expect.arrayContaining(["SHARES", "SHARE_HOP_KEY", "EVAL_SIGNING_KEY", "GUEST_ACCESS_AUD"]));
+    expect(one(rs, T.cron, "preview-router-cron").inputs.schedules).toEqual([{ cron: "0 * * * *" }]);
+    expect(one(rs, T.app, "share-eval").inputs.domain).toBe("share-eval.globalhost.ai");
+    expect(guardEnvs(rs).map((e) => e.name)).toEqual(expect.arrayContaining(["GUEST_ACCESS_AUD", "SHARE_HOP_PUBLIC_KEY"]));
+  });
+
+  it("keeps the guests' gate exactly owner-only, so the policy never names an evaluator that isn't live", () => {
+    expect(one(rs, T.policy, "preview-guests-gate").inputs).toEqual(OWNER_ONLY_GATE);
+  });
+});
+
+describe("previewSharing keeps keys and emails secret", () => {
+  // Every input here is plain, so only routerGuestBindings' own pulumi.secret can make a value secret. (The registered
+  // inputs can't show this: Pulumi lifts any nested secret to the whole bindings list.)
+  const cf = pulumi.output({
+    accountId: "c".repeat(32),
+    zoneId: "d".repeat(32),
+    zone: "globalhost.ai",
+    teamDomain: "team.cloudflareaccess.com",
+    ownerEmails: ["owner@example.com"],
+    otpIdentityProviderId: "00000000-0000-4000-8000-000000000001",
+  });
+  const list = routerGuestBindings({
+    config: parseFactoryConfig({ ...BASE, ...SHARING }),
+    cf,
+    guestAud: GUEST_AUD,
+    sharing: { kvNamespaceId: pulumi.output(KV_ID), hopPrivateKey: pulumi.output("hop"), evalPrivateJwk: pulumi.output("{}") },
+    keepEmails: ["friend@example.com"],
+    seatToken: "seat-token",
+  });
+  const secret = (name: string) => {
+    const b = list.find((x) => x.name === name) as { text: pulumi.Input<string> };
+    return pulumi.isSecret(pulumi.output(b.text));
+  };
+
+  it.each(["SHARE_HOP_KEY", "EVAL_SIGNING_KEY", "OWNER_EMAILS", "KEEP_EMAILS", "SEAT_TOKEN"])("marks %s as a Pulumi secret", async (name) => {
+    expect(await secret(name)).toBe(true);
+  });
+
+  it("detects a value that isn't secret (control)", async () => {
+    expect(await secret("PREVIEW_REPOS")).toBe(false);
+    expect(await secret("ACCOUNT_ID")).toBe(false);
   });
 });
 
@@ -293,8 +357,9 @@ describe("previewSharing on, with the seat settings", () => {
 
 describe("previewSharing config checks", () => {
   it.each([
-    ["no shipPasskeys", { previewSharing: true }],
-    ["no EC P-256 passkey", { previewSharing: true, shipPasskeys: [{ id: PASSKEY.id, jwk: { kty: "OKP" as const, crv: "Ed25519" as const, x: "x".repeat(43) } }] }],
+    ["no shipPasskeys", { previewSharing: "on" }],
+    ["no shipPasskeys (router)", { previewSharing: "router" }],
+    ["no EC P-256 passkey", { previewSharing: "on", shipPasskeys: [{ id: PASSKEY.id, jwk: { kty: "OKP" as const, crv: "Ed25519" as const, x: "x".repeat(43) } }] }],
     ["no guard image", { ...SHARING, accessGuardImage: undefined }],
     ["no previews", { ...SHARING, previews: [], previewActorIds: [] }],
     ["an uppercase repo the router would drop", { ...SHARING, previews: [{ ...BASE.previews![0]!, repo: { ...NUMU, name: "anlinguist/Numu-Know" } }] }],
@@ -305,13 +370,15 @@ describe("previewSharing config checks", () => {
   });
 
   it("names shipPasskeys when it is missing", () => {
-    expect(() => parseFactoryConfig({ ...BASE, previewSharing: true })).toThrow(/shipPasskeys/);
+    expect(() => parseFactoryConfig({ ...BASE, previewSharing: "on" })).toThrow(/shipPasskeys/);
   });
 
   it.each([
     ["a malformed passkey", { shipPasskeys: [{ id: "x", jwk: {} }] }],
     ["a negative epoch", { shareEpoch: -1 }],
     ["an unknown seat mode", { previewSeatCleanup: "yes" }],
+    ["a boolean sharing flag", { previewSharing: true }],
+    ["an unknown sharing mode", { previewSharing: "guests" }],
   ])("rejects %s", (_n, patch) => {
     expect(() => parseFactoryConfig({ ...BASE, ...patch })).toThrow();
   });
