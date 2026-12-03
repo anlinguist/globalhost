@@ -69,7 +69,7 @@ config:
       defaultBranch: main
   # Whose pull_request events get preview credentials: the owner (anlinguist) and the factory App's bot user.
   globalhost-factory:previewActorIds: ["47403803", "350478808"]
-  # Published by access-guard-image.yml on main (2b285c9); change only by PR.
+  # Published by access-guard-image.yml on main (5d9daf1, the #95 merge); change only by PR.
   globalhost-factory:accessGuardImage: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/access-guard@sha256:e88b4b477484e06c67c5acb5d0d5393f0df8fe656524771b36585bd274000a88
   # Published by token-broker-image.yml on main (1e2fee0); change only by PR. ADR-0022 §2 rollout step 3.
   globalhost-factory:tokenBroker:
