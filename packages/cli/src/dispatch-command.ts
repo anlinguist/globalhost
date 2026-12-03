@@ -97,7 +97,7 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       return 0;
     }
     if (argv[1] === "tests-first" && argv.length === 2) {
-      // P2-02, ADR-0027: the job's conclusion is the globalhost/tests-first check; any finding but a pass is red.
+      // P2-02, ADR-0029: the job's conclusion is the globalhost/tests-first check; any finding but a pass is red.
       const out = await testsFirstStep({ env, log, registry: deps.registry, profiles: deps.profiles });
       log(`tests-first: ${out.report.code}`);
       return testsFirstExitCode(out.report.code);

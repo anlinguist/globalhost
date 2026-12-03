@@ -1,4 +1,4 @@
-// `globalhost dispatch tests-first` (P2-02, ADR-0027) against real git histories in temp repos. The fixture profile's
+// `globalhost dispatch tests-first` (P2-02, ADR-0029) against real git histories in temp repos. The fixture profile's
 // test command is a tiny shell runner, so these tests exercise the real git reads, worktree and process handling
 // without naming a test framework.
 import { execFileSync } from "node:child_process";

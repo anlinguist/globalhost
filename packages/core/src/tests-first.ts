@@ -1,4 +1,4 @@
-// Acceptance-tests-first (P2-02, ADR-0027): the builder's first commit on a factory branch holds only tests, and those
+// Acceptance-tests-first (P2-02, ADR-0029): the builder's first commit on a factory branch holds only tests, and those
 // tests fail on the PR's merge base and pass on the PR head. Trusted code checks it, not the agent: the
 // installed `globalhost-tests-first.yml` job (no secrets, `contents: read`) runs `globalhost dispatch tests-first`.
 //
@@ -245,7 +245,7 @@ export function renderTestsFirstReport(report: TestsFirstReport): string {
     lines.push("", ...shown.map((p) => `- \`${p}\``));
     if (all.length > shown.length) lines.push(`- and ${all.length - shown.length} more`);
   }
-  if (!ok) lines.push("", "This check reports; it doesn't block merging (ADR-0027).");
+  if (!ok) lines.push("", "This check reports; it doesn't block merging (ADR-0029).");
   return `${lines.join("\n")}\n`;
 }
 

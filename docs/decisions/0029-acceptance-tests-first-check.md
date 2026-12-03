@@ -1,4 +1,4 @@
-# ADR-0027: Trusted code checks acceptance-tests-first, in a credential-free CI job
+# ADR-0029: Trusted code checks acceptance-tests-first, in a credential-free CI job
 
 - Status: proposed
 - Date: 2026-12-03

@@ -65,7 +65,7 @@ export interface VerifyStep {
 }
 
 /**
- * How the acceptance-tests-first check (P2-02, ADR-0027) runs a part. Built from the part's config (owner-authored) and
+ * How the acceptance-tests-first check (P2-02, ADR-0029) runs a part. Built from the part's config (owner-authored) and
  * detection at the PR's base commit, never from the PR head.
  */
 export interface TestsFirstSpec {

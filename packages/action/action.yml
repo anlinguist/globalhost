@@ -24,7 +24,7 @@
 #                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
 #                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
 #                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
-#   tests-first    globalhost-tests-first.yml (P2-02, ADR-0027): the acceptance-tests-first check on a factory PR. Runs PR
+#   tests-first    globalhost-tests-first.yml (P2-02, ADR-0029): the acceptance-tests-first check on a factory PR. Runs PR
 #                  code, so give it no token, secret or environment: it reads the full-history checkout in
 #                  GITHUB_WORKSPACE, GLOBALHOST_PR_BASE_SHA / GLOBALHOST_PR_HEAD_SHA, and GLOBALHOST_PRODUCT_PATH (the
 #                  PATH the product's tests run with). Exits non-zero on any finding but a pass.

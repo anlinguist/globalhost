@@ -1,4 +1,4 @@
-// `globalhost dispatch tests-first` (P2-02, ADR-0027): checks that a factory PR's first commit holds only tests that
+// `globalhost dispatch tests-first` (P2-02, ADR-0029): checks that a factory PR's first commit holds only tests that
 // fail on the PR's merge base, and that the PR head still has them and passes them. Runs in the installed
 // `globalhost-tests-first.yml` job, which has no secrets, no environment and a `contents: read` token it never hands
 // to this step: the commands it runs are agent-written code.
@@ -9,7 +9,7 @@
 // they produce. Reports are fixed text plus safePath'd paths (core: tests-first.ts). The test command is the text the
 // profile resolved at the base, so the head can't redefine it; what it runs (runner config, imports) is the head's.
 //
-// It reports and doesn't block (ADR-0027): the job's conclusion is the check, and no ruleset requires it yet.
+// It reports and doesn't block (ADR-0029): the job's conclusion is the check, and no ruleset requires it yet.
 import { spawn } from "node:child_process";
 import { mkdtemp, stat, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

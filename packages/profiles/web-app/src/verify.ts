@@ -66,7 +66,7 @@ export function verifySteps(part: PartCtx<WebAppConfig, WebAppDetection>): Verif
 }
 
 /**
- * Test files for the acceptance-tests-first check (P2-02, ADR-0027): what a builder's first commit may touch.
+ * Test files for the acceptance-tests-first check (P2-02, ADR-0029): what a builder's first commit may touch.
  * Part-relative. Co-located `*.test.*` / `*.spec.*` files, `__tests__`, `__mocks__` and `__snapshots__` directories,
  * and `test/`, `tests/` and `e2e/` directories at any depth (test fixtures belong inside one of these).
  */
@@ -85,7 +85,7 @@ export const WEB_APP_TEST_GLOBS = [
  * The tests-first check runs the part's `test` script after the usual install. Not as `<pm> run test`, which would read
  * the PR head's package.json in the head phase (a head could redefine `test` as `true`): the script's text as detected
  * at the base commit, with the part's and each ancestor's `node_modules/.bin` first on PATH, as a package manager's
- * `run` does. What that text calls (a runner config, another script) still comes from the tree under test (ADR-0027).
+ * `run` does. What that text calls (a runner config, another script) still comes from the tree under test (ADR-0029).
  * A part without a `test` script has nothing to check. The Playwright smoke step isn't run: it needs a build and a
  * server.
  */

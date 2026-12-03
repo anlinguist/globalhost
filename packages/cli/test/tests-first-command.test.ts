@@ -1,4 +1,4 @@
-// `globalhost dispatch tests-first` (P2-02, ADR-0027): the job's conclusion is the check, so the exit code must be 0
+// `globalhost dispatch tests-first` (P2-02, ADR-0029): the job's conclusion is the check, so the exit code must be 0
 // only for a pass or nothing to check.
 import { describe, expect, it, vi } from "vitest";
 import { TESTS_FIRST_CODES } from "@globalhost/core";
