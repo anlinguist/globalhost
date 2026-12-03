@@ -845,7 +845,7 @@ describe("reviewStep: an owner's factory:review", () => {
   });
 });
 
-describe("reviewStep: push notifications (ADR-0027)", () => {
+describe("reviewStep: push notifications (ADR-0031)", () => {
   const ON = { GLOBALHOST_NOTIFY_URL: "https://mcp.example", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "b" };
 
   it("announces a posted review with its verdict and nothing else, after posting it", async () => {

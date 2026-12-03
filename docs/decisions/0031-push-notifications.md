@@ -1,4 +1,4 @@
-# ADR-0027: Push notifications to the owner's phone
+# ADR-0031: Push notifications to the owner's phone
 
 - Status: proposed
 - Date: 2026-12-03

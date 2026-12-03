@@ -1,4 +1,4 @@
-// Push notifications to the owner's phone (ADR-0027): after the publisher posts a plan or opens or updates a PR, the
+// Push notifications to the owner's phone (ADR-0031): after the publisher posts a plan or opens or updates a PR, the
 // reviewer posts a review, the observer reports a release, or a run fails, the job asks the MCP Worker's /notify to
 // send one. Off unless the repo variable GLOBALHOST_NOTIFY_URL is set (the installed workflows pass it through), so
 // nothing changes until the owner enables it.
@@ -18,7 +18,7 @@ export type NotifyOutcome = "off" | "skipped" | "sent" | "failed";
 export interface NotifyOptions {
   env: Env;
   log: (line: string) => void;
-  /** factory.yaml `notifications`: a tier set to `none` isn't sent. `digest` is sent too until digests exist (ADR-0027 §5). */
+  /** factory.yaml `notifications`: a tier set to `none` isn't sent. `digest` is sent too until digests exist (ADR-0031 §5). */
   notifications?: FactoryConfig["notifications"];
   fetchImpl?: typeof fetch;
   /** The deadline for the whole send (OIDC token and POST). Tests shorten it. */

@@ -8,7 +8,7 @@
 # GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG, and GLOBALHOST_TOKEN_BROKER_URL (optional: when set, the App token comes from the
 # token broker for this job's OIDC token instead of from the App key; ADR-0022), and GLOBALHOST_NOTIFY_URL (optional: when set,
 # e.g. https://mcp.globalhost.ai, the job asks it to push a notification to the owner's phone after a plan, a PR or a
-# failure, proving who it is with its OIDC token; ADR-0027).
+# failure, proving who it is with its OIDC token; ADR-0031).
 name: globalhost
 
 on:

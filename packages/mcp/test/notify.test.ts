@@ -1,4 +1,4 @@
-// POST /notify (ADR-0027 §3): only a factory workflow's GitHub OIDC token, from the owner's listed repo, its default
+// POST /notify (ADR-0031 §3): only a factory workflow's GitHub OIDC token, from the owner's listed repo, its default
 // branch, the right workflow file, event and environment, gets a notification sent; the text is always the Worker's
 // own template. Plus the kill switch, replay and rate limits.
 import { notificationFor } from "@globalhost/core";

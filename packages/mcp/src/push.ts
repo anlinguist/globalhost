@@ -1,4 +1,4 @@
-// Push notifications to the owner's phone (ADR-0027): the installable page at /app/ where the owner registers a device
+// Push notifications to the owner's phone (ADR-0031): the installable page at /app/ where the owner registers a device
 // with their passkey, its manifest and service worker, and the fan-out that sends one notification to every device.
 //
 //   GET  /app/                      the page (installable: manifest + service worker, scope /app/ only)
@@ -285,7 +285,7 @@ export async function pushUnregister(ctx: Ctx, req: Request): Promise<Response> 
   return json({ message: "Notifications are off on this device." });
 }
 
-/** Bearer ADMIN_SECRET: forget every device (ADR-0027's switch for a lost phone). Failed secrets count per IP. */
+/** Bearer ADMIN_SECRET: forget every device (ADR-0031's switch for a lost phone). Failed secrets count per IP. */
 export async function pushClear(ctx: Ctx, req: Request): Promise<Response> {
   if (await failuresExhausted(ctx, req, "admin")) return tooMany();
   const auth = req.headers.get("authorization") ?? "";

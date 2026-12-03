@@ -1,4 +1,4 @@
-// Web Push from the Worker (ADR-0027 §2), with WebCrypto only: no dependency.
+// Web Push from the Worker (ADR-0031 §2), with WebCrypto only: no dependency.
 //
 //   - Payload encryption: RFC 8291 (Message Encryption for Web Push) over RFC 8188's aes128gcm content coding. One
 //     record, an ephemeral ECDH P-256 key per message, HKDF-SHA-256 written out as HMACs (each output is one block).
@@ -153,7 +153,7 @@ export async function vapidAuthorization(endpoint: string, key: VapidKey, subjec
 // ---- push services ---------------------------------------------------------------------------------------------
 
 /**
- * The push services a subscription may point at (ADR-0027 §2). The endpoint comes from the browser, but only the
+ * The push services a subscription may point at (ADR-0031 §2). The endpoint comes from the browser, but only the
  * owner can register one and the Worker POSTs to it, so it's held to the services browsers actually use: anything
  * else would make this a request forwarder.
  */

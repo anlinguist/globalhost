@@ -276,7 +276,7 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     };
   }
   const target = pr ?? issue;
-  // Push notifications (ADR-0027): nothing unless GLOBALHOST_NOTIFY_URL is set.
+  // Push notifications (ADR-0031): nothing unless GLOBALHOST_NOTIFY_URL is set.
   const notifyOpts = { env, log, notifications: config.notifications, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) };
   onError.report = async () => {
     // Only fixed text and the run link: error messages can carry API responses, so they stay in the Actions log.

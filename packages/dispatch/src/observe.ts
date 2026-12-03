@@ -478,7 +478,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   }
 
   const outcome = succeeded ? "succeeded" : failed ? "failed" : pending ? "pending" : "unverified";
-  // Push notifications (ADR-0027): nothing unless GLOBALHOST_NOTIFY_URL is set.
+  // Push notifications (ADR-0031): nothing unless GLOBALHOST_NOTIFY_URL is set.
   for (const note of releaseNotifications(outcome, pulls.map((p) => p.number))) {
     await notifyOwner(note, { env, log, notifications: config.notifications, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   }

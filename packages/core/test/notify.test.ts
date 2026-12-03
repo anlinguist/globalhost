@@ -1,4 +1,4 @@
-// Notification templates (ADR-0027 §4): every word is fixed text, filled only with the repo's name and a number; the
+// Notification templates (ADR-0031 §4): every word is fixed text, filled only with the repo's name and a number; the
 // request schema refuses anything that could carry text.
 import { describe, expect, it } from "vitest";
 import { NOTIFY_KINDS, NOTIFY_WORKFLOWS, notificationFor, NotifyRequestSchema, notifyTier, type NotifyRequest } from "../src/index.js";

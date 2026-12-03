@@ -77,7 +77,7 @@ For an open same-repo `factory/issue-<n>` PR against the default branch it posts
 
 **Failures** of the dispatcher itself (sign-in, API or harness errors) are reported on the issue or PR with a link to the Actions run, and the issue is labeled `factory:failed`; the error text stays in the run log.
 
-**Push notifications** (ADR-0027, `notify.ts`): off unless the repo variable `GLOBALHOST_NOTIFY_URL` is set (a plain https origin, `https://mcp.globalhost.ai`); the installed workflows pass it through. When set, after the step has written to GitHub, it POSTs `{ v: 1, kind, number, verdict? }` to `<url>/notify` with a fresh GitHub OIDC token (audience `globalhost-notify`, so the job needs `id-token: write`):
+**Push notifications** (ADR-0031, `notify.ts`): off unless the repo variable `GLOBALHOST_NOTIFY_URL` is set (a plain https origin, `https://mcp.globalhost.ai`); the installed workflows pass it through. When set, after the step has written to GitHub, it POSTs `{ v: 1, kind, number, verdict? }` to `<url>/notify` with a fresh GitHub OIDC token (audience `globalhost-notify`, so the job needs `id-token: write`):
 
 | Step | Kind |
 |---|---|

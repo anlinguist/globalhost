@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way, and `new_product`/`start_product` (ADR-0023, P25-07), which start a new product from a template repo the owner creates with GitHub's own button. It also pushes fixed-text notifications to the owner's phone when factory workflows report a plan, a PR, a review or a failure (ADR-0027, "Push notifications").
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way, and `new_product`/`start_product` (ADR-0023, P25-07), which start a new product from a template repo the owner creates with GitHub's own button. It also pushes fixed-text notifications to the owner's phone when factory workflows report a plan, a PR, a review or a failure (ADR-0031, "Push notifications").
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -205,7 +205,7 @@ Both write the mirror first. If that fails, `state.json` isn't touched. If a res
 
 The budget-pause function writes the mirror before `state.json`, retrying. If the mirror can't be written, it leaves `state.json` alone and throws, so Pub/Sub retries the event.
 
-### Push notifications (ADR-0027)
+### Push notifications (ADR-0031)
 
 The Worker pushes a notification to the owner's registered devices when a factory workflow says a plan is ready, the agent has a question, a factory PR opened or got new commits (a new preview), a review was posted, a run failed, or a release was confirmed or failed.
 
@@ -293,9 +293,9 @@ Nothing is sent until every step is done. Each is the owner's, since it's a secr
    Replacing it later makes every device register again.
 2. **Turn it on:** in `wrangler.jsonc`, set `PUSH_NOTIFY` to `"on"`. Check `NOTIFY_REPOS` lists each product repo by GitHub repository ID with its default branch (`gh api repos/<owner>/<repo> --jq .id`). Then `pnpm build` at the repo root and `npx wrangler@4.162.0 deploy` here.
 3. **Register the phone:** open `https://mcp.globalhost.ai/app/` in Safari, Share, Add to Home Screen, open G.Host from the home screen, tap Turn on notifications, allow them, then Confirm with passkey. A test notification ("Notifications are on") should arrive within seconds. Repeat on any other device.
-4. **Update each product repo's workflows** from `templates/.github/workflows/` (`globalhost.yml`, `globalhost-review.yml`, `globalhost-release.yml`). They pass `GLOBALHOST_NOTIFY_URL` through to the steps. Merge that PR yourself. A `gce-vm-pull` product's release workflow is unchanged, so its releases aren't announced yet (ADR-0027, Consequences).
+4. **Update each product repo's workflows** from `templates/.github/workflows/` (`globalhost.yml`, `globalhost-review.yml`, `globalhost-release.yml`). They pass `GLOBALHOST_NOTIFY_URL` through to the steps. Merge that PR yourself. A `gce-vm-pull` product's release workflow is unchanged, so its releases aren't announced yet (ADR-0031, Consequences).
 5. **Enable it per repo:** set the repository variable `GLOBALHOST_NOTIFY_URL` to `https://mcp.globalhost.ai` (Settings → Secrets and variables → Actions → Variables). Unset it to stop that repo's notifications.
-6. **Check:** the next plan, PR or review in that repo produces a notification, and its job log shows `notify: <kind> #<n>: HTTP 200`. A `403` means the job's token didn't match `NOTIFY_REPOS` or the workflow table (ADR-0027 §3); the Worker's log has the reason.
+6. **Check:** the next plan, PR or review in that repo produces a notification, and its job log shows `notify: <kind> #<n>: HTTP 200`. A `403` means the job's token didn't match `NOTIFY_REPOS` or the workflow table (ADR-0031 §3); the Worker's log has the reason.
 
 **Turning it off:** set `PUSH_NOTIFY` to `"off"` and deploy (nothing is sent; devices stay registered), unset a repo's `GLOBALHOST_NOTIFY_URL`, or forget every device:
 ```

@@ -45,7 +45,7 @@ const LIMITS = {
   ship: { limit: 20, windowS: 600 },
   // The share page's confirm POST (ADR-0026 §3): every request, per IP.
   share: { limit: 20, windowS: 600 },
-  // The push registration POSTs (ADR-0027): every request, per IP.
+  // The push registration POSTs (ADR-0031): every request, per IP.
   push: { limit: 20, windowS: 600 },
   // Failures only.
   token: { limit: 60, windowS: 600 },
@@ -293,7 +293,7 @@ export function challengeOf(clientDataJSON: string): string | undefined {
 
 /**
  * Verifies an assertion from the server's own passkey (RP ID and origin this server's; user verification required)
- * against a challenge already taken, and stores the new counter. Consent and push registration (ADR-0027) use it.
+ * against a challenge already taken, and stores the new counter. Consent and push registration (ADR-0031) use it.
  */
 export async function verifyOwnerPasskey(ctx: Ctx, resp: z.infer<typeof AssertionSchema>, challenge: string): Promise<"ok" | "unknown_passkey" | "passkey_failed"> {
   const passkey = (await ctx.state.listPasskeys()).find((p) => p.id === resp.id);

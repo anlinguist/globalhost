@@ -61,7 +61,7 @@
     "TRUSTED_CLIENT_CIDRS": "160.79.104.0/21,153.61.208.0/20",
     // Browser origins allowed to call /mcp (comma-separated). Requests without an Origin are always allowed.
     "MCP_ALLOWED_ORIGINS": "",
-    // Push notifications (ADR-0027). The kill switch: only "on" sends anything, and it also needs the VAPID_PRIVATE_KEY
+    // Push notifications (ADR-0031). The kill switch: only "on" sends anything, and it also needs the VAPID_PRIVATE_KEY
     // secret. "off" refuses /notify and device registration; registered devices stay until /admin/push-clear.
     "PUSH_NOTIFY": "off",
     // The repos whose factory workflows may call /notify, by GitHub repository ID (public; never reused), with each

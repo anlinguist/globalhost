@@ -7,7 +7,7 @@
 # that can only read Cloud Build builds and triggers and get Cloud Run services and revisions in the prod project, bound
 # to this workflow on the default branch),
 # GLOBALHOST_APP_SLUG. Optional: GLOBALHOST_NOTIFY_URL (when set, a confirmed or failed release is pushed to the owner's
-# phone; ADR-0027).
+# phone; ADR-0031).
 name: globalhost-release
 
 on:

@@ -173,11 +173,11 @@ type TokenIndex = { clientId: string; grantId: string };
 
 const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:", "sharelink:", "njti:"];
 
-/** At most this many devices get notifications (ADR-0027 §2); a new one past it replaces the oldest. */
+/** At most this many devices get notifications (ADR-0031 §2); a new one past it replaces the oldest. */
 export const MAX_PUSH_SUBSCRIPTIONS = 10;
 
 /**
- * A device that gets push notifications (ADR-0027): the browser's PushSubscription, registered with the owner's passkey.
+ * A device that gets push notifications (ADR-0031): the browser's PushSubscription, registered with the owner's passkey.
  * `id` is the SHA-256 of the endpoint, so the same device registering again replaces its record.
  */
 export interface PushSubscriptionRecord {
@@ -349,7 +349,7 @@ export class StateLogic {
   // ---- WebAuthn challenges -------------------------------------------------------------------------------
 
   async putChallenge(challenge: string, kind: ChallengeKind, binding: string): Promise<void> {
-    // Push challenges are issued before any sign-in (ADR-0027 §6), so expired ones are swept here, as /authorize's are.
+    // Push challenges are issued before any sign-in (ADR-0031 §6), so expired ones are swept here, as /authorize's are.
     if (kind === "push") await this.sweep();
     await this.putTemp(`chal:${challenge}`, { kind, binding }, CHALLENGE_TTL_S);
   }
@@ -393,7 +393,7 @@ export class StateLogic {
     return this.takeTemp<PendingShare>(`sharelink:${nonce}`);
   }
 
-  // ---- push notifications (ADR-0027) ---------------------------------------------------------------------
+  // ---- push notifications (ADR-0031) ---------------------------------------------------------------------
 
   /** Stores a device's subscription. Past MAX_PUSH_SUBSCRIPTIONS, the oldest other one is dropped. */
   async putPushSubscription(sub: PushSubscriptionRecord): Promise<void> {

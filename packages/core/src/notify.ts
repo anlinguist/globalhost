@@ -1,4 +1,4 @@
-// Push notifications to the owner's phone (ADR-0027): what a factory workflow may ask the MCP Worker to send, and the
+// Push notifications to the owner's phone (ADR-0031): what a factory workflow may ask the MCP Worker to send, and the
 // fixed text each request becomes. Shared by the sender (packages/dispatch) and the Worker (packages/mcp), so the two
 // agree on the kinds and the wire shape.
 //
@@ -28,7 +28,7 @@ export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 export type NotifyTier = "blocking" | "previews" | "routine";
 
 /**
- * The factory workflows that may send, and what each may send (ADR-0027 §3). A token from any other workflow file is
+ * The factory workflows that may send, and what each may send (ADR-0031 §3). A token from any other workflow file is
  * refused, and a workflow can only send its own kinds, so a misbehaving release job can't announce a plan.
  * `environment: null` means the job runs outside any GitHub environment (the OIDC token has no `environment` claim).
  */

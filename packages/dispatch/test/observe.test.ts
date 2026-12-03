@@ -946,7 +946,7 @@ describe("factory PR body", () => {
   });
 });
 
-describe("observe step: push notifications (ADR-0027)", () => {
+describe("observe step: push notifications (ADR-0031)", () => {
   const ON = { GLOBALHOST_NOTIFY_URL: "https://mcp.example", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "b" };
   function withNotify(fake: Fake) {
     const sent: unknown[] = [];

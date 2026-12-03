@@ -8,8 +8,8 @@
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
 //   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
 //   /share/confirm                               the share page's passkey POST, same rules (ADR-0026 §3)
-//   /app/, /app/push/*                           the installable notifications page and device registration (ADR-0027)
-//   /notify                                      a factory workflow's notification request, GitHub OIDC (ADR-0027 §3)
+//   /app/, /app/push/*                           the installable notifications page and device registration (ADR-0031)
+//   /notify                                      a factory workflow's notification request, GitHub OIDC (ADR-0031 §3)
 //   /admin/push-clear                            admin: forget every push subscription
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
@@ -143,7 +143,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       // The share page's passkey POST (ADR-0026 §3): the same origin and CORS rules as /ship/confirm.
       if (m === "OPTIONS") return shipPreflight(ctx, req, "share");
       return m === "POST" ? shareConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
-    // Push notifications (ADR-0027). Same-origin pages and POSTs only: no CORS anywhere here.
+    // Push notifications (ADR-0031). Same-origin pages and POSTs only: no CORS anywhere here.
     case "/app":
       return new Response(null, { status: 308, headers: { location: "/app/", "cache-control": "no-store" } });
     case "/app/":

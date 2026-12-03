@@ -576,7 +576,7 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   const body = renderReviewBody({ record, summary: run?.output?.summary ?? null, outsideDiff, runUrl });
   const posted = await postReview({ gh: await c.writer(), repo: head.repo, pr: target.pr, record, body, botLogin: c.botLogin });
   log(`review: posted review ${posted} (${record.overall})`);
-  // Push notifications (ADR-0027): nothing unless GLOBALHOST_NOTIFY_URL is set.
+  // Push notifications (ADR-0031): nothing unless GLOBALHOST_NOTIFY_URL is set.
   await notifyOwner(reviewNotification(target.pr, record.overall), { env, log, notifications: config.notifications, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   return { outcome: "reviewed", record, posted };
 }

@@ -1,4 +1,4 @@
-// Registering a device for push notifications (ADR-0027 §2): the installable page, the passkey-gated registration,
+// Registering a device for push notifications (ADR-0031 §2): the installable page, the passkey-gated registration,
 // subscription storage, and the switches that turn it off.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";

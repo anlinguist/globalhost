@@ -50,7 +50,7 @@ export interface Env {
   TRUSTED_CLIENT_CIDRS?: string;
   /** Comma-separated browser origins allowed to call /mcp. Requests without an Origin are always allowed. */
   MCP_ALLOWED_ORIGINS?: string;
-  /** Push notifications (ADR-0027): exactly "on" turns them on. Anything else, or unset, is off (the kill switch). */
+  /** Push notifications (ADR-0031): exactly "on" turns them on. Anything else, or unset, is off (the kill switch). */
   PUSH_NOTIFY?: string;
   /** JSON `{ "<repository_id>": { "repo": "owner/name", "branch": "main" } }`: the repos whose factory workflows may send. */
   NOTIFY_REPOS?: string;
@@ -60,7 +60,7 @@ export interface Env {
   TOKEN_ENC_KEY?: string;
   ADMIN_SECRET?: string;
   SETUP_SECRET?: string;
-  /** The VAPID key (ADR-0027): a P-256 private JWK as JSON. Unset: push notifications can't be turned on. */
+  /** The VAPID key (ADR-0031): a P-256 private JWK as JSON. Unset: push notifications can't be turned on. */
   VAPID_PRIVATE_KEY?: string;
 }
 

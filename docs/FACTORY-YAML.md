@@ -240,7 +240,7 @@ A list of unique categories from a closed set:
 
 Keys `blocking` (default `push`), `previews` (default `digest`) and `routine` (default `digest`), each `push` | `digest` | `none`.
 
-Push notifications (ADR-0027) map kinds to tiers: `blocking` is a plan ready, a question, a failed run or release, or an escalated review; `previews` is a factory PR opened or updated; `routine` is a confirmed release or a passing or changes-requested review. `none` sends nothing for that tier. Until the digest is built, `digest` is sent at once at normal urgency.
+Push notifications (ADR-0031) map kinds to tiers: `blocking` is a plan ready, a question, a failed run or release, or an escalated review; `previews` is a factory PR opened or updated; `routine` is a confirmed release or a passing or changes-requested review. `none` sends nothing for that tier. Until the digest is built, `digest` is sent at once at normal urgency.
 
 ## 4. Parsing
 

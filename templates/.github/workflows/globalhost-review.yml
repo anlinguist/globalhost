@@ -9,7 +9,7 @@
 # GLOBALHOST_APP_SLUG, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_WORKSPACE_ID, and the review's own Anthropic federation
 # rule: ANTHROPIC_REVIEW_FEDERATION_RULE_ID, ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID. Optional: GLOBALHOST_TOKEN_BROKER_URL (when set,
 # the review-scoped App token comes from the token broker for this job's OIDC token instead of from the App key; ADR-0022) and
-# GLOBALHOST_NOTIFY_URL (when set, a posted review is pushed to the owner's phone; ADR-0027).
+# GLOBALHOST_NOTIFY_URL (when set, a posted review is pushed to the owner's phone; ADR-0031).
 name: globalhost-review
 
 on:

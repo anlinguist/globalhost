@@ -6,7 +6,9 @@
 # ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA (unset under per-repository
 # principals: the job then federates as its own repository; ADR-0022 §3),
 # GLOBALHOST_APP_ID, GLOBALHOST_APP_SLUG, and GLOBALHOST_TOKEN_BROKER_URL (optional: when set, the App token comes from the
-# token broker for this job's OIDC token instead of from the App key; ADR-0022).
+# token broker for this job's OIDC token instead of from the App key; ADR-0022), and GLOBALHOST_NOTIFY_URL (optional: when set,
+# e.g. https://mcp.globalhost.ai, the job asks it to push a notification to the owner's phone after a plan, a PR or a
+# failure, proving who it is with its OIDC token; ADR-0031).
 name: globalhost
 
 on:
@@ -72,7 +74,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      id-token: write # WIF: GCP as sa:globalhost-gh-dispatch, Anthropic via the dispatch federation rule, the token broker
+      id-token: write # WIF: GCP as sa:globalhost-gh-dispatch, Anthropic via the dispatch federation rule, the token broker, notifications
     steps:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -91,6 +93,7 @@ jobs:
           GLOBALHOST_APP_ID: ${{ vars.GLOBALHOST_APP_ID }}
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
           GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
+          GLOBALHOST_NOTIFY_URL: ${{ vars.GLOBALHOST_NOTIFY_URL }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}

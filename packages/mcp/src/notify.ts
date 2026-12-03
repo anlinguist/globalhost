@@ -1,4 +1,4 @@
-// POST /notify (ADR-0027 §3): a factory workflow asks for a notification after it posted a plan, opened or updated a
+// POST /notify (ADR-0031 §3): a factory workflow asks for a notification after it posted a plan, opened or updated a
 // PR, posted a review, or failed. The caller proves who it is with a GitHub Actions OIDC token (audience
 // `globalhost-notify`), checked the way the token broker checks its callers:
 //   - the token is GitHub's (RS256 under GitHub's JWKS, issuer, our audience, lifetime), and used once (`jti`);

@@ -1,4 +1,4 @@
-// The sender side of push notifications (ADR-0027): off unless GLOBALHOST_NOTIFY_URL is set, a fresh OIDC token with
+// The sender side of push notifications (ADR-0031): off unless GLOBALHOST_NOTIFY_URL is set, a fresh OIDC token with
 // the notify audience, a body of a kind and numbers only, factory.yaml's `none` respected, and never a thrown error.
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";

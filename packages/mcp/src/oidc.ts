@@ -1,4 +1,4 @@
-// GitHub Actions OIDC tokens, verified in the Worker with WebCrypto (ADR-0027 §3). The same rules as the token broker
+// GitHub Actions OIDC tokens, verified in the Worker with WebCrypto (ADR-0031 §3). The same rules as the token broker
 // (packages/token-broker jwt.ts, jwks.ts), which runs on Node and so can't be shared as code:
 //   - compact JWS, `alg` exactly RS256, a `kid` naming a key in GitHub's JWKS, no `crit`, no key material taken from
 //     the token (`jwk`, `jku`, `x5u`, `x5c` are refused); the algorithm never picks the verifier;
