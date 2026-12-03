@@ -7,6 +7,7 @@
 // Per product (its `<product>-dev` project only): preview image registry, deployer and runtime identities,
 // one `<product>-<part>-preview` Cloud Run service per hosted part, the public screenshot bucket, and the
 // Access service token as secrets. Nothing here has any role on a prod project.
+import { createHash } from "node:crypto";
 import * as cloudflare from "@pulumi/cloudflare";
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
@@ -60,6 +61,15 @@ export const CLEANUP_DOMAIN_PERMISSIONS = ["firebaseauth.configs.get", "firebase
 export const previewProviderId = (p: PreviewProduct) => `${p.product}-preview`;
 export const previewServiceName = (p: PreviewProduct, part: string) => `${p.product}-${part}-preview`;
 export const screenshotBucketName = (p: PreviewProduct) => `${p.devProject}-previews`;
+
+/**
+ * The revision name for a preview service's Pulumi-owned template: `<service>-g<10 hex>`, the hash of that template
+ * (everything but the revision name). gcloud names the preview workflow's revisions `<service>-<number>-<random>`, so the two never collide.
+ */
+export function previewRevisionName(service: string, template: unknown): string {
+  const h = createHash("sha256").update(JSON.stringify(template)).digest("hex").slice(0, 10);
+  return `${service}-g${h}`;
+}
 
 /** Cloud Run's deterministic service host; tagged revisions are `<tag>---<this>`. */
 export function serviceBaseHost(service: string, projectNumber: string, region: string): string {
@@ -685,6 +695,50 @@ export function createPreviews({
     if (edge && config.accessGuardImage) {
       for (const part of p.parts) {
         const name = previewServiceName(p, part);
+        const guardEnvs = [
+          { name: "UPSTREAM_PORT", value: String(APP_PORT) },
+          { name: "ACCESS_TEAM_DOMAIN", value: edge.teamDomain },
+          { name: "ACCESS_AUD", value: edge.aud },
+          { name: "HEALTH_PATH", value: GUARD_HEALTH_PATH },
+          // The guest path (ADR-0026 §6): both or neither. Never in ACCESS_AUD, which stays the owner's.
+          ...(edge.sharing
+            ? [
+                { name: "GUEST_ACCESS_AUD", value: edge.guestAud },
+                { name: "SHARE_HOP_PUBLIC_KEY", value: edge.sharing.hopPublicKeyPem },
+              ]
+            : []),
+        ];
+        // Everything in the template that Pulumi owns (the workflow owns the app's image, envs, command and args).
+        const template = {
+          serviceAccount: runtime.email,
+          scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
+          maxInstanceRequestConcurrency: 40,
+          timeout: "60s",
+          containers: [
+            {
+              name: "guard",
+              image: config.accessGuardImage,
+              ports: { containerPort: GUARD_PORT },
+              envs: guardEnvs,
+              resources: { limits: { cpu: "1", memory: "256Mi" }, cpuIdle: true },
+              startupProbe: { httpGet: { path: GUARD_HEALTH_PATH, port: GUARD_PORT } },
+            },
+            {
+              name: "app",
+              image: PLACEHOLDER_APP_IMAGE,
+              args: PLACEHOLDER_APP_ARGS,
+              // The guard starts first and holds 8080, so PR code can never take the ingress port.
+              dependsOns: ["guard"],
+              resources: { limits: { cpu: "1", memory: "1Gi" }, cpuIdle: true },
+              startupProbe: { tcpSocket: { port: APP_PORT }, periodSeconds: 2, failureThreshold: 60 },
+            },
+          ],
+        };
+        // An explicit revision name for Pulumi's own template changes, hashed from everything above. Pulumi used to
+        // re-send the name it last recorded, which Cloud Run refuses once it exists ("conflicting revision name").
+        // This one changes whenever the Pulumi-owned template does and never otherwise, and can't collide with the
+        // preview workflow's revisions, which gcloud names `<service>-<number>-<random>`.
+        const revision = pulumi.output(template).apply((t) => previewRevisionName(name, t));
         const service = new gcp.cloudrunv2.Service(
           n(`${part}-preview`),
           {
@@ -694,43 +748,7 @@ export function createPreviews({
             ingress: "INGRESS_TRAFFIC_ALL",
             deletionProtection: false,
             labels,
-            template: {
-              serviceAccount: runtime.email,
-              scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
-              maxInstanceRequestConcurrency: 40,
-              timeout: "60s",
-              containers: [
-                {
-                  name: "guard",
-                  image: config.accessGuardImage,
-                  ports: { containerPort: GUARD_PORT },
-                  envs: [
-                    { name: "UPSTREAM_PORT", value: String(APP_PORT) },
-                    { name: "ACCESS_TEAM_DOMAIN", value: edge.teamDomain },
-                    { name: "ACCESS_AUD", value: edge.aud },
-                    { name: "HEALTH_PATH", value: GUARD_HEALTH_PATH },
-                    // The guest path (ADR-0026 §6): both or neither. Never in ACCESS_AUD, which stays the owner's.
-                    ...(edge.sharing
-                      ? [
-                          { name: "GUEST_ACCESS_AUD", value: edge.guestAud },
-                          { name: "SHARE_HOP_PUBLIC_KEY", value: edge.sharing.hopPublicKeyPem },
-                        ]
-                      : []),
-                  ],
-                  resources: { limits: { cpu: "1", memory: "256Mi" }, cpuIdle: true },
-                  startupProbe: { httpGet: { path: GUARD_HEALTH_PATH, port: GUARD_PORT } },
-                },
-                {
-                  name: "app",
-                  image: PLACEHOLDER_APP_IMAGE,
-                  args: PLACEHOLDER_APP_ARGS,
-                  // The guard starts first and holds 8080, so PR code can never take the ingress port.
-                  dependsOns: ["guard"],
-                  resources: { limits: { cpu: "1", memory: "1Gi" }, cpuIdle: true },
-                  startupProbe: { tcpSocket: { port: APP_PORT }, periodSeconds: 2, failureThreshold: 60 },
-                },
-              ],
-            },
+            template: { revision, ...template },
           },
           {
             ...afterDevApis,
@@ -740,7 +758,6 @@ export function createPreviews({
               "template.containers[1].envs",
               "template.containers[1].commands",
               "template.containers[1].args",
-              "template.revision",
               "template.labels",
               "template.annotations",
               "traffics",
