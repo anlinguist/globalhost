@@ -423,6 +423,8 @@ describe("preview service revision names", async () => {
     expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ timeout: "120s" })));
     expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ containers: [{ name: "guard", image: "img@sha256:2", envs: [] }] })));
     expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ scaling: { maxInstanceCount: 2 } })));
+    // A failed apply can leave the name taken; a new generation gives the same template a new name.
+    expect(previewRevisionName("numu-know-web-preview", t(), 3)).not.toBe(previewRevisionName("numu-know-web-preview", t(), 2));
     expect(a).toMatch(/^numu-know-web-preview-g[0-9a-f]{10}$/);
     expect(a.length).toBeLessThanOrEqual(63);
     expect(a).not.toMatch(/-\d{5}-[a-z]{3}$/); // gcloud: <service>-<5 digits>-<3 letters>
