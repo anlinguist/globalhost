@@ -73,8 +73,14 @@ export interface TestsFirstSpec {
   testGlobs: string[];
   /** Shell command, run from the part path, that installs dependencies. */
   install: string;
-  /** Shell command, run from the part path, that runs the part's tests; exit 0 means they pass. */
+  /**
+   * Shell command, run from the part path, that runs the part's tests; exit 0 means they pass. Resolve it from the
+   * base commit's files, not as an indirection the PR head can redefine: every phase, the head's included, runs this
+   * exact text.
+   */
   test: string;
+  /** Part-relative directories put first on PATH for both commands, nearest first (e.g. a local tool bin directory). */
+  binDirs?: string[];
   /** Extra environment for both commands; non-secret values only. */
   env?: Record<string, string>;
 }

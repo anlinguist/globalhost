@@ -53,5 +53,16 @@ describe("globalhost-tests-first.yml template", () => {
     expect(action).toContain("\n  phase-minutes:\n");
     expect(action).toContain("GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: ${{ inputs.phase-minutes }}");
     expect(action).toMatch(/\| vm-release-publish \| tests-first\n/);
+    expect(action).toContain("\n  total-minutes:\n");
+    expect(action).toContain("GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES: ${{ inputs.total-minutes }}");
+  });
+
+  it("leaves room for the step's own deadline under the job's timeout, so a slow suite is reported, not cancelled", () => {
+    const num = (re: RegExp) => Number(re.exec(workflow)?.[1]);
+    const job = num(/\n {4}timeout-minutes: (\d+)\n/);
+    const total = num(/\n {10}total-minutes: "(\d+)"\n/);
+    const phase = num(/\n {10}phase-minutes: "(\d+)"\n/);
+    expect(total).toBeGreaterThanOrEqual(phase);
+    expect(job).toBeGreaterThanOrEqual(total + 10);
   });
 });

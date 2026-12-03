@@ -213,8 +213,29 @@ describe("tests-first (P2-02)", () => {
   it("runs the test script after the same install as CI, with valid part-relative test globs", async () => {
     const d = await detectWebApp(repo({ "package.json": { dependencies: { next: "16" }, scripts: { test: "vitest run" } }, "pnpm-lock.yaml": "" }), ".");
     const spec = webApp.testsFirst?.(part(d, { install: "pnpm install --frozen-lockfile --ignore-scripts" }));
-    expect(spec).toEqual({ testGlobs: [...WEB_APP_TEST_GLOBS], install: "pnpm install --frozen-lockfile --ignore-scripts", test: "pnpm run test" });
+    expect(spec).toEqual({
+      testGlobs: [...WEB_APP_TEST_GLOBS],
+      install: "pnpm install --frozen-lockfile --ignore-scripts",
+      test: "vitest run",
+      binDirs: ["node_modules/.bin"],
+    });
     for (const g of spec!.testGlobs) expect(GLOB_PATTERN.test(g)).toBe(true);
+  });
+
+  it("runs the base's script text, not `<pm> run test`, so a head can't redefine the command", async () => {
+    const d = await detectWebApp(repo({ "apps/web/package.json": { dependencies: { next: "16" }, scripts: { test: "vitest run --project unit" } }, "pnpm-lock.yaml": "" }), "apps/web");
+    const spec = webAppTestsFirst(part(d, {}, "apps/web"));
+    expect(spec?.test).toBe("vitest run --project unit");
+    expect(spec?.test).not.toMatch(/\brun test\b/);
+    // A nested part sees its own and every ancestor's local bin directory, nearest first, as `<pm> run` would.
+    expect(spec?.binDirs).toEqual(["node_modules/.bin", "../node_modules/.bin", "../../node_modules/.bin"]);
+  });
+
+  it("leaves out a part whose test script isn't a usable string", async () => {
+    for (const test of [5, "", "   "]) {
+      const d = await detectWebApp(repo({ "package.json": { dependencies: { next: "16" }, scripts: { test } }, "pnpm-lock.yaml": "" }), ".");
+      expect(webAppTestsFirst(part(d))).toBeUndefined();
+    }
   });
 
   it("leaves out a part with no test script (numu-know today)", async () => {

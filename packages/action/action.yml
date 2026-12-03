@@ -87,6 +87,10 @@ inputs:
     description: "tests-first: the time limit for each install or test command, in minutes (1-60)"
     required: false
     default: "15"
+  total-minutes:
+    description: "tests-first: the time limit for the whole check, in minutes (1-330); keep it below the job's timeout-minutes"
+    required: false
+    default: "80"
 outputs:
   action:
     description: "gate: ignore | start | resume | fix-review. review-gate: ignore | review | unlabel"
@@ -138,4 +142,5 @@ runs:
         GLOBALHOST_REQUIRE_ATTESTATION: ${{ inputs.require-attestation }}
         GLOBALHOST_SHIP_CI_CHECKS: ${{ inputs.ci-checks }}
         GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: ${{ inputs.phase-minutes }}
+        GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES: ${{ inputs.total-minutes }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

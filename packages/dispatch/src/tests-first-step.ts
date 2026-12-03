@@ -1,18 +1,19 @@
 // `globalhost dispatch tests-first` (P2-02, ADR-0027): checks that a factory PR's first commit holds only tests that
-// fail on the commit it started from, and that the PR head passes them. Runs in the installed
+// fail on the PR's merge base, and that the PR head still has them and passes them. Runs in the installed
 // `globalhost-tests-first.yml` job, which has no secrets, no environment and a `contents: read` token it never hands
 // to this step: the commands it runs are agent-written code.
 //
 // What is trusted: factory.yaml and the profiles' detection are read at the PR's base commit (the default branch, where
 // agents can't change factory.yaml or workflows); the history is read with git before any PR code runs; the verdict
 // comes from exit codes this process sees. What isn't: the test files, the implementation, and every path and log line
-// they produce. Reports are fixed text plus safePath'd paths (core: tests-first.ts).
+// they produce. Reports are fixed text plus safePath'd paths (core: tests-first.ts). The test command is the text the
+// profile resolved at the base, so the head can't redefine it; what it runs (runner config, imports) is the head's.
 //
 // It reports and doesn't block (ADR-0027): the job's conclusion is the check, and no ruleset requires it yet.
 import { spawn } from "node:child_process";
 import { mkdtemp, stat, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, relative, resolve, isAbsolute } from "node:path";
 import {
   classifyFirstCommit,
   COMMIT_SHA,
@@ -44,6 +45,12 @@ import { MAX_SNAPSHOT_FILE_BYTES } from "./profile-settings.js";
 /** Default and bounds for each install or test command's time limit, in minutes. */
 export const TESTS_FIRST_DEFAULT_PHASE_MINUTES = 15;
 export const TESTS_FIRST_MAX_PHASE_MINUTES = 60;
+/**
+ * Default and bounds for the whole check, in minutes. Set below the job's timeout-minutes, so a slow suite ends as a
+ * reported `timeout` rather than a cancelled job with no summary.
+ */
+export const TESTS_FIRST_DEFAULT_TOTAL_MINUTES = 80;
+export const TESTS_FIRST_MAX_TOTAL_MINUTES = 330;
 
 export type CommandResult = "ok" | "failed" | "timeout";
 
@@ -60,6 +67,8 @@ export interface TestsFirstDeps {
   profiles: readonly Profile[];
   /** Test seam; defaults to `bash -c` in its own process group, output to stderr. */
   runCommand?: (command: string, opts: RunCommandOptions) => Promise<CommandResult>;
+  /** Test seam for the overall deadline; defaults to Date.now. */
+  now?: () => number;
 }
 
 export interface TestsFirstOutcome {
@@ -68,9 +77,9 @@ export interface TestsFirstOutcome {
   summary: string;
 }
 
-/** A part the check runs, with what its profile said at the PR base. */
+/** A factory.yaml part, with what its profile said at the PR base; no spec means the check can't run it. */
 interface RunnablePart extends TestsFirstPart {
-  spec: TestsFirstSpec;
+  spec: TestsFirstSpec | undefined;
 }
 
 /** A refusal before any phase ran: the history couldn't be read. Its message is fixed text. */
@@ -145,7 +154,7 @@ async function readConfig(repoDir: string, sha: string, registry: Registry) {
   return result.config;
 }
 
-/** Each part whose profile can run tests-first, in factory.yaml order, detected at `sha`. */
+/** Every part, in factory.yaml order, with its tests-first spec (if its profile has one) detected at `sha`. */
 async function runnableParts(repoDir: string, sha: string, deps: TestsFirstDeps): Promise<RunnablePart[]> {
   const config = await readConfig(repoDir, sha, deps.registry);
   const byId = new Map(deps.profiles.map((p) => [p.id, p]));
@@ -154,10 +163,10 @@ async function runnableParts(repoDir: string, sha: string, deps: TestsFirstDeps)
   for (const [name, part] of Object.entries(config.parts)) {
     const profile = byId.get(part.profile);
     if (!profile) throw new Error(`parts.${name}: profile ${part.profile} is not registered`);
-    if (!profile.testsFirst) continue;
-    const detection = await profile.detect(snapshot, part.path);
-    const spec = profile.testsFirst({ name, path: part.path, config: part.config, detection });
-    if (spec) parts.push({ name, path: part.path, testGlobs: spec.testGlobs, spec });
+    const spec = profile.testsFirst
+      ? profile.testsFirst({ name, path: part.path, config: part.config, detection: await profile.detect(snapshot, part.path) })
+      : undefined;
+    parts.push({ name, path: part.path, testGlobs: spec?.testGlobs, spec });
   }
   return parts;
 }
@@ -191,10 +200,13 @@ export function runShell(command: string, opts: RunCommandOptions): Promise<Comm
   });
 }
 
-/** The commands' environment: no GitHub, runner or factory variables, only what a test run needs. */
-export function commandEnv(env: Env, extra: Record<string, string> = {}): Record<string, string> {
+/**
+ * The commands' environment: no GitHub, runner or factory variables, only what a test run needs. `binDirs` (absolute)
+ * go first on PATH.
+ */
+export function commandEnv(env: Env, extra: Record<string, string> = {}, binDirs: readonly string[] = []): Record<string, string> {
   const out: Record<string, string> = { CI: "true" };
-  const path = env.GLOBALHOST_PRODUCT_PATH || env.PATH;
+  const path = [...binDirs, env.GLOBALHOST_PRODUCT_PATH || env.PATH].filter((p) => p).join(delimiter);
   if (path) out.PATH = path;
   for (const key of ["HOME", "LANG", "LC_ALL", "TMPDIR", "TZ"]) {
     const value = env[key];
@@ -203,16 +215,55 @@ export function commandEnv(env: Env, extra: Record<string, string> = {}): Record
   return { ...out, ...extra };
 }
 
-export function phaseMinutes(raw: string | undefined): number {
-  if (raw === undefined || raw === "") return TESTS_FIRST_DEFAULT_PHASE_MINUTES;
+const minutes = (name: string, raw: string | undefined, fallback: number, max: number): number => {
+  if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > TESTS_FIRST_MAX_PHASE_MINUTES) {
-    throw new Error(`GLOBALHOST_TESTS_FIRST_PHASE_MINUTES must be a whole number from 1 to ${TESTS_FIRST_MAX_PHASE_MINUTES}`);
-  }
+  if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${name} must be a whole number from 1 to ${max}`);
   return n;
+};
+
+export const phaseMinutes = (raw: string | undefined): number =>
+  minutes("GLOBALHOST_TESTS_FIRST_PHASE_MINUTES", raw, TESTS_FIRST_DEFAULT_PHASE_MINUTES, TESTS_FIRST_MAX_PHASE_MINUTES);
+
+export const totalMinutes = (raw: string | undefined): number =>
+  minutes("GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES", raw, TESTS_FIRST_DEFAULT_TOTAL_MINUTES, TESTS_FIRST_MAX_TOTAL_MINUTES);
+
+const PHASE_COMMIT: Record<TestsFirstPhase, "mergeBase" | "head"> = { "tests-on-base": "mergeBase", base: "mergeBase", head: "head" };
+
+/** Paths per git invocation when overlaying the first commit's tests, well under any argv limit. */
+const PATHS_PER_GIT_CALL = 200;
+
+const chunks = <T>(items: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+/** The merge base of the PR base and head: what the PR merges into, and where its tests must fail. */
+export async function prMergeBase(repoDir: string, base: string, head: string): Promise<string> {
+  const sha = (await readGit(repoDir, ["merge-base", base, head])).trim();
+  if (!COMMIT_SHA.test(sha)) throw new HistoryError();
+  return sha;
 }
 
-const PHASE_COMMIT: Record<TestsFirstPhase, "first" | "base" | "head"> = { "tests-on-base": "first", base: "base", head: "head" };
+/** Files of `sha`'s tree among `paths` that are missing. Reads the tree, so no PR code runs. */
+export async function missingAt(repoDir: string, sha: string, paths: readonly string[]): Promise<string[]> {
+  const listing = await readGit(repoDir, ["ls-tree", "-r", "-z", "--name-only", sha]);
+  const present = new Set(listing.split("\0"));
+  return paths.filter((p) => !present.has(p));
+}
+
+/**
+ * Applies only the first commit's test changes to the worktree's (clean) checkout: its added and modified test files
+ * as they are in the first commit, and its deleted test files removed. Literal pathspecs, since the paths are
+ * agent-written (a leading `:` would otherwise be pathspec magic).
+ */
+async function overlayTests(work: string, first: string, testFiles: readonly string[], deleted: readonly string[]): Promise<void> {
+  for (const batch of chunks(testFiles, PATHS_PER_GIT_CALL)) await readGit(work, ["--literal-pathspecs", "checkout", first, "--", ...batch]);
+  for (const batch of chunks(deleted, PATHS_PER_GIT_CALL)) {
+    await readGit(work, ["--literal-pathspecs", "rm", "-q", "-r", "--ignore-unmatch", "--", ...batch]);
+  }
+}
 
 /** Runs the check and writes the job summary. The caller turns `report.code` into the exit code. */
 export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOutcome> {
@@ -222,7 +273,10 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
   const head = env.GLOBALHOST_PR_HEAD_SHA ?? "";
   if (!repoDir) throw new Error("GITHUB_WORKSPACE is not set");
   if (!COMMIT_SHA.test(prBase) || !COMMIT_SHA.test(head)) throw new Error("GLOBALHOST_PR_BASE_SHA and GLOBALHOST_PR_HEAD_SHA must be commit SHAs");
-  const timeoutMs = phaseMinutes(env.GLOBALHOST_TESTS_FIRST_PHASE_MINUTES) * 60_000;
+  const phaseMs = phaseMinutes(env.GLOBALHOST_TESTS_FIRST_PHASE_MINUTES) * 60_000;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + totalMinutes(env.GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES) * 60_000;
+  const timing: Timing = { phaseMs, deadline, now };
   const run = deps.runCommand ?? runShell;
 
   const finish = async (report: TestsFirstReport): Promise<TestsFirstOutcome> => {
@@ -233,37 +287,49 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
     return { report, summary };
   };
 
+  // factory.yaml and detection at the PR base, never the head: a head can't switch the check off or change its command.
   const parts = await runnableParts(repoDir, prBase, deps);
-  if (parts.length === 0) return finish({ code: "not-applicable" });
+  if (!parts.some((p) => p.spec)) return finish({ code: "not-applicable" });
 
-  let history: { first: string | undefined; base: string | undefined; classified: ReturnType<typeof classifyFirstCommit> };
+  let history: { first: string | undefined; mergeBase: string; classified: ReturnType<typeof classifyFirstCommit> };
   try {
     const first = (await prCommits(repoDir, prBase, head))[0];
     const read = first ? await readFirstCommit(repoDir, first) : undefined;
-    history = { first, base: read?.parent, classified: classifyFirstCommit(parts, read?.commit) };
+    history = { first, mergeBase: await prMergeBase(repoDir, prBase, head), classified: classifyFirstCommit(parts, read?.commit) };
   } catch (e) {
     if (e instanceof HistoryError) return finish({ code: "history-unreadable" });
     throw e;
   }
   const { classified } = history;
   if (!classified.ok) return finish(classified.code === "first-commit-not-tests" ? { code: classified.code, paths: classified.paths } : { code: classified.code });
-  if (!history.first || !history.base) return finish({ code: "history-unreadable" });
+  if (!history.first) return finish({ code: "history-unreadable" });
+  const first = history.first;
   const touched = classified.parts;
-  log(`tests-first: first commit ${history.first.slice(0, 12)} adds or changes ${classified.testFiles.length} test file(s) in ${touched.join(", ")}`);
+  log(`tests-first: first commit ${first.slice(0, 12)} adds or changes ${classified.testFiles.length} test file(s) in ${touched.join(", ")}`);
 
-  const toRun = parts.filter((p) => touched.includes(p.name));
-  const commits = { first: history.first, base: history.base, head };
+  // Later commits may fix a test, but a head without the first commit's tests passes nothing they asked for.
+  try {
+    const missing = await missingAt(repoDir, head, classified.testFiles);
+    if (missing.length > 0) return finish({ code: "tests-removed-at-head", paths: missing });
+  } catch (e) {
+    if (e instanceof HistoryError) return finish({ code: "history-unreadable" });
+    throw e;
+  }
+
+  const toRun = parts.filter((p): p is RunnablePart & { spec: TestsFirstSpec } => touched.includes(p.name) && p.spec !== undefined);
+  const commits = { mergeBase: history.mergeBase, head };
   const results: Record<string, PartPhases> = Object.fromEntries(toRun.map((p) => [p.name, {}]));
   const workRoot = await mkdtemp(join(env.RUNNER_TEMP || tmpdir(), "globalhost-tests-first-"));
   const work = join(workRoot, "tree");
   try {
-    await readGit(repoDir, ["worktree", "add", "--detach", work, commits.first]);
+    await readGit(repoDir, ["worktree", "add", "--detach", work, commits.mergeBase]);
     for (const phase of TESTS_FIRST_PHASES) {
       const sha = commits[PHASE_COMMIT[phase]];
       await readGit(work, ["checkout", "--detach", "--force", sha]);
       await readGit(work, ["clean", "-ffdx", "--quiet"]);
+      if (phase === "tests-on-base") await overlayTests(work, first, classified.testFiles, classified.deletedTestFiles);
       for (const part of toRun) {
-        results[part.name]![phase] = await runPhase(part, join(work, part.path), env, run, timeoutMs);
+        results[part.name]![phase] = await runPhase(part, work, env, run, timing);
         log(`tests-first: ${phase} (${sha.slice(0, 12)}), part ${part.name}: ${results[part.name]![phase]}`);
       }
       const judged = judgeTestsFirst(touched, results);
@@ -284,19 +350,46 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
   }
 }
 
+interface Timing {
+  /** Each command's own limit. */
+  phaseMs: number;
+  /** When the whole check must have finished (epoch ms). */
+  deadline: number;
+  now: () => number;
+}
+
+/** Part-relative bin directories as absolute paths, keeping only those inside the worktree. */
+function resolveBinDirs(work: string, cwd: string, dirs: readonly string[] = []): string[] {
+  return dirs
+    .map((d) => resolve(cwd, d))
+    .filter((d) => {
+      const rel = relative(work, d);
+      return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    });
+}
+
 async function runPhase(
-  part: RunnablePart,
-  cwd: string,
+  part: RunnablePart & { spec: TestsFirstSpec },
+  work: string,
   env: Env,
   run: NonNullable<TestsFirstDeps["runCommand"]>,
-  timeoutMs: number,
+  timing: Timing,
 ): Promise<PhaseOutcome> {
+  const cwd = join(work, part.path);
   // The part's directory is a non-test path, so the first commit can't remove it; a head that does fails its tests.
   if (!(await stat(cwd).then((s) => s.isDirectory(), () => false))) return "failed";
-  const opts = { cwd, env: commandEnv(env, part.spec.env), timeoutMs };
-  const installed = await run(part.spec.install, opts);
+  const opts = (): RunCommandOptions | undefined => {
+    const left = timing.deadline - timing.now();
+    if (left <= 0) return undefined;
+    return { cwd, env: commandEnv(env, part.spec.env, resolveBinDirs(work, cwd, part.spec.binDirs)), timeoutMs: Math.min(timing.phaseMs, left) };
+  };
+  const installOpts = opts();
+  if (!installOpts) return "timeout";
+  const installed = await run(part.spec.install, installOpts);
   if (installed !== "ok") return installed === "timeout" ? "timeout" : "install-failed";
-  const tested = await run(part.spec.test, opts);
+  const testOpts = opts();
+  if (!testOpts) return "timeout";
+  const tested = await run(part.spec.test, testOpts);
   return tested === "ok" ? "passed" : tested === "timeout" ? "timeout" : "failed";
 }
 

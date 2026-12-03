@@ -82,10 +82,17 @@ export const WEB_APP_TEST_GLOBS = [
 ] as const;
 
 /**
- * The tests-first check runs the part's `test` script (the CI `test` step) after the usual install. A part without a
- * `test` script has nothing to check. The Playwright smoke step isn't run: it needs a build and a server.
+ * The tests-first check runs the part's `test` script after the usual install. Not as `<pm> run test`, which would read
+ * the PR head's package.json in the head phase (a head could redefine `test` as `true`): the script's text as detected
+ * at the base commit, with the part's and each ancestor's `node_modules/.bin` first on PATH, as a package manager's
+ * `run` does. What that text calls (a runner config, another script) still comes from the tree under test (ADR-0027).
+ * A part without a `test` script has nothing to check. The Playwright smoke step isn't run: it needs a build and a
+ * server.
  */
 export function webAppTestsFirst(part: PartCtx<WebAppConfig, WebAppDetection>): TestsFirstSpec | undefined {
-  if (!part.detection.scripts.test) return undefined;
-  return { testGlobs: [...WEB_APP_TEST_GLOBS], install: installCommand(part), test: runScript(part.detection.packageManager, "test") };
+  const test = part.detection.testScript;
+  if (!part.detection.scripts.test || test === undefined) return undefined;
+  const depth = part.path === "." ? 0 : part.path.split("/").length;
+  const binDirs = Array.from({ length: depth + 1 }, (_, i) => `${"../".repeat(i)}node_modules/.bin`);
+  return { testGlobs: [...WEB_APP_TEST_GLOBS], install: installCommand(part), test, binDirs };
 }

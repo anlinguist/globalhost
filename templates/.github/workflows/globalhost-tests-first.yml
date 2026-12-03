@@ -1,7 +1,7 @@
 # globalhost acceptance-tests-first check (rendered into product repos by `globalhost install`; PLAN P2-02, ADR-0027).
-# On a factory PR, checks that the builder's first commit holds only test files, that those tests fail on the commit it
-# started from (and that commit's own tests pass), and that the PR head passes them. The job's name is the check:
-# `globalhost/tests-first`. It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0027).
+# On a factory PR, checks that the builder's first commit holds only test files, that those tests fail on the PR's
+# merge base (and the merge base's own tests pass), and that the PR head still has them and passes them. The job's
+# name is the check: `globalhost/tests-first`. It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0027).
 # This job runs agent-written code (the PR's tests and implementation), like the product's own CI. So it has no
 # secrets, no environment, no OIDC and a read-only token that no step but checkout gets. factory.yaml and the test
 # command are read at the PR's base commit; the factory step runs from the pinned action, not from the PR.
@@ -28,8 +28,10 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    # Up to three phases, each an install plus the test command (the step's own limit is phase-minutes per command).
-    timeout-minutes: 60
+    # Up to three phases, each an install plus the test command. The step limits each command to phase-minutes and the
+    # whole check to total-minutes, and reports `timeout` itself; keep timeout-minutes at least 10 above total-minutes
+    # so setup fits and the job isn't cancelled before the report is written.
+    timeout-minutes: 90
     permissions:
       contents: read # checkout, including a private repo
     steps:
@@ -53,6 +55,7 @@ jobs:
         with:
           step: tests-first
           phase-minutes: "15"
+          total-minutes: "80"
         env:
           GLOBALHOST_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GLOBALHOST_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

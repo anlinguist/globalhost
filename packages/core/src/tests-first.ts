@@ -1,5 +1,5 @@
 // Acceptance-tests-first (P2-02, ADR-0027): the builder's first commit on a factory branch holds only tests, and those
-// tests fail on the commit it started from and pass on the PR head. Trusted code checks it, not the agent: the
+// tests fail on the PR's merge base and pass on the PR head. Trusted code checks it, not the agent: the
 // installed `globalhost-tests-first.yml` job (no secrets, `contents: read`) runs `globalhost dispatch tests-first`.
 //
 // This file is the pure part: which commit is "first", whether it touches only test files, and what the phase results
@@ -21,13 +21,14 @@ export const MAX_TESTS_FIRST_COMMITS = 500;
 
 /**
  * What the check found. `pass` and `not-applicable` are green; everything else is red, with its own fixed text.
- * - `not-applicable`: no part's profile has a test command, so there is nothing to enforce.
+ * - `not-applicable`: no part's profile has a test command, or the first commit only touches parts without one.
  * - `no-commits`: the PR has no commits of its own.
  * - `first-commit-merge`: the first commit is a merge.
  * - `first-commit-not-tests`: the first commit changes a file that isn't a test file.
  * - `no-tests`: the first commit adds or changes no test file.
- * - `tests-pass-on-base`: with only the first commit's tests applied, the test command still passes.
- * - `base-failing`: the test command already fails on the base commit, so failing tests prove nothing.
+ * - `tests-pass-on-base`: the merge base with only the first commit's tests applied still passes the test command.
+ * - `base-failing`: the test command already fails on the merge base, so failing tests prove nothing.
+ * - `tests-removed-at-head`: a test file the first commit added or changed is gone at the PR head.
  * - `head-fails`: the test command fails on the PR head.
  * - `install-failed`, `timeout`: a phase couldn't run to a result.
  * - `history-unreadable`: the commits couldn't be read or the history is malformed.
@@ -41,6 +42,7 @@ export const TESTS_FIRST_CODES = [
   "no-tests",
   "tests-pass-on-base",
   "base-failing",
+  "tests-removed-at-head",
   "head-fails",
   "install-failed",
   "timeout",
@@ -48,19 +50,25 @@ export const TESTS_FIRST_CODES = [
 ] as const;
 export type TestsFirstCode = (typeof TESTS_FIRST_CODES)[number];
 
-/** The phases, in the order they run: the first commit's tree, its parent (the base), then the PR head. */
+/**
+ * The phases, in the order they run: the PR's merge base (`git merge-base <PR base> <head>`, what the PR actually
+ * merges into) with only the first commit's test changes applied, the plain merge base, then the PR head. Not the
+ * first commit's own parent: a builder could start the first commit from an old commit that predates behaviour already
+ * on the default branch, and tests of that behaviour would fail there.
+ */
 export const TESTS_FIRST_PHASES = ["tests-on-base", "base", "head"] as const;
 export type TestsFirstPhase = (typeof TESTS_FIRST_PHASES)[number];
 
 /** One phase's result for one part: the test command's outcome, or why it didn't get one. */
 export type PhaseOutcome = "passed" | "failed" | "install-failed" | "timeout";
 
-/** A part the check can run: its factory.yaml name and path, and the profile's part-relative test globs. */
+/** A factory.yaml part: its name and path, and the profile's part-relative test globs if the check can run it. */
 export interface TestsFirstPart {
   name: string;
   /** Repo-relative; "." for the root. */
   path: string;
-  testGlobs: readonly string[];
+  /** Undefined when the part's profile has no tests-first spec: the check leaves the part's files alone. */
+  testGlobs: readonly string[] | undefined;
 }
 
 /** One changed path from `git diff-tree --no-renames --name-status`: A, M, D, T (type change) and the rest. */
@@ -77,19 +85,43 @@ export interface FirstCommit {
 export type FirstCommitClass =
   | { ok: false; code: "no-commits" | "first-commit-merge" | "history-unreadable" | "no-tests" }
   | { ok: false; code: "first-commit-not-tests"; paths: string[] }
-  | { ok: true; testFiles: string[]; parts: string[] };
+  | { ok: false; code: "not-applicable" }
+  | {
+      ok: true;
+      /** Added, modified or type-changed test files: what the merge base gets from the first commit. */
+      testFiles: string[];
+      /** Test files the first commit deletes; deleted on the merge base too. */
+      deletedTestFiles: string[];
+      parts: string[];
+    };
+
+const depth = (partPath: string) => (partPath === "." ? 0 : partPath.split("/").length);
 
 /**
- * A path is a test file of a part only if every form of it (as written, lexically resolved, case- and
- * trailing-dot-folded) sits inside the part and matches one of its test globs. So `tests/../src/app.ts` is not a test.
+ * The part a path belongs to: the most specific (deepest) part that contains every form of it (as written, lexically
+ * resolved, case- and trailing-dot-folded); factory.yaml order breaks ties. So a nested part's files belong to it, not
+ * to a root part listed first. Undefined when no part contains it.
+ */
+export function owningPart(parts: readonly TestsFirstPart[], path: string): TestsFirstPart | undefined {
+  const forms = pathForms(path);
+  let best: TestsFirstPart | undefined;
+  for (const part of parts) {
+    const all = scopeGlobToPart(part.path, "**");
+    if (!forms.every((form) => globMatch(all, form))) continue;
+    if (!best || depth(part.path) > depth(best.path)) best = part;
+  }
+  return best;
+}
+
+/**
+ * A path is a test file of a part only if that part owns it (owningPart), the part is checked, and every form of the
+ * path matches one of the part's test globs. So `tests/../src/app.ts` is not a test.
  */
 export function testFilePart(parts: readonly TestsFirstPart[], path: string): string | undefined {
-  const forms = pathForms(path);
-  for (const part of parts) {
-    const globs = part.testGlobs.map((g) => scopeGlobToPart(part.path, g));
-    if (forms.every((form) => globs.some((g) => globMatch(g, form)))) return part.name;
-  }
-  return undefined;
+  const part = owningPart(parts, path);
+  if (!part?.testGlobs) return undefined;
+  const globs = part.testGlobs.map((g) => scopeGlobToPart(part.path, g));
+  return pathForms(path).every((form) => globs.some((g) => globMatch(g, form))) ? part.name : undefined;
 }
 
 /**
@@ -102,22 +134,33 @@ export function classifyFirstCommit(parts: readonly TestsFirstPart[], first: Fir
   if (first.parents !== 1) return { ok: false, code: "history-unreadable" };
   const nonTests: string[] = [];
   const tests: string[] = [];
+  const deleted: string[] = [];
   const touched = new Set<string>();
+  let unchecked = 0;
   for (const change of first.changes) {
+    const owner = owningPart(parts, change.path);
+    // A part the check can't run (its profile has no test command): its files are out of scope, test or not.
+    if (owner && !owner.testGlobs) {
+      unchecked += 1;
+      continue;
+    }
     const part = testFilePart(parts, change.path);
     if (part === undefined) {
       nonTests.push(change.path);
       continue;
     }
     // A deleted test is a test change, but it isn't an acceptance test.
-    if (change.status === "D") continue;
+    if (change.status === "D") {
+      deleted.push(change.path);
+      continue;
+    }
     tests.push(change.path);
     touched.add(part);
   }
   if (nonTests.length > 0) return { ok: false, code: "first-commit-not-tests", paths: nonTests };
-  if (tests.length === 0) return { ok: false, code: "no-tests" };
+  if (tests.length === 0) return unchecked > 0 && deleted.length === 0 ? { ok: false, code: "not-applicable" } : { ok: false, code: "no-tests" };
   // Factory.yaml order, so runs and reports are stable.
-  return { ok: true, testFiles: tests, parts: parts.filter((p) => touched.has(p.name)).map((p) => p.name) };
+  return { ok: true, testFiles: tests, deletedTestFiles: deleted, parts: parts.filter((p) => touched.has(p.name)).map((p) => p.name) };
 }
 
 /** One part's results so far; a phase that didn't run is absent. */
@@ -159,14 +202,15 @@ export const testsFirstPassed = (code: TestsFirstCode): boolean => code === "pas
 
 /** Fixed text per code. No part of it comes from the repo. */
 export const TESTS_FIRST_MESSAGES: Readonly<Record<TestsFirstCode, string>> = {
-  pass: "The first commit holds only tests; they fail on the base commit and pass on the PR head.",
-  "not-applicable": "No part of this repo has a test command, so acceptance-tests-first isn't checked.",
+  pass: "The first commit holds only tests; they fail on the PR's merge base and pass on the PR head.",
+  "not-applicable": "No part this PR's first commit touches has a test command the check can run, so acceptance-tests-first isn't checked.",
   "no-commits": "The PR has no commits of its own.",
   "first-commit-merge": "The PR's first commit is a merge. The first commit must hold only the new failing tests.",
   "first-commit-not-tests": "The PR's first commit changes files that aren't tests. It must hold only the new failing tests; implementation, fixtures outside test directories, config and dependency changes come in later commits.",
   "no-tests": "The PR's first commit adds or changes no test file. It must hold the new failing tests.",
-  "tests-pass-on-base": "The first commit's tests pass on the base commit, so they don't test the change. Acceptance tests must fail before the implementation and run under the part's test command.",
-  "base-failing": "The test command already fails on the base commit, so the first commit's failing tests prove nothing. Fix the base first.",
+  "tests-pass-on-base": "The first commit's tests pass on the PR's merge base, so they don't test the change. Acceptance tests must fail before the implementation and run under the part's test command.",
+  "base-failing": "The test command already fails on the PR's merge base, so the first commit's failing tests prove nothing. Fix the base first.",
+  "tests-removed-at-head": "A test file the first commit added or changed is missing at the PR head. Later commits may fix tests but not drop them.",
   "head-fails": "The test command fails on the PR head.",
   "install-failed": "Installing dependencies failed, so the tests couldn't run.",
   timeout: "A phase ran past its time limit.",
@@ -174,13 +218,13 @@ export const TESTS_FIRST_MESSAGES: Readonly<Record<TestsFirstCode, string>> = {
 };
 
 const PHASE_LABEL: Readonly<Record<TestsFirstPhase, string>> = {
-  "tests-on-base": "the first commit (base plus the new tests)",
-  base: "the base commit",
+  "tests-on-base": "the PR's merge base plus the first commit's tests",
+  base: "the PR's merge base",
   head: "the PR head",
 };
 
 export interface TestsFirstReport extends TestsFirstJudgement {
-  /** Paths the code is about (non-test files in the first commit), raw; the renderer makes them safe. */
+  /** Paths the code is about (non-test files in the first commit, tests missing at the head), raw; the renderer makes them safe. */
   paths?: readonly string[];
 }
 

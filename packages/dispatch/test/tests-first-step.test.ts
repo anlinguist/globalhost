@@ -2,12 +2,21 @@
 // test command is a tiny shell runner, so these tests exercise the real git reads, worktree and process handling
 // without naming a test framework.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createRegistry, z, type Profile, type ProfileDescriptor, type TestsFirstSpec } from "@globalhost/core";
-import { commandEnv, phaseMinutes, testsFirstExitCode, testsFirstStep, type CommandResult, type RunCommandOptions } from "../src/index.js";
+import {
+  commandEnv,
+  phaseMinutes,
+  runShell,
+  testsFirstExitCode,
+  testsFirstStep,
+  totalMinutes,
+  type CommandResult,
+  type RunCommandOptions,
+} from "../src/index.js";
 
 const descriptor: ProfileDescriptor = {
   id: "shell",
@@ -18,11 +27,17 @@ const descriptor: ProfileDescriptor = {
 };
 const registry = createRegistry([descriptor], []);
 
+// Like web-app's `test` script, the test command comes from detection: test-command.txt as read at the commit detected.
 const shellProfile = {
   ...descriptor,
-  detect: async () => ({ confidence: 1, evidence: [], suggestedConfig: {} }),
-  testsFirst: (part: { config: { noTests?: boolean; install?: string } }): TestsFirstSpec | undefined =>
-    part.config.noTests ? undefined : { testGlobs: ["tests/**"], install: part.config.install ?? "true", test: "sh run-tests.sh" },
+  detect: async (repo: { readFile(p: string): Promise<string | undefined> }) => ({
+    confidence: 1,
+    evidence: [],
+    suggestedConfig: {},
+    testCommand: (await repo.readFile("test-command.txt"))?.trim(),
+  }),
+  testsFirst: (part: { config: { noTests?: boolean; install?: string }; detection: { testCommand?: string } }): TestsFirstSpec | undefined =>
+    part.config.noTests ? undefined : { testGlobs: ["tests/**"], install: part.config.install ?? "true", test: part.detection.testCommand ?? "sh run-tests.sh" },
 } as unknown as Profile;
 
 const RUNNER = `for t in tests/*.sh; do [ -e "$t" ] || continue; sh "$t" || exit 1; done\n`;
@@ -78,7 +93,12 @@ function baseRepo(config?: string, extra: Record<string, string> = {}): { repo: 
   return { repo, base };
 }
 
-async function check(repo: Repo, prBase: string, head: string, opts: { runCommand?: (c: string, o: RunCommandOptions) => Promise<CommandResult>; env?: Record<string, string> } = {}) {
+async function check(
+  repo: Repo,
+  prBase: string,
+  head: string,
+  opts: { runCommand?: (c: string, o: RunCommandOptions) => Promise<CommandResult>; env?: Record<string, string>; now?: () => number } = {},
+) {
   const lines: string[] = [];
   const summaryFile = join(repo.dir, "..", `${repo.dir.split("/").pop()}-summary.md`);
   dirs.push(summaryFile);
@@ -88,6 +108,7 @@ async function check(repo: Repo, prBase: string, head: string, opts: { runComman
     registry,
     profiles: [shellProfile],
     ...(opts.runCommand ? { runCommand: opts.runCommand } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
   });
   return { ...out, lines, written: readFileSync(summaryFile, "utf8") };
 }
@@ -105,7 +126,7 @@ describe("tests-first step", () => {
     expect(testsFirstExitCode(out.report.code)).toBe(0);
     expect(out.written).toContain("passed (`pass`)");
     expect(out.lines.some((l) => l.startsWith("::notice title=tests-first::globalhost/tests-first pass:"))).toBe(true);
-    expect(out.lines).toContain(`tests-first: tests-on-base (${repo.git("rev-parse", "HEAD~1").slice(0, 12)}), part web: failed`);
+    expect(out.lines).toContain(`tests-first: tests-on-base (${base.slice(0, 12)}), part web: failed`);
     // The worktree is gone and the checkout is untouched.
     expect(repo.git("worktree", "list").split("\n")).toHaveLength(1);
     expect(repo.git("status", "--porcelain")).toBe("");
@@ -137,7 +158,7 @@ describe("tests-first step", () => {
     const head = repo.commit("Impl", CART_IMPL);
     const out = await check(repo, base, head);
     expect(out.report).toEqual({ code: "tests-pass-on-base", part: "web", phase: "tests-on-base" });
-    expect(out.written).toContain("Part `web`, on the first commit");
+    expect(out.written).toContain("Part `web`, on the PR's merge base plus the first commit's tests");
   });
 
   it("no tests: an empty first commit", async () => {
@@ -201,6 +222,98 @@ describe("tests-first step", () => {
     expect(base).not.toBe(mainTip);
   });
 
+  it("adversarial: a first commit started from an old commit is judged on the PR's merge base", async () => {
+    // The cart is already on main. The builder starts its tests from a commit before it, merges main, and adds a
+    // trivial commit: the tests fail on the first commit's own parent but drove no change.
+    const repo = new Repo();
+    const old = repo.commit("old", { "factory.yaml": factoryYaml(), "run-tests.sh": RUNNER, "src/app.txt": "app\n" });
+    const mainTip = repo.commit("cart already on main", CART_IMPL);
+    repo.git("checkout", "-q", "-b", "factory/issue-1", old);
+    repo.commit("Add failing tests", CART_TEST);
+    repo.git("merge", "-q", "--no-edit", "main");
+    const head = repo.commit("Trivial", { "src/noop.txt": "n\n" });
+    const out = await check(repo, mainTip, head);
+    expect(out.report).toEqual({ code: "tests-pass-on-base", part: "web", phase: "tests-on-base" });
+    expect(out.lines).toContain(`tests-first: tests-on-base (${mainTip.slice(0, 12)}), part web: passed`);
+  });
+
+  it("the merge base gets only the first commit's test changes, deletions included", async () => {
+    const { repo, base } = baseRepo(undefined, { "tests/legacy.sh": "true\n" });
+    repo.commit("Replace the legacy test with failing cart tests", { ...CART_TEST, "tests/legacy.sh": null });
+    repo.commit("More tests", { "tests/later.sh": "true\n" });
+    const head = repo.commit("Impl", CART_IMPL);
+    const seen: string[] = [];
+    const out = await check(repo, base, head, {
+      runCommand: async (c, o) => {
+        if (c !== "true") {
+          const has = (p: string) => (existsSync(join(o.cwd, p)) ? p : `-${p}`);
+          seen.push([has("tests/cart.sh"), has("tests/legacy.sh"), has("tests/later.sh"), has("src/cart.txt")].join(" "));
+        }
+        return c === "true" ? "ok" : seen.length === 1 ? "failed" : "ok";
+      },
+    });
+    expect(out.report).toEqual({ code: "pass" });
+    expect(seen).toEqual([
+      "tests/cart.sh -tests/legacy.sh -tests/later.sh -src/cart.txt", // merge base + the first commit's tests
+      "-tests/cart.sh tests/legacy.sh -tests/later.sh -src/cart.txt", // plain merge base
+      "tests/cart.sh -tests/legacy.sh tests/later.sh src/cart.txt", // head
+    ]);
+  });
+
+  it("a head that drops the first commit's tests is refused before any PR code runs", async () => {
+    const { repo, base } = baseRepo();
+    repo.commit("Add failing tests", { ...CART_TEST, "tests/other.sh": "test -f src/other.txt\n" });
+    const head = repo.commit("Drop the hard test", { ...CART_IMPL, "tests/other.sh": null });
+    const ran: string[] = [];
+    const out = await check(repo, base, head, { runCommand: async (c) => (ran.push(c), "ok") });
+    expect(out.report).toEqual({ code: "tests-removed-at-head", paths: ["tests/other.sh"] });
+    expect(ran).toEqual([]);
+    expect(out.written).toContain("- `tests/other.sh`");
+  });
+
+  it("adversarial: a head that redefines the test command is still run with the base's", async () => {
+    const { repo, base } = baseRepo(undefined, { "test-command.txt": "sh run-tests.sh\n" });
+    repo.commit("Add failing tests", CART_TEST);
+    const head = repo.commit("Make the tests pass without the cart", { "test-command.txt": "true\n" });
+    expect((await check(repo, base, head)).report).toEqual({ code: "head-fails", part: "web", phase: "head" });
+  });
+
+  it("factory.yaml is read at the PR base: a head that switches the check off is still checked", async () => {
+    const { repo, base } = baseRepo();
+    repo.commit("Add failing tests", CART_TEST);
+    const head = repo.commit("Turn the check off", { "factory.yaml": factoryYaml("{ noTests: true }") });
+    const out = await check(repo, base, head);
+    expect(out.report).toEqual({ code: "head-fails", part: "web", phase: "head" });
+  });
+
+  it("PR code gets no GitHub or factory variables, even when the step has them", async () => {
+    const { repo, base } = baseRepo();
+    repo.commit("Add failing tests", { "tests/cart.sh": 'test -z "$GITHUB_TOKEN" && test -z "$GLOBALHOST_PR_HEAD_SHA" && test -z "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" && test -f src/cart.txt\n' });
+    const head = repo.commit("Impl", CART_IMPL);
+    const out = await check(repo, base, head, { env: { GITHUB_TOKEN: "ghs_secret", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "x" } });
+    expect(out.report).toEqual({ code: "pass" });
+  });
+
+  it("the whole check has a deadline: past it, the next command isn't started and the result is a timeout", async () => {
+    const { repo, base } = baseRepo();
+    repo.commit("Add failing tests", CART_TEST);
+    const head = repo.commit("Impl", CART_IMPL);
+    let clock = 0;
+    const limits: number[] = [];
+    const out = await check(repo, base, head, {
+      env: { GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES: "20", GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: "15" },
+      now: () => clock,
+      runCommand: async (c, o) => {
+        limits.push(o.timeoutMs);
+        clock += 12 * 60_000;
+        return c === "true" ? "ok" : "failed";
+      },
+    });
+    // install (15 min limit), test (8 left), then base install would start past the deadline.
+    expect(limits).toEqual([15 * 60_000, 8 * 60_000]);
+    expect(out.report).toEqual({ code: "timeout", part: "web", phase: "base" });
+  });
+
   it("a first commit that is a merge is refused", async () => {
     const { repo, base } = baseRepo();
     repo.git("checkout", "-q", "main");
@@ -227,6 +340,42 @@ describe("tests-first step", () => {
     expect(() => phaseMinutes("1.5")).toThrow();
     expect(phaseMinutes(undefined)).toBe(15);
     expect(phaseMinutes("30")).toBe(30);
+    expect(totalMinutes(undefined)).toBe(80);
+    expect(() => totalMinutes("0")).toThrow();
+    expect(() => totalMinutes("331")).toThrow();
+  });
+});
+
+describe("runShell", () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = async (pid: number) => {
+    for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+    return !alive(pid);
+  };
+
+  it("kills the whole process group at the limit and reports a timeout", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-tests-first-shell-"));
+    dirs.push(dir);
+    const started = Date.now();
+    const result = await runShell("sleep 30 & echo $! > bg.pid; sleep 30", { cwd: dir, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 1000 });
+    expect(result).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(await gone(Number(readFileSync(join(dir, "bg.pid"), "utf8")))).toBe(true);
+  });
+
+  it("a command that exits leaves no background process behind", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-tests-first-shell-"));
+    dirs.push(dir);
+    expect(await runShell("sleep 30 & echo $! > bg.pid; exit 0", { cwd: dir, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 10_000 })).toBe("ok");
+    expect(await gone(Number(readFileSync(join(dir, "bg.pid"), "utf8")))).toBe(true);
+    expect(await runShell("exit 4", { cwd: dir, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 10_000 })).toBe("failed");
   });
 });
 
@@ -247,5 +396,9 @@ describe("commandEnv", () => {
       { NEXT_PUBLIC_X: "1" },
     );
     expect(env).toEqual({ CI: "true", PATH: "/product-node/bin:/usr/bin", HOME: "/home/runner", NEXT_PUBLIC_X: "1" });
+  });
+
+  it("puts the profile's bin directories first on PATH", () => {
+    expect(commandEnv({ PATH: "/usr/bin" }, {}, ["/w/node_modules/.bin"]).PATH).toBe("/w/node_modules/.bin:/usr/bin");
   });
 });

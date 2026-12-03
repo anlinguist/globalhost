@@ -347,6 +347,7 @@ export {
   MAX_TESTS_FIRST_COMMITS,
   MAX_TESTS_FIRST_PATHS,
   renderTestsFirstReport,
+  owningPart,
   testFilePart,
   TESTS_FIRST_CHECK,
   TESTS_FIRST_CODES,

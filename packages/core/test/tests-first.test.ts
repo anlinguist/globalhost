@@ -3,6 +3,7 @@ import {
   classifyFirstCommit,
   judgeTestsFirst,
   MAX_TESTS_FIRST_PATHS,
+  owningPart,
   renderTestsFirstReport,
   testFilePart,
   TESTS_FIRST_CHECK,
@@ -19,6 +20,17 @@ const ROOT: TestsFirstPart[] = [{ name: "web", path: ".", testGlobs: GLOBS }];
 const TWO: TestsFirstPart[] = [
   { name: "web", path: "apps/web", testGlobs: GLOBS },
   { name: "api", path: "apps/api", testGlobs: GLOBS },
+];
+
+// A root part listed first and a nested part: the nested part's files are its own.
+const NESTED: TestsFirstPart[] = [
+  { name: "web", path: ".", testGlobs: ["**/tests/**"] },
+  { name: "app", path: "apps/web", testGlobs: ["**/tests/**", "**/*.test.*"] },
+];
+// A checked part next to one whose profile has no tests-first spec.
+const MIXED: TestsFirstPart[] = [
+  { name: "web", path: "apps/web", testGlobs: GLOBS },
+  { name: "svc", path: "svc", testGlobs: undefined },
 ];
 
 const commit = (changes: Array<[string, string]>, parents = 1) => ({ parents, changes: changes.map(([status, path]) => ({ status, path })) });
@@ -48,6 +60,25 @@ describe("testFilePart", () => {
   it("folds case the way the path policy does, so a case variant of a test path is still a test", () => {
     expect(testFilePart(ROOT, "Tests/Home.ts")).toBe("web");
   });
+
+  it("nested parts: the most specific part owns a path, whatever the factory.yaml order", () => {
+    expect(owningPart(NESTED, "apps/web/tests/x.test.ts")?.name).toBe("app");
+    expect(testFilePart(NESTED, "apps/web/tests/x.test.ts")).toBe("app");
+    expect(testFilePart([...NESTED].reverse(), "apps/web/tests/x.test.ts")).toBe("app");
+    // Only the owner's globs count: the root's `**/tests/**` doesn't make a nested non-test a test, and vice versa.
+    expect(testFilePart(NESTED, "apps/web/src/x.test.ts")).toBe("app");
+    expect(testFilePart(NESTED, "src/x.test.ts")).toBeUndefined();
+    expect(testFilePart(NESTED, "tests/x.ts")).toBe("web");
+    // A sibling whose name shares a prefix isn't inside the nested part.
+    expect(owningPart(NESTED, "apps/web2/tests/x.ts")?.name).toBe("web");
+    // Climbing out of the nested part lands in the root part's ownership, on every form.
+    expect(owningPart(NESTED, "apps/web/../../tests/x.ts")?.name).toBe("web");
+  });
+
+  it("a part without test globs owns its files but has no tests", () => {
+    expect(owningPart(MIXED, "svc/tests/a.ts")?.name).toBe("svc");
+    expect(testFilePart(MIXED, "svc/tests/a.ts")).toBeUndefined();
+  });
 });
 
 describe("classifyFirstCommit", () => {
@@ -55,8 +86,34 @@ describe("classifyFirstCommit", () => {
     expect(classifyFirstCommit(ROOT, commit([["A", "src/cart.test.ts"], ["M", "tests/checkout.test.ts"]]))).toEqual({
       ok: true,
       testFiles: ["src/cart.test.ts", "tests/checkout.test.ts"],
+      deletedTestFiles: [],
       parts: ["web"],
     });
+  });
+
+  it("lists deleted test files apart, so the merge base gets them deleted too", () => {
+    expect(classifyFirstCommit(ROOT, commit([["A", "tests/new.test.ts"], ["D", "tests/old.test.ts"]]))).toEqual({
+      ok: true,
+      testFiles: ["tests/new.test.ts"],
+      deletedTestFiles: ["tests/old.test.ts"],
+      parts: ["web"],
+    });
+  });
+
+  it("nested parts: a nested part's tests run that part, not the root listed first", () => {
+    expect(classifyFirstCommit(NESTED, commit([["A", "apps/web/tests/x.test.ts"]]))).toMatchObject({ ok: true, parts: ["app"] });
+  });
+
+  it("parts without a tests-first spec are out of scope, not non-test changes", () => {
+    // Only such parts touched: nothing to check.
+    expect(classifyFirstCommit(MIXED, commit([["A", "svc/tests/a.ts"], ["M", "svc/src/a.ts"]]))).toEqual({ ok: false, code: "not-applicable" });
+    // Mixed: the checked part's tests are checked; the other part's files don't count against the commit.
+    expect(classifyFirstCommit(MIXED, commit([["A", "apps/web/a.test.ts"], ["A", "svc/tests/a.ts"]]))).toMatchObject({ ok: true, parts: ["web"], testFiles: ["apps/web/a.test.ts"] });
+    // A checked part's source is still refused next to them, and so is a file outside every part.
+    expect(classifyFirstCommit(MIXED, commit([["A", "svc/tests/a.ts"], ["M", "apps/web/src/a.ts"]]))).toMatchObject({ code: "first-commit-not-tests", paths: ["apps/web/src/a.ts"] });
+    expect(classifyFirstCommit(MIXED, commit([["A", "svc/tests/a.ts"], ["M", "README.md"]]))).toMatchObject({ code: "first-commit-not-tests", paths: ["README.md"] });
+    // Climbing out of the unchecked part into the checked one doesn't escape the check.
+    expect(classifyFirstCommit(MIXED, commit([["A", "apps/web/a.test.ts"], ["M", "svc/../apps/web/src/a.ts"]]))).toMatchObject({ code: "first-commit-not-tests" });
   });
 
   it("runs only the parts whose tests changed, in factory.yaml order", () => {
@@ -160,7 +217,7 @@ describe("reporting", () => {
   it("names the part and phase for phase results", () => {
     const out = renderTestsFirstReport({ code: "tests-pass-on-base", part: "web", phase: "tests-on-base" });
     expect(out).toContain("failed (`tests-pass-on-base`)");
-    expect(out).toContain("Part `web`, on the first commit");
+    expect(out).toContain("Part `web`, on the PR's merge base plus the first commit's tests");
     expect(renderTestsFirstReport({ code: "pass" })).toContain("passed (`pass`)");
   });
 });
