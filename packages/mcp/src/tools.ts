@@ -193,6 +193,21 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
   }
 
   const tok = await ownerToken(ctx);
+  // revoke_share removes access from KV and needs no GitHub sign-in; without one it just can't post its audit comment.
+  if (tool === "revoke_share") {
+    try {
+      const text = await runRevokeShare(ctx, tok.ok ? new GitHubReader(tok.token, ctx.deps.fetch) : null, args.data as z.infer<typeof REVOKE_ARGS>);
+      log("ok");
+      return textResult(text);
+    } catch (err) {
+      if (err instanceof WriteRefused) {
+        log("refused", err.reason);
+        return textResult(err.userText, true);
+      }
+      log("error", "internal");
+      return textResult("The revoke failed: the share records couldn't be read or deleted. Try again.", true);
+    }
+  }
   if (!tok.ok) {
     log("expired", tok.reason);
     return resignIn(ctx, tok.reason);
@@ -205,11 +220,8 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       log("ok");
       return textResult(text);
     }
-    if (tool === "share_preview" || tool === "revoke_share") {
-      const text =
-        tool === "share_preview"
-          ? await runSharePreview(ctx, gh, args.data as z.infer<typeof SHARE_ARGS>)
-          : await runRevokeShare(ctx, gh, args.data as z.infer<typeof REVOKE_ARGS>);
+    if (tool === "share_preview") {
+      const text = await runSharePreview(ctx, gh, args.data as z.infer<typeof SHARE_ARGS>);
       log("ok");
       return textResult(text);
     }

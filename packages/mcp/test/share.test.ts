@@ -10,7 +10,7 @@ import { loadConfig, type Env } from "../src/config.js";
 import { handle } from "../src/index.js";
 import { emailHmac } from "../src/share.js";
 import { githubRoutes, HEAD_SHA, REPO } from "./fixtures/github.js";
-import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, ORIGIN, registerOwnerPasskey, SoftPasskey, type World } from "./helpers.js";
+import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, ORIGIN, registerOwnerPasskey, SoftPasskey, type MemoryStorage, type World } from "./helpers.js";
 import { asCredential } from "./ship-page.js";
 import { FakeKv, shareCore } from "./share-page.js";
 
@@ -28,6 +28,7 @@ const PREVIEWS = JSON.stringify({ "numu-know": { repo: REPO, parts: ["web", "api
 const DAY = 86400;
 
 let env: Env;
+let storage: MemoryStorage;
 let world: World;
 let key: SoftPasskey;
 let shipKey: SoftPasskey;
@@ -53,7 +54,7 @@ const pull = () => ({
 });
 
 async function boot(over: Partial<Env> = {}) {
-  ({ env } = makeEnv({
+  ({ env, storage } = makeEnv({
     PAUSE_MIRROR_URL: MIRROR,
     SHIP_PASSKEYS: JSON.stringify([await shipKey.publicJwk()]),
     SHARES: kv,
@@ -513,15 +514,44 @@ describe("/share/confirm", () => {
     expect(kv.data.get(`e1:${GUEST}`)!.expiration).toBe(later);
   });
 
-  it("caps the index at 64 hosts, keeping the new ones", async () => {
-    const many = Array.from({ length: 70 }, (_, i) => `p${String(i).padStart(2, "0")}-web-pr-1-share.globalhost.ai`);
-    await kv.put(`e1:${GUEST}`, JSON.stringify(many));
-    await pageConfirm(linkOf((await askShare()).text));
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `p${String(i).padStart(2, "0")}-web-pr-1-share.globalhost.ai`);
+
+  it("over the 64-host cap, drops index hosts whose record is gone first (review L4)", async () => {
+    const live = many(62);
+    for (const h of live) await kv.put(`v1:${h}:${GUEST}`, "{}", { expiration: Math.floor(Date.now() / 1000) + DAY });
+    await kv.put(`e1:${GUEST}`, JSON.stringify([...many(70).slice(62), ...live])); // 8 dead hosts, listed first
+    expect((await pageConfirm(linkOf((await askShare()).text))).status).toBe(200);
     const idx = JSON.parse(kv.data.get(`e1:${GUEST}`)!.value) as string[];
-    expect(idx).toHaveLength(64);
-    expect(idx).toContain(WEB);
-    expect(idx).toContain(API);
-    expect([...idx].sort()).toEqual(idx);
+    expect(idx).toEqual([API, WEB, ...live].sort());
+  });
+
+  it("refuses the share, before any write, rather than drop a live host from a full index (review L4)", async () => {
+    const live = many(63);
+    for (const h of live) await kv.put(`v1:${h}:${GUEST}`, "{}", { expiration: Math.floor(Date.now() / 1000) + DAY });
+    await kv.put(`e1:${GUEST}`, JSON.stringify(live));
+    events.length = 0;
+    const link = linkOf((await askShare()).text);
+    const r = await pageConfirm(link);
+    expect(r.status).toBe(409);
+    expect(r.message).toContain("the most the router tracks");
+    expect(ghWrites()).toEqual([]);
+    expect(kvWrites()).toEqual([]);
+    expect(JSON.parse(kv.data.get(`e1:${GUEST}`)!.value)).toEqual(live);
+    expectNoEmailLeak(r.message);
+  });
+
+  it("a rollback restores an earlier valid share for the same guest and host instead of deleting it (review L5)", async () => {
+    const earlierExp = Math.floor(Date.now() / 1000) + 10 * DAY;
+    const earlier = JSON.stringify({ v: 1, exp: earlierExp, note: "earlier share" });
+    await kv.put(`v1:${WEB}:${GUEST}`, earlier, { expiration: earlierExp });
+    kv.failPut = (k) => k.startsWith("e1:");
+    const r = await pageConfirm(linkOf((await askShare()).text));
+    expect(r.status).toBe(502);
+    expect(kv.data.get(`v1:${WEB}:${GUEST}`)).toEqual({ value: earlier, expiration: earlierExp });
+    expect(kv.data.has(`v1:${API}:${GUEST}`)).toBe(false);
+    expect(comments[1]).toContain("any earlier share for the same guest is unchanged");
+    expect(comments[1]).not.toContain("Nobody was given access");
+    expect(r.message).toContain("an earlier share of theirs, if any, is unchanged");
   });
 
   it("logs fixed fields only: no email, nonce or assertion", async () => {
@@ -578,6 +608,37 @@ describe("revoke_share", () => {
     expect(r.text).toContain("couldn't be posted");
     expect(kv.data.has(`v1:${PR13_WEB}:${GUEST}`)).toBe(false);
     expect(JSON.parse(kv.data.get(`e1:${GUEST}`)!.value)).toEqual([API, WEB]);
+  });
+
+  it("needs no GitHub sign-in: deletes and prunes from SHARE_PREVIEWS alone, with no GitHub call (review M1)", async () => {
+    await seed();
+    storage.map.delete("ghtoken");
+    const before = world.calls.length;
+    const r = await revoke();
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("Revoked 3 share record(s)");
+    expect(r.text).toContain("isn't recorded on the PR: the server isn't signed in to GitHub");
+    expect([...kv.data.keys()].sort()).toEqual([`e1:${GUEST}`, `v1:${PR13_WEB}:${GUEST}`]);
+    expect(world.calls.slice(before).filter((c) => c.url.startsWith("https://api.github.com"))).toEqual([]);
+  });
+
+  it("works while GitHub is down and the write budget is used up (review M1)", async () => {
+    for (let i = 0; i < 30; i++) await askShare();
+    expect((await askShare()).text).toContain("write limit");
+    await seed();
+    world.routes.unshift((url) => (url.origin === "https://api.github.com" && url.pathname !== "/user" ? jsonResp({ message: "down" }, 503) : undefined));
+    const r = await revoke();
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("Revoked 3 share record(s)");
+    expect(r.text).toContain("couldn't be posted");
+    expect(kv.data.has(`v1:${WEB}:${GUEST}`)).toBe(false);
+  });
+
+  it("still needs the MCP grant itself", async () => {
+    await seed();
+    const r = await mcp(env, world, null, "tools/call", { name: "revoke_share", arguments: { repo: REPO, number: 12 } });
+    expect(r.status).toBe(401);
+    expect(kv.data.has(`v1:${WEB}:${GUEST}`)).toBe(true);
   });
 
   it("with nothing to revoke, writes nothing and spends nothing", async () => {

@@ -1284,6 +1284,12 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
     if (drop.size === 0) continue;
     try {
       const fresh = parseJson((await cfg.kv.get(name)) ?? "[]");
+      // The MCP Worker writes a host's record before merging it into the index: a dropped host whose record exists
+      // again now (a new share since this run read it) stays.
+      for (const h of [...drop]) {
+        if (isGuestHost(h) && (await cfg.kv.get(shareRecordKey(h, email))) !== null) drop.delete(h);
+      }
+      if (drop.size === 0) continue;
       const left = Array.isArray(fresh) ? fresh.filter((h) => !drop.has(h)) : [];
       if (left.length === 0) await cfg.kv.delete(name);
       else await cfg.kv.put(name, JSON.stringify(left), expiration !== undefined && expiration > now + 60 ? { expiration } : undefined);

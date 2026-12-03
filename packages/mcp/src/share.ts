@@ -20,7 +20,7 @@
 //
 // A compromised Worker could write a record without the passkey, but the router verifies the signature in every record
 // (ADR-0026 §4), so such a record opens nothing. `revoke_share` needs no passkey: it only removes access. It deletes the
-// records first and comments after, so a GitHub outage can't stop a revoke.
+// records first and comments after (best-effort), so neither GitHub, the write budget nor the pause mirror can stop it.
 //
 // The email is never logged, never put in an error, and never written to GitHub. The audit HMAC key is derived with
 // HKDF-SHA256 from TOKEN_ENC_KEY (info "globalhost-share-audit:v1"), so the owner sets no new secret; rotating
@@ -162,6 +162,7 @@ async function assertOpenFactoryPr(ctx: Ctx, gh: GitHubReader, repo: string, pr:
 }
 
 /** The audit hash of an email: HMAC-SHA256 under a key derived from TOKEN_ENC_KEY (HKDF-SHA256, info below). */
+// HKDF-separated from TOKEN_ENC_KEY's own use (AES-GCM sealing of the GitHub token, tokenbox.ts), which stays as is.
 export async function emailHmac(tokenKey: Uint8Array, email: string): Promise<string> {
   const ikm = await crypto.subtle.importKey("raw", tokenKey as Uint8Array<ArrayBuffer>, "HKDF", false, ["deriveKey"]);
   const key = await crypto.subtle.deriveKey(
@@ -245,18 +246,38 @@ async function indexExpiration(kv: SharesKv, key: string): Promise<number | unde
   return r.keys.find((k) => k.name === key)?.expiration;
 }
 
+/** The index would hold more than MAX_INDEX_HOSTS hosts that still have records. */
+export class IndexFull extends Error {
+  override name = "IndexFull";
+}
+
 /**
- * Merges `hosts` into `e1:<email>`: read, union, sort, cap at MAX_INDEX_HOSTS (the new hosts always kept). Never an
- * overwrite of other hosts. Its expiry is the later of `exp` and the index's own; an index with no readable expiry gets
- * the longest any valid record could live. A small race remains with the router's hourly cron, which re-reads the index
- * and removes only hosts whose record is gone: a host merged here after its read survives, and a host it drops here
- * had no record anyway.
+ * `e1:<email>` with `hosts` merged in: the union, sorted. Over MAX_INDEX_HOSTS, hosts whose record is gone are dropped
+ * first; if it's still over, null (a live host is never dropped silently: the share is refused instead).
+ */
+export async function plannedIndex(kv: SharesKv, email: string, hosts: readonly string[]): Promise<{ raw: string | null; merged: string[] } | null> {
+  const raw = await kv.get(shareIndexKey(email));
+  let prev = [...new Set(indexHosts(raw))].filter((h) => !hosts.includes(h));
+  if (hosts.length + prev.length > MAX_INDEX_HOSTS) {
+    const live: string[] = [];
+    for (const h of prev) if ((await kv.get(shareRecordKey(h, email))) !== null) live.push(h);
+    prev = live;
+  }
+  if (hosts.length + prev.length > MAX_INDEX_HOSTS) return null;
+  return { raw, merged: [...hosts, ...prev].sort() };
+}
+
+/**
+ * Merges `hosts` into `e1:<email>` (plannedIndex). Never an overwrite of other live hosts; throws IndexFull rather than
+ * drop one. Its expiry is the later of `exp` and the index's own; an index with no readable expiry gets the longest any
+ * valid record could live. The router's hourly cron re-reads the index, and re-reads each dropped host's record just
+ * before its write, so a host merged here (record first, then the index) survives a concurrent cron run.
  */
 export async function mergeIndex(kv: SharesKv, email: string, hosts: readonly string[], exp: number, now: number): Promise<void> {
   const key = shareIndexKey(email);
-  const raw = await kv.get(key);
-  const prev = indexHosts(raw).filter((h) => !hosts.includes(h));
-  const merged = [...hosts, ...prev.slice(0, Math.max(0, MAX_INDEX_HOSTS - hosts.length))].sort();
+  const plan = await plannedIndex(kv, email, hosts);
+  if (plan === null) throw new IndexFull();
+  const { raw, merged } = plan;
   let expiration = exp;
   if (raw !== null) expiration = Math.max(exp, (await indexExpiration(kv, key)) ?? now + SHARE_MAX_LIFETIME_S + SHARE_MAX_FUTURE_IAT_S);
   await kv.put(key, JSON.stringify(merged), { expiration });
@@ -329,7 +350,17 @@ function verdictRefusal(reason: ShareFailure): { message: string; status: number
 
 /** After the audit comment, the share didn't go live. Fixed text; a follow-up comment says so on the PR. */
 export const SHARE_PARTIAL =
-  "The share was recorded on the PR, but it didn't go live: writing its access records failed. A follow-up comment on the PR says so. The guest can't get in; ask for the share again.";
+  "The share was recorded on the PR, but it didn't go live: writing its access records failed and was rolled back. A follow-up comment on the PR says so. This share gave the guest no access (an earlier share of theirs, if any, is unchanged); ask for the share again.";
+
+/** A stored record's `exp`, to restore it with its own KV expiry. */
+function recordExp(raw: string): number | undefined {
+  try {
+    const v = (JSON.parse(raw) as { exp?: unknown }).exp;
+    return typeof v === "number" && Number.isSafeInteger(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const SHARE_PARTIAL_UNCLEAN =
   "The share was recorded on the PR, but going live failed part-way, and removing what was written failed too, so it may work for some hosts. Run revoke_share on this PR, then ask for the share again.";
 
@@ -407,6 +438,9 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
     const hosts = guestHosts(preview, link.pr);
     if (hosts.join(",") !== link.hosts.join(",")) refuse("hosts_changed", "This PR's guest hosts changed since the link was made. Ask for the share again.");
     await assertOpenFactoryPr(ctx, gh, link.repo, link.pr);
+    if ((await plannedIndex(kv, link.email, link.hosts)) === null) {
+      refuse("index_full", `This guest already holds shares on ${MAX_INDEX_HOSTS} guest hosts, the most the router tracks. Revoke some of their shares first.`);
+    }
     if (!(await ctx.state.takeShareLink(link.nonce))) refuse("unknown_link", "This share link was already used.");
 
     // (a) The audit comment first: no share can exist without it.
@@ -429,10 +463,16 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
   }
   if (failure) return refused(failure.reason, failure.message, failure.status);
 
-  // (b) the records, then (c) the index.
+  // (b) the records, then (c) the index. Each key's earlier value (an earlier share for the same guest and host) is
+  // kept, so a rollback restores it rather than ending that share.
   const written: string[] = [];
+  const before = new Map<string, string | null>();
   try {
     const value = JSON.stringify(verdict.record);
+    for (const h of link.hosts) {
+      const key = shareRecordKey(h, link.email);
+      before.set(key, await kv.get(key));
+    }
     for (const h of link.hosts) {
       const key = shareRecordKey(h, link.email);
       await kv.put(key, value, { expiration: link.exp });
@@ -440,11 +480,14 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
     }
     await mergeIndex(kv, link.email, link.hosts, link.exp, nowS);
   } catch {
-    // Undo what was written, so the follow-up comment is true, then say so on the PR.
+    // Roll back what was written (restoring earlier records), so the follow-up comment is true, then say so on the PR.
     let clean = true;
     for (const key of written) {
       try {
-        await kv.delete(key);
+        const prev = before.get(key) ?? null;
+        const prevExp = prev === null ? undefined : recordExp(prev);
+        if (prev !== null && prevExp !== undefined && prevExp > nowS + 60) await kv.put(key, prev, { expiration: prevExp });
+        else await kv.delete(key);
       } catch {
         clean = false;
       }
@@ -455,7 +498,7 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
         `/repos/${link.repo}/issues/${link.pr}/comments`,
         {
           body: clean
-            ? `globalhost: the share recorded above (\`${link.nonce}\`) didn't go live: writing its access records failed. Nobody was given access.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce })}`
+            ? `globalhost: the share recorded above (\`${link.nonce}\`) didn't go live: writing its access records failed and was rolled back. This share gave nobody access; any earlier share for the same guest is unchanged.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce })}`
             : `globalhost: the share recorded above (\`${link.nonce}\`) failed part-way and may work for some of its hosts until it's revoked.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce, partial: true })}`,
         },
         z.object({}).loose(),
@@ -485,17 +528,22 @@ function githubFailure(ctx: Ctx, err: unknown): Failure {
 // ---- revoke ----------------------------------------------------------------------------------------------------------
 
 /**
- * Deletes the PR's records (one guest's or all), takes those hosts out of each affected `e1:` index, then comments on
- * the PR (HMACs only). No passkey and no pause check: it only removes access. Spends one write when there's anything to
- * revoke.
+ * Deletes the PR's records (one guest's or all) and takes those hosts out of each affected `e1:` index, then comments on
+ * the PR (HMACs only) as a best effort. It needs nothing from GitHub to remove access: the PR's guest hosts come from
+ * SHARE_PREVIEWS alone, so a missing or expired GitHub sign-in, a GitHub outage, the pause mirror or a used-up write
+ * budget can't stop a revoke (the MCP grant that authenticates the tool call still does). No write budget: a revoke
+ * only removes access, and it comments only when it deleted something, which an earlier budgeted share created.
+ *
+ * A repo no longer in SHARE_PREVIEWS can't be revoked here (its product and parts aren't known). Revoke a product's
+ * shares before removing it; if that was missed, its records expire within 30 days, the router refuses them once the
+ * product leaves Pulumi `previews`, and raising the share epoch ends every share at once.
  */
-export async function runRevokeShare(ctx: Ctx, gh: GitHubReader, args: z.infer<typeof REVOKE_ARGS>): Promise<string> {
+export async function runRevokeShare(ctx: Ctx, gh: GitHubReader | null, args: z.infer<typeof REVOKE_ARGS>): Promise<string> {
   const { kv } = sharing(ctx);
   const email = args.email === undefined ? undefined : normalizeEmail(args.email);
-  const preview = await shareablePreview(ctx, gh, args.repo);
-  // It must be a PR (any state: a closed PR's records can be revoked too).
-  await gh.get(`/repos/${args.repo}/pulls/${args.number}`, PullSchema);
-  const hosts = guestHosts(preview, args.number);
+  const preview = ctx.cfg.sharePreviews.get(args.repo.toLowerCase());
+  if (!preview) refuse("not_shareable", "That repo has no shareable hosted preview on this server (SHARE_PREVIEWS); revoke shares before removing a product, or raise the share epoch to end them all.");
+  const hosts = guestHosts(preview!, args.number);
   const now = Math.floor(ctx.deps.now() / 1000);
 
   const keys: Array<{ key: string; email: string }> = [];
@@ -507,18 +555,18 @@ export async function runRevokeShare(ctx: Ctx, gh: GitHubReader, args: z.infer<t
       for (const k of await listAll(kv, prefix)) keys.push({ key: k.name, email: k.name.slice(prefix.length) });
     }
   }
-  if (keys.length === 0) return `No active share records on ${preview.repo}#${args.number}. Nothing was changed.`;
-  await spendWrite(ctx);
+  if (keys.length === 0) return `No active share records on ${preview!.repo}#${args.number}. Nothing was changed.`;
   for (const k of keys) await kv.delete(k.key);
   const emails = [...new Set(keys.map((k) => k.email).filter((e) => isShareEmail(e)))];
   for (const e of emails) await removeFromIndex(kv, e, hosts, now);
+  const done = `Revoked ${keys.length} share record(s) for ${emails.length} guest(s) on ${preview!.repo}#${args.number}. Access ends within about 2 minutes (the router's cache and KV propagation).`;
 
+  if (gh === null) return `${done} The revoke isn't recorded on the PR: the server isn't signed in to GitHub (${ctx.cfg.origin}/signin).`;
   const hmacs = await Promise.all(emails.map((e) => emailHmac(ctx.cfg.tokenKey, e)));
-  let commented = true;
   try {
     await gh.send(
       "POST",
-      `/repos/${args.repo}/issues/${args.number}/comments`,
+      `/repos/${preview!.repo}/issues/${args.number}/comments`,
       {
         body:
           `globalhost: the owner revoked ${keys.length} share record(s) on this PR's preview (${emails.length} guest(s); host(s): ${hostList(hosts)}). Access ends within about 2 minutes.\n\n` +
@@ -528,12 +576,9 @@ export async function runRevokeShare(ctx: Ctx, gh: GitHubReader, args: z.infer<t
     );
   } catch (err) {
     if (err instanceof TokenExpiredError) await ctx.state.deleteGitHubToken();
-    commented = false;
+    return `${done} The audit comment on the PR couldn't be posted; the records are deleted anyway.`;
   }
-  return [
-    `Revoked ${keys.length} share record(s) for ${emails.length} guest(s) on ${preview.repo}#${args.number}. Access ends within about 2 minutes (the router's cache and KV propagation).`,
-    commented ? "The revoke is recorded on the PR." : "The audit comment on the PR couldn't be posted; the records are deleted anyway.",
-  ].join(" ");
+  return `${done} The revoke is recorded on the PR.`;
 }
 
 // ---- item: the owner-facing list -----------------------------------------------------------------------------------------

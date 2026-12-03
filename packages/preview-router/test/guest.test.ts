@@ -531,6 +531,27 @@ describe("cron: record cleanup", () => {
     expect(quiet.puts).toBe(0);
   });
 
+  it("keeps a dropped host whose record appears between the cron's check and its index write (review L2)", async () => {
+    const appearing = await passkey.share({ hosts: [API_HOST], email: GUEST });
+    class AppearingKv extends FakeKv {
+      checked = false;
+      override async get(key: string): Promise<string | null> {
+        const v = await super.get(key);
+        if (key === `v1:${API_HOST}:${GUEST}` && !this.checked) {
+          // The MCP Worker writes a new share's record right after the cron saw none (its merge comes next).
+          this.checked = true;
+          this.data.set(key, { value: JSON.stringify(appearing) });
+        }
+        return v;
+      }
+    }
+    const kv = new AppearingKv();
+    await kv.putRecord(await passkey.share({ hosts: [HOST] }));
+    await kv.put(`e1:${GUEST}`, JSON.stringify([HOST, API_HOST]));
+    await runCleanup(env(kv), cronFetch().fetch, NOW);
+    expect(JSON.parse(kv.data.get(`e1:${GUEST}`)!.value)).toEqual([HOST, API_HOST]);
+  });
+
   it("deletes every record when the epoch is raised", async () => {
     const kv = new FakeKv();
     await kv.putAll(await passkey.share());
