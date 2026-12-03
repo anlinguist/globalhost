@@ -132,10 +132,20 @@ describe("bundleReviewFrom", () => {
   });
 
   it("refuses a PR whose head moved since the review was requested, and leaves no temp dir", async () => {
-    const reviewDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("globalhost-review-")).sort();
-    const before = reviewDirs();
-    await expect(bundleReviewFrom(work, req({ headSha: mergeBase }))).rejects.toThrow(/moved since the review was requested/);
-    expect(reviewDirs()).toEqual(before);
+    // A private TMPDIR: other suites (the reviewer evals) bundle reviews in parallel worker processes, so counting
+    // globalhost-review-* dirs in the shared tmpdir would race with them.
+    const saved = process.env.TMPDIR;
+    const privateTmp = mkdtempSync(join(dir, "tmp-"));
+    process.env.TMPDIR = privateTmp;
+    try {
+      const reviewDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("globalhost-review-")).sort();
+      expect(tmpdir()).toBe(privateTmp);
+      await expect(bundleReviewFrom(work, req({ headSha: mergeBase }))).rejects.toThrow(/moved since the review was requested/);
+      expect(reviewDirs()).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
 
   it.each([
