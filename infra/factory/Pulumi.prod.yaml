@@ -95,6 +95,5 @@ config:
       - secure: v1:okgXoKawcm7Zye0r:InMb428O4NfU1a2vau1nult5vH38MPvYeccxHdz5/+aLs7rg6w==
     otpIdentityProviderId:
       secure: v1:naU/idkJQd7pUxCM:doXh+6sAjR5DDU2G5fXgv81AydG+q/+E6Os1Tr1bEuJpK8y7tmPteEgVKP7BVOAvA2SsyA==
-  globalhost-factory:shareEvalProbe: "true"
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=
