@@ -1,10 +1,12 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|vm-release-publish>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
 import { PublishApiError, PublishRefusal } from "@globalhost/adapter-gce-vm-pull";
 import {
   OwnerMergeError,
   dispatchStep,
   gateStep,
+  guardrailsEvalMain,
+  guardrailsStep,
   observeStep,
   reviewGateStep,
   reviewStep,
@@ -14,7 +16,24 @@ import {
   writeOutputs,
   writeReviewGateOutputs,
 } from "@globalhost/dispatch";
-import { PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.js";
+import { createRegistry } from "@globalhost/core";
+import { fileURLToPath } from "node:url";
+import { ADAPTERS, PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.js";
+
+/** This CLI's entry script, next to this file in dist/: the guardrails child runs it. */
+const CLI_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
+
+/**
+ * `globalhost dispatch guardrails-eval`: the guardrails engine's child process (P2-03, ADR-0028). JSON on stdin, JSON
+ * on stdout, no logging: the parent (`dispatch guardrails`) starts it with a heap limit and a hard kill timeout, and
+ * reads anything but a valid answer as a trip.
+ */
+export async function guardrailsEvalCommand(stdin: AsyncIterable<Buffer | string>, out: (t: string) => void): Promise<number> {
+  const chunks: Buffer[] = [];
+  for await (const c of stdin) chunks.push(typeof c === "string" ? Buffer.from(c) : c);
+  out(await guardrailsEvalMain(Buffer.concat(chunks).toString("utf8"), createRegistry(PROFILES, ADAPTERS)));
+  return 0;
+}
 
 export async function dispatchCommand(argv: readonly string[], env: NodeJS.ProcessEnv, err: (t: string) => void): Promise<number> {
   const log = (line: string) => err(`${printable(line)}\n`);
@@ -64,13 +83,18 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       log(`ship: ${out.length} PR(s) handled, ${out.filter((o) => o.action === "merged").length} merged`);
       return out.some((o) => o.code === "error") ? 1 : 0;
     }
+    if (argv[1] === "guardrails" && argv.length === 2) {
+      // P2-03: the verdict is posted as the globalhost/guardrails check; the job fails only on harness errors.
+      const out = await guardrailsStep({ env, log, childEntry: CLI_ENTRY });
+      return out.outcome === "error" ? 1 : 0;
+    }
     if (argv[1] === "vm-release-publish" && argv.length === 2) {
       // ADR-0022 §8: any refusal exits non-zero; nothing is uploaded after a refusal, and current.json moves last.
       const out = await vmReleasePublishStep({ env, log });
       log(`vm-release-publish: ${out.outcome} ${out.sha.slice(0, 12)} (seq ${out.seq})`);
       return 0;
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|vm-release-publish>");
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish>");
     return 2;
   } catch (e) {
     // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.

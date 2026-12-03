@@ -2,7 +2,7 @@
 import { run } from "./main.js";
 import { assessCommand } from "./assess-command.js";
 import { cleanupCommand } from "./cleanup-command.js";
-import { dispatchCommand } from "./dispatch-command.js";
+import { dispatchCommand, guardrailsEvalCommand } from "./dispatch-command.js";
 import { evalCommand } from "./eval-command.js";
 import { metricsCommand } from "./metrics-command.js";
 import { pauseCommand } from "./pause-command.js";
@@ -18,7 +18,10 @@ function finish(code: number): void {
   process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
 }
 
-if (argv[0] === "dispatch") {
+if (argv[0] === "dispatch" && argv[1] === "guardrails-eval" && argv.length === 2) {
+  // The guardrails child (P2-03): JSON in on stdin, JSON out on stdout, nothing on stderr.
+  finish(await guardrailsEvalCommand(process.stdin, (t) => process.stdout.write(t)));
+} else if (argv[0] === "dispatch") {
   finish(await dispatchCommand(argv, process.env, (t) => process.stderr.write(t)));
 } else if (argv[0] === "metrics") {
   finish(await metricsCommand(argv, process.env, (t) => process.stdout.write(t), (t) => process.stderr.write(t)));

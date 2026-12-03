@@ -22,6 +22,13 @@ import { isOwnerActor } from "./trust-gate.js";
 export const SHIP_LABEL = "factory:ship";
 /** The required check the merge App posts (ADR-0015 §10). */
 export const MERGE_POLICY_CHECK = "globalhost/merge-policy";
+/**
+ * The guardrails check (P2-03, ADR-0028). Shadow mode: unless the branch rules require it, the merge policy ignores it
+ * (a run or status of this name, failing, pending or passing, from anyone), so a trip that only the owner's ship can
+ * clear doesn't block that ship. When a rule requires it, the rule must pin the App that posts it: a check this name
+ * from GitHub Actions can be posted by any workflow in the repo with `checks: write`.
+ */
+export const GUARDRAILS_CHECK = "globalhost/guardrails";
 /** The labels that start factory work (trust-gate.ts START_LABELS). */
 const START_LABEL_NAMES = ["factory:plan", "factory:build"] as const;
 
@@ -182,7 +189,8 @@ export interface ChecksSummary {
 const PASSING = new Set(["success", "neutral", "skipped"]);
 
 /**
- * Every check run and commit status on the head, apart from the merge App's own merge-policy check: all must have
+ * Every check run and commit status on the head, apart from the merge App's own merge-policy check and (while no rule
+ * requires it) the shadow-mode guardrails check: all must have
  * passed; every context the branch rules require must be among them, from the App the rule names if it names one; and
  * every factory CI check (`ciChecks`, written in the workflow file) must be a check run that completed with `success`
  * (not skipped or neutral). Missing counts as pending, so a fast green check can't merge a head whose CI hasn't been
@@ -196,9 +204,11 @@ export function summarizeChecks(input: {
   mergeAppSlug: string;
 }): ChecksSummary {
   const own = (name: string, app: string | null) => name === MERGE_POLICY_CHECK && app === input.mergeAppSlug;
+  const guardrailsRules = input.required.filter((r) => r.context === GUARDRAILS_CHECK);
+  const shadow = (name: string) => name === GUARDRAILS_CHECK && guardrailsRules.length === 0;
   const latest = new Map<string, CheckRunInput>();
   for (const r of input.checkRuns) {
-    if (own(r.name, r.appSlug)) continue;
+    if (own(r.name, r.appSlug) || shadow(r.name)) continue;
     const key = `${r.appSlug ?? ""}\u0000${r.name}`;
     const prev = latest.get(key);
     if (!prev || r.id > prev.id) latest.set(key, r);
@@ -218,6 +228,7 @@ export function summarizeChecks(input: {
     } else failing.push(r.name);
   }
   for (const s of input.statuses) {
+    if (shadow(s.context)) continue;
     if (s.state === "success") passed.add(s.context);
     else if (s.state === "pending") pending.push(s.context);
     else failing.push(s.context);
@@ -225,13 +236,15 @@ export function summarizeChecks(input: {
   const waitFor = (name: string) => {
     if (!failing.includes(name)) pending.push(name);
   };
+  // A rule that requires the guardrails check without pinning its App can be met by any workflow: refuse it.
+  if (guardrailsRules.some((r) => r.appId === undefined)) failing.push(GUARDRAILS_CHECK);
   for (const req of input.required) {
     if (req.context === MERGE_POLICY_CHECK) continue;
     const ok = req.appId === undefined ? passed.has(req.context) : passedBy.get(req.context)?.has(req.appId) === true;
     if (!ok) waitFor(req.context);
   }
   for (const name of input.ciChecks) if (!succeeded.has(name)) waitFor(name);
-  const state = failing.length > 0 ? "failure" : pending.length > 0 ? "pending" : latest.size + input.statuses.length === 0 ? "none" : "success";
+  const state = failing.length > 0 ? "failure" : pending.length > 0 ? "pending" : latest.size + input.statuses.filter((st) => !shadow(st.context)).length === 0 ? "none" : "success";
   return { state, failing: [...new Set(failing)].sort(), pending: [...new Set(pending)].sort() };
 }
 

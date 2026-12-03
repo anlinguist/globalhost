@@ -276,6 +276,7 @@ export {
   headPushTime,
   issueOrigin,
   MERGE_POLICY_CHECK,
+  GUARDRAILS_CHECK,
   MERGE_POLICY_CODES,
   OwnerPasskeySchema,
   parseOwnerPasskeys,

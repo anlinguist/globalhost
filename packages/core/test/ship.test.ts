@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluateMergePolicy,
+  GUARDRAILS_CHECK,
   headPushTime,
   issueOrigin,
   MERGE_POLICY_CHECK,
@@ -291,6 +292,33 @@ describe("summarizeChecks", () => {
     const status = summarizeChecks({ checkRuns: [], statuses: [{ context: "verify", state: "success" }], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" });
     expect(status.state).toBe("pending");
     expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success")], statuses: [], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" }).state).toBe("success");
+  });
+
+  describe("the guardrails check (shadow mode, ADR-0028)", () => {
+    const base = { statuses: [], ciChecks: [], mergeAppSlug: "m" };
+    it("doesn't block a ship when it failed, is stuck in progress, or is a status, while no rule requires it", () => {
+      for (const g of [run(2, GUARDRAILS_CHECK, "completed", "failure"), run(2, GUARDRAILS_CHECK, "in_progress", null), run(2, GUARDRAILS_CHECK, "completed", "cancelled")]) {
+        const checks = summarizeChecks({ ...base, checkRuns: [run(1, "ci", "completed", "success"), g], required: [{ context: "ci" }] });
+        expect(checks).toEqual({ state: "success", failing: [], pending: [] });
+        // An instruction-surface trip posts failure and needs the owner's ship: that ship must not be refused for it.
+        expect(evaluateMergePolicy(input({ checks })).action).toBe("merge");
+      }
+      const status = summarizeChecks({ ...base, statuses: [{ context: GUARDRAILS_CHECK, state: "failure" }], checkRuns: [run(1, "ci", "completed", "success")], required: [] });
+      expect(status.state).toBe("success");
+      expect(summarizeChecks({ ...base, checkRuns: [run(2, GUARDRAILS_CHECK, "completed", "success")], required: [] }).state).toBe("none");
+    });
+
+    it("counts once a rule requires it, and only from the App the rule pins", () => {
+      const pinned = [{ context: GUARDRAILS_CHECK, appId: 4242 }];
+      expect(summarizeChecks({ ...base, checkRuns: [run(1, GUARDRAILS_CHECK, "completed", "failure", "globalhost-ai", 4242)], required: pinned }).state).toBe("failure");
+      expect(summarizeChecks({ ...base, checkRuns: [run(1, GUARDRAILS_CHECK, "completed", "success", "github-actions", 15368)], required: pinned }).state).toBe("pending");
+      expect(summarizeChecks({ ...base, checkRuns: [run(1, GUARDRAILS_CHECK, "completed", "success", "globalhost-ai", 4242)], required: pinned }).state).toBe("success");
+    });
+
+    it("refuses a rule that requires it without pinning its App: any workflow could post it", () => {
+      const forged = summarizeChecks({ ...base, checkRuns: [run(1, GUARDRAILS_CHECK, "completed", "success")], required: [{ context: GUARDRAILS_CHECK }] });
+      expect(forged).toEqual({ state: "failure", failing: [GUARDRAILS_CHECK], pending: [] });
+    });
   });
 
   it("is none with nothing on the head", () => {

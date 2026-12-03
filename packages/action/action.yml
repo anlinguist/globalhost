@@ -15,27 +15,32 @@
 #                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
 #                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
 #                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
+#   guardrails     globalhost-guardrails.yml (P2-03, ADR-0028): runs the guardrails engine on a factory PR's head in a
+#                  child process (heap limit, hard kill) and posts globalhost/guardrails there; approved:* labels count
+#                  only from an owner, after the head's last push. Fetches git objects into a bare repo, never checks
+#                  out or runs PR code. Needs a GITHUB_TOKEN with contents, pull-requests and issues read and checks
+#                  write, and `owner-ids` and `factory-app-slug` hard-coded in the workflow file.
 #   vm-release-publish  the gce-vm-pull release workflow's publish job (ADR-0022 §8), after verify-owner-merge and the
 #                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
 #                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
 #                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship or vm-release-publish)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails or vm-release-publish)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | vm-release-publish
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish
     required: true
   owner-ids:
-    description: "verify-owner-merge, ship: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
+    description: "verify-owner-merge, ship, guardrails: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
     required: false
     default: ""
   factory-app-slug:
-    description: "ship: the factory App's slug (its bot opens factory PRs). Written in the workflow file"
+    description: "ship, guardrails: the factory App's slug (its bot opens factory PRs; never an owner). Written in the workflow file"
     required: false
     default: ""
   merge-app-slug:
-    description: "ship: the merge App's slug (its own merge-policy check is ignored when reading checks)"
+    description: "ship: the merge App's slug (its own merge-policy check is ignored when reading checks). guardrails: its bot is never an owner"
     required: false
     default: "globalhost-merge"
   owner-passkeys:
