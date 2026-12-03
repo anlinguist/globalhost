@@ -305,7 +305,7 @@ function isObject(x: unknown): x is Record<string, unknown> {
 
 const SHARE_RP_ID = "ship.globalhost.ai";
 const SHARE_ORIGIN = `https://${SHARE_RP_ID}`;
-const SHARE_MAX_LIFETIME_S = 7 * 24 * 60 * 60;
+const SHARE_MAX_LIFETIME_S = 30 * 24 * 60 * 60;
 const SHARE_MAX_FUTURE_IAT_S = 5 * 60;
 const SHARE_MAX_HOSTS = 16;
 const NONCE = /^[A-Za-z0-9_-]{22,128}$/;

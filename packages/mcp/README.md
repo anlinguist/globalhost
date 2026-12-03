@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), and `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, and `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way.
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -107,6 +107,40 @@ If `factory:ship` is already on the PR, confirming removes and re-adds it, so th
 The `status` tool lists the configured ship passkey's credential ID, so you can compare it with your authenticator. It never prints a key to copy: the public key comes from the ship page's `/register`.
 
 Logs carry the fixed fields only (event `ship`, step `confirm`/`preflight`, repo, number, outcome, reason): never the title, a token, the nonce or the assertion.
+
+### Sharing a preview with a guest (ADR-0026 §3)
+
+`share_preview(repo, number, email, days?)` never shares. It runs the write guards (strict input, pause, sign-in, product), then:
+- the repo must be listed in `SHARE_PREVIEWS` (`wrangler.jsonc`, `{ "<product>": { "repo": "owner/name", "parts": ["web", …] } }`, kept in step with Pulumi `previews`, which feeds the router's `PREVIEW_SERVICES` and `PREVIEW_REPOS`), and its `factory.yaml` must name the same product;
+- the PR must be open and a factory PR (same-repo `factory/issue-<n>` branch opened by `globalhost-ai[bot]`, as `ship` checks). Drafts may be shared: a draft's preview is the same agent-written code;
+- the email must be printable ASCII with no name, spaces, brackets or quotes, at most 254 characters; it's lowercased and must be a plain address (core `isShareEmail`). Refusals never echo it;
+- every guest host `<product>-<part>-pr-<n>-share.globalhost.ai` must fit a 63-character label;
+- `days` is optional: without it the share lasts until the PR closes, enforced as a 30-day cap (`exp = iat + 30 days`); with it, 1–30 days (owner, 2026-12-03).
+
+It spends one write from the shared budget, records a pending link in the Durable Object (single use, 10 minutes, bound to every field) and returns `https://ship.globalhost.ai/share/#v=1&epoch=…&repo=…&pr=…&hosts=…&email=…&iat=…&exp=…&nonce=…[&cred=…]` (core `buildShareLinkFragment`), the guest URL(s) (working only after the owner confirms with Face ID) and the expiry. No GitHub or KV write.
+
+The share page (`ship-page/share/`, same CSP, Trusted Types and no-frame rules as the ship page; `textContent` only) parses the fragment strictly (core `parseShareLink`, mirrored in `share-core.js` and held equal by a test), shows the email with its domain set apart, each host, the expiry, that the share follows the PR, and that the preview runs unreviewed agent-written code on dev data. It computes the challenge (core `shareChallengeMessage`), asks for the ship passkey (RP ID `ship.globalhost.ai`, user verification required) and posts to the baked-in `https://mcp.globalhost.ai/share/confirm`. It doesn't use `window.opener` and takes no return URL, so the G.Host app can open it in an in-app sheet.
+
+`POST /share/confirm` (20 requests per 10 minutes per IP, 32 KB body cap):
+1. refuses any `Origin` but `https://ship.globalhost.ai`, with CORS and the preflight for that origin alone, exactly as `/ship/confirm`;
+2. requires the posted fields to equal the pending link and the link to be under 10 minutes old;
+3. verifies the assertion with core `verifyShareRecord` against `SHIP_PASSKEYS` (EC P-256 only) and `SHARE_EPOCH`, exactly as the router will: a ship assertion (other prefix), the consent passkey, another RP ID or origin, a frame, or no UV all fail;
+4. checks the pause mirror, re-checks the repo and that the PR is still an open factory PR, and uses the link up (atomically, in the Durable Object);
+5. **comments on the PR first** as the owner:
+   ```
+   globalhost: the owner shared this PR's preview with one guest, confirmed with their ship passkey. Guest host(s): `…`. The share follows the PR (the guest sees each new push) until the PR closes, a revoke, or <exp ISO> at the latest.
+
+   <!-- globalhost:share {"v":1,"op":"share","id":"<nonce>","hosts":[…],"exp":<exp>,"emailHmac":"<b64url>"} -->
+   ```
+   `emailHmac` is HMAC-SHA256 of the email under a key derived from `TOKEN_ENC_KEY` with HKDF-SHA256 (32 zero bytes of salt, info `globalhost-share-audit:v1`), so no new secret is needed. Rotating `TOKEN_ENC_KEY` changes the hashes in later comments;
+6. writes `v1:<guest host>:<email>` (the verified record, KV expiry `exp`) for each host, then merges the hosts into `e1:<email>` (read, union, sort, at most 64; the later expiry is kept). The router's hourly cron removes only hosts whose record is gone, re-reading the index first, so the race between the two can only drop a host that has no record;
+7. if a record or the index write fails, it deletes what it wrote, comments `{"op":"failed","id":…}` ("didn't go live"), and answers with a fixed partial-failure text.
+
+`revoke_share(repo, number, email?)` needs no passkey and works while paused (it only removes access). It deletes the PR's records (one guest's, or every `v1:<host>:` key for each of the PR's guest hosts), takes those hosts out of each affected `e1:` index (never other hosts), then comments `{"op":"revoke","hosts":[…],"records":n,"emailHmacs":[…]}`. Records go first, so a GitHub failure can't stop a revoke. With nothing to revoke it writes nothing. Otherwise it spends one write.
+
+`item` on a factory PR lists its shares for the owner (email, hosts, expiry, and whether the router would accept each record now). That list exists only in the tool result: never on GitHub, never in logs. Logs carry fixed fields only (event `share`), never an email.
+
+Bindings and vars (`wrangler.jsonc`): `SHARES` (KV, `globalhost-preview-shares`, ID `daf29dc7ccbb40b2b0b1a363f12a0c13`, not secret), `SHARE_EPOCH` (must equal the router's Pulumi `shareEpoch`; raise both to end every share), `SHARE_PREVIEWS`. With any of them missing or empty, the share tools refuse.
 
 ### Pause mirror
 

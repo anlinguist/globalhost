@@ -174,7 +174,7 @@ describe("guest hosts: the share record", () => {
       { ...r, assertion: { ...r.assertion, signature: "AAAA" } },
       await new SoftPasskey().share(),
       await passkey.share({ epoch: 2 }),
-      await passkey.share({ iat: NOW, exp: NOW + 8 * 86_400 }),
+      await passkey.share({ iat: NOW, exp: NOW + 30 * 86_400 + 1 }),
       await passkey.share({}, { origin: "https://mcp.globalhost.ai" }),
       await passkey.share({}, { flags: 0x01 }),
     ];
@@ -436,7 +436,7 @@ describe("cron: record cleanup", () => {
     const good = await passkey.share({ email: "good@example.com" });
     await kv.putAll(good);
     await kv.putRecord(await passkey.share({ email: "x@example.com", iat: NOW - 4 * 86_400, exp: NOW - 1 })); // expired
-    await kv.putRecord(await passkey.share({ email: "l@example.com", iat: NOW, exp: NOW + 8 * 86_400 })); // too-long
+    await kv.putRecord(await passkey.share({ email: "l@example.com", iat: NOW, exp: NOW + 30 * 86_400 + 1 })); // too-long
     await kv.putRecord(await passkey.share({ email: "p@example.com", hosts: ["numu-know-web-pr-57-share.globalhost.ai", HOST] }), HOST); // host-wrong-pr
     await kv.putRecord(await passkey.share({ email: "m@example.com" }), HOST, "other@example.com"); // key email ≠ record
     await kv.putRecord(await passkey.share({ email: "h@example.com" }), HOST_59); // key host ≠ record

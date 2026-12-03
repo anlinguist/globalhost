@@ -18,3 +18,5 @@ button:disabled{opacity:.5;cursor:not-allowed}
 textarea{width:100%;box-sizing:border-box;min-height:8rem;font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
 #msg{min-height:1.5em;font-weight:600}
 a{color:var(--accent)}
+.domain{background:var(--warn-bg);color:var(--warn-fg);padding:0 4px;border-radius:4px;font-weight:700}
+.hosts{display:block;white-space:pre-line;overflow-wrap:anywhere;background:var(--box);padding:10px 12px;border-radius:8px}
