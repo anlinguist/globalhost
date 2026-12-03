@@ -7,13 +7,15 @@
 //      it already exists (current.json was deleted, which would otherwise restart the history at seq 1).
 //   2. Monotonic releases: GitHub's compare API must say this commit is ahead of the last released one. A force-push
 //      back to an older owner-merged commit passes the owner-merge check, so this is what refuses it.
-//   3. Sign the canonical manifest `{ v, repo, sha, sha256, seq, previous }` with the KMS key version (asymmetricSign
-//      over its SHA-256 digest), and check the signature against the key's public half before using it.
-//   4. Upload the tarball, manifest and signature under `releases/<sha>/`, create-only (`ifGenerationMatch=0`).
+//   3. Sign the canonical manifest `{ v, repo, sha, sha256, seq, previous }` twice (ADR-0022 §8a): with the EC P-256 key
+//      version (asymmetricSign over its SHA-256 digest) and with the SLH-DSA-SHA2-128s key version (pure SLH-DSA:
+//      asymmetricSign over the bytes themselves). Each key's algorithm and name are checked first, and each signature
+//      against that key's public half before anything is uploaded.
+//   4. Upload the tarball, manifest and both signatures under `releases/<sha>/`, create-only (`ifGenerationMatch=0`).
 //   5. Rewrite `current.json` with `ifGenerationMatch` = the generation read in step 1, so a concurrent release can't
 //      be overwritten by an older one.
 // Refusals are PublishRefusal with fixed-text messages: the workflow log may be more public than the repo.
-import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
+import { createHash, createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { z } from "@globalhost/core";
 import {
@@ -26,7 +28,10 @@ import {
   manifestBytes,
   manifestObject,
   pointerBytes,
+  pqSignatureObject,
   signatureObject,
+  SLH_DSA_SHA2_128S_PUBLIC_KEY_BYTES,
+  SLH_DSA_SHA2_128S_SPKI_PREFIX,
   tarballObject,
   type Manifest,
   type Pointer,
@@ -36,6 +41,10 @@ export const GCS_API = "https://storage.googleapis.com";
 export const KMS_API = "https://cloudkms.googleapis.com/v1";
 export const GITHUB_API = "https://api.github.com";
 export const SIGNING_ALGORITHM = "EC_SIGN_P256_SHA256";
+/** Cloud KMS's pure SLH-DSA-SHA2-128s (https://docs.cloud.google.com/kms/docs/algorithms): signs raw data, software only. */
+export const PQ_SIGNING_ALGORITHM = "PQ_SIGN_SLH_DSA_SHA2_128S";
+/** The only export format Cloud KMS offers for SLH-DSA public keys: the raw FIPS 205 key in `publicKey.data`. */
+export const PQ_PUBLIC_KEY_FORMAT = "NIST_PQC";
 export const TARBALL_MAX_BYTES = 512 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
 const UPLOAD_TIMEOUT_MS = 600_000;
@@ -53,12 +62,14 @@ export const PUBLISH_REFUSALS = [
   "pointer-unreadable",
   "signature-invalid",
   "wrong-key",
+  "pq-signature-invalid",
+  "wrong-pq-key",
   "history-missing",
 ] as const;
 export type PublishRefusalCode = (typeof PUBLISH_REFUSALS)[number];
 
 const MESSAGES: Record<PublishRefusalCode, string> = {
-  "bad-input": "the publish step was called without a valid repo, commit, tarball, bucket or key version",
+  "bad-input": "the publish step was called without a valid repo, commit, tarball, bucket or both key versions",
   "not-descendant": "this commit isn't a descendant of the last released commit (a rewound or rewritten default branch?); nothing was signed",
   "ancestry-unknown": "GitHub couldn't say whether this commit descends from the last released commit; nothing was signed",
   "release-exists": "objects for this commit already exist under releases/ but current.json doesn't name it (a partial earlier publish?); nothing was overwritten",
@@ -66,6 +77,8 @@ const MESSAGES: Record<PublishRefusalCode, string> = {
   "pointer-unreadable": "current.json exists but isn't a valid release pointer for this repo; nothing was signed",
   "signature-invalid": "the signature returned by Cloud KMS doesn't verify against the key's public half; nothing was uploaded",
   "wrong-key": "the configured key version isn't an EC P-256 SHA-256 signing key; nothing was signed",
+  "pq-signature-invalid": "the SLH-DSA signature returned by Cloud KMS doesn't verify against the post-quantum key's public half; nothing was uploaded",
+  "wrong-pq-key": "the configured post-quantum key version isn't an SLH-DSA-SHA2-128s signing key; nothing was signed with it",
   "history-missing":
     "current.json is missing but this bucket has released before (genesis.json exists); starting over at seq 1 needs the owner to delete genesis.json deliberately",
 };
@@ -96,8 +109,10 @@ export interface PublishInput {
   sha: string;
   tarballPath: string;
   bucket: string;
-  /** Full KMS key version resource name. */
+  /** Full KMS key version resource name of the EC P-256 key. */
   keyVersion: string;
+  /** Full KMS key version resource name of the SLH-DSA-SHA2-128s key (ADR-0022 §8a). */
+  pqKeyVersion: string;
 }
 
 export interface PublishDeps {
@@ -125,10 +140,35 @@ const CompareSchema = z.object({
 const ObjectMetaSchema = z.object({ generation: z.string().regex(/^[1-9][0-9]{0,19}$/) });
 const PublicKeySchema = z.object({ pem: z.string().min(1), algorithm: z.string(), name: z.string() });
 const SignResponseSchema = z.object({ signature: z.string().min(1), name: z.string() });
+const PqPublicKeySchema = z.object({
+  algorithm: z.string(),
+  name: z.string(),
+  publicKeyFormat: z.string(),
+  publicKey: z.object({ data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/) }),
+});
+
+/** An SLH-DSA-SHA2-128s public key from its raw 32 bytes, or null. */
+export function slhDsaPublicKey(raw: Buffer): KeyObject | null {
+  if (raw.length !== SLH_DSA_SHA2_128S_PUBLIC_KEY_BYTES) return null;
+  try {
+    const key = createPublicKey({ key: Buffer.concat([SLH_DSA_SHA2_128S_SPKI_PREFIX, raw]), format: "der", type: "spki" });
+    return key.asymmetricKeyType === "slh-dsa-sha2-128s" ? key : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function publishRelease(input: PublishInput, deps: PublishDeps): Promise<PublishResult> {
-  const { repo, sha, bucket, keyVersion } = input;
-  if (!REPO_PATTERN.test(repo) || !SHA_PATTERN.test(sha) || !BUCKET_PATTERN.test(bucket) || !KMS_KEY_VERSION_PATTERN.test(keyVersion)) {
+  const { repo, sha, bucket, keyVersion, pqKeyVersion } = input;
+  if (
+    !REPO_PATTERN.test(repo) ||
+    !SHA_PATTERN.test(sha) ||
+    !BUCKET_PATTERN.test(bucket) ||
+    !KMS_KEY_VERSION_PATTERN.test(keyVersion) ||
+    !KMS_KEY_VERSION_PATTERN.test(pqKeyVersion ?? "") ||
+    // Two signatures from one key would be one signature.
+    keyVersion.slice(0, keyVersion.lastIndexOf("/cryptoKeyVersions/")) === pqKeyVersion.slice(0, pqKeyVersion.lastIndexOf("/cryptoKeyVersions/"))
+  ) {
     throw new PublishRefusal("bad-input");
   }
   const doFetch = deps.fetch ?? globalThis.fetch;
@@ -241,6 +281,37 @@ export async function publishRelease(input: PublishInput, deps: PublishDeps): Pr
   }
   if (!valid) throw new PublishRefusal("signature-invalid");
 
+  // The post-quantum signature over the same bytes. Pure SLH-DSA has no digest step: KMS gets the manifest itself.
+  const pqPk = await gcp(`${kms}/${pqKeyVersion}/publicKey?publicKeyFormat=${PQ_PUBLIC_KEY_FORMAT}`);
+  if (!pqPk.ok) await fail("kms", "get post-quantum public key", pqPk);
+  const pqPub = PqPublicKeySchema.safeParse(await pqPk.json().catch(() => undefined));
+  if (
+    !pqPub.success ||
+    pqPub.data.algorithm !== PQ_SIGNING_ALGORITHM ||
+    pqPub.data.name !== pqKeyVersion ||
+    pqPub.data.publicKeyFormat !== PQ_PUBLIC_KEY_FORMAT
+  ) {
+    throw new PublishRefusal("wrong-pq-key");
+  }
+  const pqPublicKey = slhDsaPublicKey(Buffer.from(pqPub.data.publicKey.data, "base64"));
+  if (!pqPublicKey) throw new PublishRefusal("wrong-pq-key");
+  const pqSigned = await gcp(`${kms}/${pqKeyVersion}:asymmetricSign`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ data: bytes.toString("base64") }),
+  });
+  if (!pqSigned.ok) await fail("kms", "asymmetricSign (post-quantum)", pqSigned);
+  const pqSig = SignResponseSchema.safeParse(await pqSigned.json().catch(() => undefined));
+  if (!pqSig.success || pqSig.data.name !== pqKeyVersion) throw new PublishRefusal("pq-signature-invalid");
+  const pqSignature = Buffer.from(pqSig.data.signature, "base64");
+  let pqValid: boolean;
+  try {
+    pqValid = verifySignature(null, bytes, pqPublicKey, pqSignature);
+  } catch {
+    pqValid = false;
+  }
+  if (!pqValid) throw new PublishRefusal("pq-signature-invalid");
+
   // The first release claims the bucket's history. Create-only, so a deleted current.json can't reset it.
   if (!last) {
     const res = await gcp(
@@ -266,6 +337,7 @@ export async function publishRelease(input: PublishInput, deps: PublishDeps): Pr
     [tarballObject(sha), tarball, "application/gzip"],
     [manifestObject(sha), bytes, "application/json"],
     [signatureObject(sha), signature, "application/octet-stream"],
+    [pqSignatureObject(sha), pqSignature, "application/octet-stream"],
   ] as const) {
     const res = await upload(name, body, type, "0");
     if (res.status === 412) {

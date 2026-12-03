@@ -12,6 +12,7 @@ const REPO = "example-owner/example";
 const SHA = "a".repeat(40);
 const BUCKET = "example-prod-example-releases";
 const KEY = "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing/cryptoKeyVersions/1";
+const PQ_KEY = "projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing-slhdsa/cryptoKeyVersions/1";
 
 let dir: string;
 beforeEach(() => {
@@ -29,10 +30,20 @@ const env = (over: Record<string, string | undefined> = {}) => ({
   GLOBALHOST_RELEASE_TARBALL: join(dir, "release.tgz"),
   GLOBALHOST_RELEASE_BUCKET: BUCKET,
   GLOBALHOST_RELEASE_KMS_KEY: KEY,
+  GLOBALHOST_RELEASE_PQ_KMS_KEY: PQ_KEY,
   ...over,
 });
 
-/** GitHub's repo read, an empty bucket, and a KMS key that signs whatever it's asked to (it only sees a digest). */
+const pq = generateKeyPairSync("slh-dsa-sha2-128s");
+const pqRaw = (() => {
+  const der = pq.publicKey.export({ type: "spki", format: "der" });
+  return der.subarray(der.length - 32);
+})();
+
+/**
+ * GitHub's repo read, an empty bucket, a P-256 KMS key that signs whatever it's asked to (it only sees a digest), and an
+ * SLH-DSA key that signs the data it's sent.
+ */
 function world() {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const objects = new Map<string, Buffer>();
@@ -42,6 +53,13 @@ function world() {
     const url = new URL(String(input));
     calls.push(`${init.method ?? "GET"} ${url.host}${url.pathname}`);
     if (url.host === "api.github.com" && url.pathname === `/repos/${REPO}`) return Response.json({ default_branch: "main" });
+    if (url.host === "cloudkms.googleapis.com" && url.pathname === `/v1/${PQ_KEY}/publicKey`) {
+      return Response.json({ name: PQ_KEY, algorithm: "PQ_SIGN_SLH_DSA_SHA2_128S", publicKeyFormat: "NIST_PQC", publicKey: { data: pqRaw.toString("base64") } });
+    }
+    if (url.host === "cloudkms.googleapis.com" && url.pathname === `/v1/${PQ_KEY}:asymmetricSign`) {
+      const data = Buffer.from((JSON.parse(String(init.body)) as { data: string }).data, "base64");
+      return Response.json({ signature: sign(null, data, pq.privateKey).toString("base64"), name: PQ_KEY });
+    }
     if (url.host === "cloudkms.googleapis.com" && url.pathname.endsWith("/publicKey")) {
       return Response.json({ pem: publicKey.export({ type: "spki", format: "pem" }), algorithm: "EC_SIGN_P256_SHA256", name: KEY });
     }
@@ -66,8 +84,17 @@ describe("vm-release-publish step", () => {
     const w = world();
     const out = await vmReleasePublishStep({ env: env(), log: () => undefined, fetchImpl: w.fetchImpl, gcpToken: async () => "ya29.t" });
     expect(out).toMatchObject({ outcome: "published", sha: SHA, seq: 1 });
-    expect([...w.objects.keys()].sort()).toEqual(["current.json", "genesis.json", `releases/${SHA}/manifest.json`, `releases/${SHA}/manifest.sig`, `releases/${SHA}/release.tgz`]);
-    expect(verify("sha256", w.objects.get(`releases/${SHA}/manifest.json`)!, w.publicKey, w.objects.get(`releases/${SHA}/manifest.sig`)!)).toBe(true);
+    expect([...w.objects.keys()].sort()).toEqual([
+      "current.json",
+      "genesis.json",
+      `releases/${SHA}/manifest.json`,
+      `releases/${SHA}/manifest.sig`,
+      `releases/${SHA}/manifest.sig.slhdsa`,
+      `releases/${SHA}/release.tgz`,
+    ]);
+    const manifest = w.objects.get(`releases/${SHA}/manifest.json`)!;
+    expect(verify("sha256", manifest, w.publicKey, w.objects.get(`releases/${SHA}/manifest.sig`)!)).toBe(true);
+    expect(verify(null, manifest, pq.publicKey, w.objects.get(`releases/${SHA}/manifest.sig.slhdsa`)!)).toBe(true);
   });
 
   it.each([
@@ -84,6 +111,8 @@ describe("vm-release-publish step", () => {
     ["a malformed repo", { GITHUB_REPOSITORY: "x" }],
     ["no bucket", { GLOBALHOST_RELEASE_BUCKET: undefined }],
     ["no key", { GLOBALHOST_RELEASE_KMS_KEY: undefined }],
+    ["no post-quantum key", { GLOBALHOST_RELEASE_PQ_KMS_KEY: undefined }],
+    ["the classical key as the post-quantum one", { GLOBALHOST_RELEASE_PQ_KMS_KEY: KEY }],
     ["no tarball", { GLOBALHOST_RELEASE_TARBALL: "/nonexistent" }],
   ])("refuses %s", async (_name, over) => {
     const w = world();

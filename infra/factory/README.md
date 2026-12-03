@@ -54,11 +54,11 @@ Per `vmReleases` entry (`product`, `prodProject`, `repo` with numeric `id`, `reg
 | Where | What | Access |
 |---|---|---|
 | factory project | WIF provider `<product>-vm-release`, service account `<product>-release` | provider condition: owner ID, repo ID, `push`, default branch, the default branch's `globalhost-release.yml` (`job_workflow_ref` + `workflow_ref`), environment `release`, GitHub-hosted. Binding through `attribute.vm_release/<repo id>`, which no other provider maps |
-| prod project | Cloud KMS API, key ring `<product>-release`, key `release-signing` (`ASYMMETRIC_SIGN`, `EC_SIGN_P256_SHA256`, software; both `protect`ed) | `cloudkms.signerVerifier` for `<product>-release`, on that key only |
+| prod project | Cloud KMS API, key ring `<product>-release`, keys `release-signing` (`ASYMMETRIC_SIGN`, `EC_SIGN_P256_SHA256`, software) and `release-signing-slhdsa` (`ASYMMETRIC_SIGN`, `PQ_SIGN_SLH_DSA_SHA2_128S`, software; ADR-0022 §8a); ring and keys all `protect`ed | `cloudkms.signerVerifier` for `<product>-release`, on each of those two keys only |
 | prod project | bucket `<prodProject>-<product>-releases` (or `bucket`), in `region`; uniform access, public access prevented, no soft delete; objects under `releases/` deleted after 365 days | `<product>-release`: `objectCreator` conditioned on `releases/` and `genesis.json`, `objectAdmin` conditioned on `current.json`. The VM's service account (not the default compute one, which config refuses): `objectViewer` |
 | prod project | resource policy `<product>-daily-snapshots` (daily, kept 7 days, kept if the disk is deleted); attached to `disk` when set | — |
 
-After `pulumi up`, `pulumi stack output vmReleases` gives the product repo's `GLOBALHOST_VM_RELEASE_WIF_PROVIDER` and `GLOBALHOST_VM_RELEASE_SA`, the bucket and `signingKeyVersion` for the part's `factory.yaml` config, and `publicKeyPem` to install on the VM. The rest of the owner steps are in `packages/adapters/gce-vm-pull/README.md`. Cost: cents a month (that README, "Cost").
+After `pulumi up`, `pulumi stack output vmReleases` gives the product repo's `GLOBALHOST_VM_RELEASE_WIF_PROVIDER` and `GLOBALHOST_VM_RELEASE_SA`, the bucket, `signingKeyVersion` and `pqSigningKeyVersion` for the part's `factory.yaml` config, and `publicKeyPem` to install on the VM. The SLH-DSA public key isn't an output: the provider's key-version lookup can't read PQC public keys, so the owner fetches it with `publicKeyFormat=NIST_PQC` (adapter README, owner step 3). The rest of the owner steps are in `packages/adapters/gce-vm-pull/README.md`. Cost: cents a month (that README, "Cost").
 
 ### Reviewer (PLAN P2-01, ADR-0018, `src/reviews.ts`)
 

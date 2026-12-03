@@ -20,6 +20,8 @@ export const gceVmPullConfigSchema = z.strictObject({
   bucket: z.string().regex(BUCKET_PATTERN, { error: "must be a GCS bucket name" }),
   /** The signing key version, `projects/…/locations/…/keyRings/…/cryptoKeys/…/cryptoKeyVersions/<n>`. */
   signingKey: z.string().regex(KMS_KEY_VERSION_PATTERN, { error: "must be a Cloud KMS crypto key version resource name" }),
+  /** The SLH-DSA-SHA2-128s key version (ADR-0022 §8a); every release is signed with both and the VM requires both. */
+  pqSigningKey: z.string().regex(KMS_KEY_VERSION_PATTERN, { error: "must be a Cloud KMS crypto key version resource name" }),
   build: z.strictObject({
     /** Major Node version for the build; match the VM's. */
     nodeVersion: z.string().regex(/^[1-9][0-9]$/, { error: "must be a major version such as 24" }).default("24"),
@@ -36,6 +38,11 @@ export const gceVmPullConfigSchema = z.strictObject({
   nodePath: z.string().regex(/^\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*node$/, { error: "must be an absolute path to node" }).default("/usr/bin/node"),
   /** Repo-relative globs of anything else that runs with release credentials. Rarely needed. */
   releaseInputs: z.array(z.string().regex(GLOB_PATTERN, { error: "must be a glob" })).max(100).optional(),
+}).refine((c) => cryptoKeyOf(c.signingKey) !== cryptoKeyOf(c.pqSigningKey), {
+  error: "pqSigningKey must be a different key from signingKey",
+  path: ["pqSigningKey"],
 });
+
+const cryptoKeyOf = (version: string) => version.slice(0, version.lastIndexOf("/cryptoKeyVersions/"));
 export type GceVmPullConfig = z.output<typeof gceVmPullConfigSchema>;
 export type GceVmPullConfigInput = z.input<typeof gceVmPullConfigSchema>;

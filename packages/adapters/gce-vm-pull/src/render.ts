@@ -169,6 +169,7 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
           GLOBALHOST_RELEASE_TARBALL: \${{ runner.temp }}/release/release.tgz
           GLOBALHOST_RELEASE_BUCKET: ${config.bucket}
           GLOBALHOST_RELEASE_KMS_KEY: ${config.signingKey}
+          GLOBALHOST_RELEASE_PQ_KMS_KEY: ${config.pqSigningKey}
 
   observe:
     needs: publish
@@ -204,6 +205,7 @@ Environment=GLOBALHOST_REPO=${repo}
 Environment=GLOBALHOST_BUCKET=${config.bucket}
 Environment=GLOBALHOST_HEALTH_URL=http://127.0.0.1:${config.port}${HEALTH_PATH}
 Environment=GLOBALHOST_PUBLIC_KEY=/etc/${product}/release-signing.pem
+Environment=GLOBALHOST_PQ_PUBLIC_KEY=/etc/${product}/release-signing-slhdsa.pem
 Environment=GLOBALHOST_RELEASE_ROOT=${root}
 ExecStart=${config.nodePath} ${PULLER_INSTALL_PATH} check
 # 75: a network error, retried on the next tick; not a failed unit.

@@ -270,7 +270,7 @@ The owner wants to use the factory from a phone, through agents they already pay
   - Enabling the ship page needs the owner: domain verification, the `ship` DNS record, Pages from GitHub Actions, the custom domain with HTTPS (`packages/mcp/README.md`, "Ship page"). Then register the ship passkey and paste it into `SHIP_PASSKEYS` and `owner-passkeys`.
   - The real merge from the phone is still to do: create `globalhost-merge`, run P2-04's rollout on numu-know, enable the ship page and register the ship passkey, paste it into `owner-passkeys` and `SHIP_PASSKEYS`, then ship one PR from Claude.
 - P25-05 Onboard `related` (needs P25-01): `factory.yaml`, CI, sample-family previews in `related-dev` with their own Access app and token, and non-public screenshots. The owner creates `related-dev`. **Before `related`'s first run:** the private-session sweep is configured (P25-01) and a nightly has deleted a test private session.
-- P25-06 `gce-vm-pull` (ADR-0022 §8–12): a credential-free build, a KMS-signed publish, the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
+- P25-06 `gce-vm-pull` (ADR-0022 §8–12, §8a): a credential-free build, a KMS-signed publish (P-256 and SLH-DSA, both required), the VM script with `bad-releases`, `/api/health`, observer support and disk snapshots.
 
   AC: a merge reaches the VM and the observer confirms the commit; an unsigned or tampered tarball is refused; a broken release rolls back once and isn't retried; the publish job runs `verify-owner-merge` in its own job that the signing job `needs:`; the signer and the VM puller refuse a release whose commit isn't a descendant of the last released commit (a force-push back to an old owner-merged SHA passes the owner-merge check, so this is what stops a rollback; the VM's own `bad-releases` rollback is the one exception).
 
@@ -278,9 +278,10 @@ The owner wants to use the factory from a phone, through agents they already pay
   - `packages/adapters/gce-vm-pull`: config, rendered workflow and `deploy/`, signer, health contract;
   - `globalhost dispatch vm-release-publish`, and `observe` support for health-confirmed parts;
   - the VM puller `templates/gce-vm-pull/deploy/globalhost-pull.mjs`;
-  - `infra/factory` `vmReleases` (`src/vm-releases.ts`).
+  - `infra/factory` `vmReleases` (`src/vm-releases.ts`);
+  - dual signatures (2026-12-03, ADR-0022 §8a): a second KMS key, SLH-DSA-SHA2-128s. The signer uploads `manifest.sig.slhdsa` next to `manifest.sig`, and the puller requires both. The VM must move from Node 22 to Node 24 LTS before the puller is installed.
 
-  Tests cover a publisher-to-puller flow, each refusal (unsigned, wrong key, wrong repo or SHA, a tampered or missing tarball, a non-descendant at the signer, a not-newer `seq` at the VM), a broken release rolling back once, and a static check that the publish job runs no product code. "A merge reaches the VM" needs P25-05: the `vmReleases` Pulumi config and apply, the repo variables and `release` environment, `/api/health` in `related`, and installing the puller on the VM (owner steps in the adapter README).
+  Tests cover a publisher-to-puller flow, each refusal (unsigned, wrong key, a missing or bad SLH-DSA signature, a wrong or swapped PQ key, a Node without SLH-DSA, wrong repo or SHA, a tampered or missing tarball, a non-descendant at the signer, a not-newer `seq` at the VM), a broken release rolling back once, and a static check that the publish job runs no product code. "A merge reaches the VM" needs P25-05: the `vmReleases` Pulumi config and apply, the repo variables and `release` environment, `/api/health` in `related`, and installing the puller and both public keys on the VM after moving it to Node 24 (owner steps in the adapter README).
 - P25-07 `new_product` and the template repos (ADR-0023).
 
   AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.

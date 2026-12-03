@@ -104,6 +104,7 @@ jobs:
           GLOBALHOST_RELEASE_TARBALL: ${{ runner.temp }}/release/release.tgz
           GLOBALHOST_RELEASE_BUCKET: example-prod-example-releases
           GLOBALHOST_RELEASE_KMS_KEY: projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing/cryptoKeyVersions/1
+          GLOBALHOST_RELEASE_PQ_KMS_KEY: projects/example-prod/locations/us-central1/keyRings/example-release/cryptoKeys/release-signing-slhdsa/cryptoKeyVersions/1
 
   observe:
     needs: publish

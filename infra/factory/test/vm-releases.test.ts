@@ -52,13 +52,24 @@ describe("VM release signer (ADR-0022 §8)", () => {
     for (const p of otherProviders) expect(Object.keys(p.inputs.attributeMapping as object)).not.toContain("attribute.vm_release");
   });
 
-  it("is the only signerVerifier, on that one asymmetric EC P-256 key", () => {
+  it("is the only signerVerifier, on each of its two keys: EC P-256 and SLH-DSA-SHA2-128s", () => {
     const key = one(rs, "gcp:kms/cryptoKey:CryptoKey", "related-release-signing-key");
     expect(key.inputs).toMatchObject({ purpose: "ASYMMETRIC_SIGN", versionTemplate: { algorithm: "EC_SIGN_P256_SHA256", protectionLevel: "SOFTWARE" } });
+    const pq = one(rs, "gcp:kms/cryptoKey:CryptoKey", "related-release-signing-key-slhdsa");
+    expect(pq.inputs).toMatchObject({
+      name: "release-signing-slhdsa",
+      purpose: "ASYMMETRIC_SIGN",
+      versionTemplate: { algorithm: "PQ_SIGN_SLH_DSA_SHA2_128S", protectionLevel: "SOFTWARE" },
+    });
+    expect(pq.inputs.keyRing).toBe(key.inputs.keyRing);
+    expect(ofType(rs, "gcp:kms/cryptoKey:CryptoKey")).toHaveLength(2);
     const ring = one(rs, "gcp:kms/keyRing:KeyRing", "related-release-keyring");
     expect(ring.inputs).toMatchObject({ project: "related-prod", location: "us-west1" });
     const grants = ofType(rs, "gcp:kms/cryptoKeyIAMMember:CryptoKeyIAMMember");
-    expect(grants.map((g) => [g.inputs.role, g.inputs.member])).toEqual([["roles/cloudkms.signerVerifier", SIGNER]]);
+    expect(grants.map((g) => [g.inputs.cryptoKeyId, g.inputs.role, g.inputs.member]).sort()).toEqual([
+      ["related-release-signing-key-id", "roles/cloudkms.signerVerifier", SIGNER],
+      ["related-release-signing-key-slhdsa-id", "roles/cloudkms.signerVerifier", SIGNER],
+    ]);
     // No project-level role for the signer anywhere.
     const projectGrants = [...ofType(rs, "gcp:projects/iAMMember:IAMMember"), ...ofType(rs, "gcp:projects/iAMBinding:IAMBinding")];
     expect(JSON.stringify(projectGrants)).not.toContain("related-release@");
@@ -104,7 +115,7 @@ describe("VM release signer (ADR-0022 §8)", () => {
     });
   });
 
-  it("exports what the owner needs: provider, account, bucket, key version and public key", () => {
+  it("exports what the owner needs: provider, account, bucket, both key versions and the P-256 public key", () => {
     expect(outputs.vmReleases).toEqual([
       {
         product: "related",
@@ -114,6 +125,7 @@ describe("VM release signer (ADR-0022 §8)", () => {
         bucket: BUCKET,
         signingKeyVersion: "related-release-signing-key-id/cryptoKeyVersions/1",
         publicKeyPem: expect.stringContaining("BEGIN PUBLIC KEY"),
+        pqSigningKeyVersion: "related-release-signing-key-slhdsa-id/cryptoKeyVersions/1",
         snapshotPolicy: "related-daily-snapshots",
       },
     ]);

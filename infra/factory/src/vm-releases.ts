@@ -2,8 +2,10 @@
 //   - `<product>-release`, a service account in the factory project that only the default branch's
 //     `globalhost-release.yml`, on a push, in the `release` environment, on a GitHub-hosted runner, can impersonate
 //     (its own WIF provider, keyed on the immutable repository ID);
-//   - an asymmetric Cloud KMS key in the prod project (EC P-256 / SHA-256, software), on which that account is the only
-//     signerVerifier; its public half is exported for the owner to install on the VM;
+//   - two asymmetric Cloud KMS keys in the prod project, both software: EC P-256 / SHA-256 and SLH-DSA-SHA2-128s
+//     (post-quantum, FIPS 205; ADR-0022 §8a). That account is the only signerVerifier on each. Every release carries
+//     both signatures and the VM requires both. The P-256 public half is exported for the owner to install on the VM;
+//     the SLH-DSA one isn't (the provider can't read PQC public keys: see below);
 //   - a release bucket in the prod project, in the VM's region: that account may create objects under `releases/`
 //     (never overwrite or delete them) and may read and replace only `current.json`; the VM's own service account may
 //     read; age-based cleanup of old releases;
@@ -17,6 +19,11 @@ import { RELEASE_WORKFLOW } from "./releases.js";
 /** The GitHub environment the publish job runs in (the adapter's RELEASE_ENVIRONMENT). */
 export const VM_RELEASE_ENVIRONMENT = "release";
 export const SIGNING_ALGORITHM = "EC_SIGN_P256_SHA256";
+/**
+ * Pure (not pre-hash) SLH-DSA-SHA2-128s: Cloud KMS signs the manifest bytes themselves. Name as listed in the Cloud KMS
+ * algorithm reference (https://docs.cloud.google.com/kms/docs/algorithms), software protection only.
+ */
+export const PQ_SIGNING_ALGORITHM = "PQ_SIGN_SLH_DSA_SHA2_128S";
 /**
  * Release objects are deleted after this many days. GCS lifecycle rules can't count "the last N releases" or exclude
  * the one `current.json` names, so this is long: the running release only disappears from the bucket if nothing has
@@ -121,6 +128,22 @@ export function createVmReleases({ config, pool, afterApis }: VmReleaseInputs) {
     new gcp.kms.CryptoKeyIAMMember(n("release-signer"), { cryptoKeyId: key.id, role: "roles/cloudkms.signerVerifier", member: signer });
     const version = gcp.kms.getKMSCryptoKeyVersionOutput({ cryptoKey: key.id, version: 1 });
 
+    // The post-quantum key (ADR-0022 §8a): same ring, protection level and single signer. Its public half isn't read
+    // here: getKMSCryptoKeyVersion calls getPublicKey without a format, which Cloud KMS refuses for PQC keys. The owner
+    // fetches it with publicKeyFormat=NIST_PQC (adapter README).
+    const pqKey = new gcp.kms.CryptoKey(
+      n("release-signing-key-slhdsa"),
+      {
+        keyRing: keyRing.id,
+        name: "release-signing-slhdsa",
+        purpose: "ASYMMETRIC_SIGN",
+        versionTemplate: { algorithm: PQ_SIGNING_ALGORITHM, protectionLevel: "SOFTWARE" },
+        labels: { "managed-by": "globalhost" },
+      },
+      { protect: true },
+    );
+    new gcp.kms.CryptoKeyIAMMember(n("release-signer-slhdsa"), { cryptoKeyId: pqKey.id, role: "roles/cloudkms.signerVerifier", member: signer });
+
     // ── Release bucket ──
     const bucket = new gcp.storage.Bucket(
       n("releases"),
@@ -199,6 +222,8 @@ export function createVmReleases({ config, pool, afterApis }: VmReleaseInputs) {
       bucket: bucket.name,
       signingKeyVersion: version.name,
       publicKeyPem: version.publicKeys.apply((k) => k[0]?.pem ?? ""),
+      // A new key's first version is always 1; the CryptoKey's id is its full resource name.
+      pqSigningKeyVersion: pulumi.interpolate`${pqKey.id}/cryptoKeyVersions/1`,
       snapshotPolicy: snapshots.name,
     });
   });

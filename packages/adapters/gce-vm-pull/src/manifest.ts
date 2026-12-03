@@ -4,6 +4,8 @@
 //   releases/<sha>/release.tgz     the build job's tarball
 //   releases/<sha>/manifest.json   the exact bytes that were signed (canonical JSON, below)
 //   releases/<sha>/manifest.sig    the DER-encoded ECDSA P-256 / SHA-256 signature over manifest.json, from Cloud KMS
+//   releases/<sha>/manifest.sig.slhdsa  the SLH-DSA-SHA2-128s (FIPS 205, pure) signature over the same bytes, from
+//                                  Cloud KMS. The VM requires both (ADR-0022 §8a)
 //   current.json                   { repo, sha, seq }: an unsigned pointer to the release the VM should run
 //
 // The signed manifest is `{ repo, sha, sha256 }` plus `seq` and `previous`. `seq` is one more than the last release's:
@@ -26,6 +28,15 @@ export const releasePrefix = (sha: string) => `releases/${sha}/`;
 export const tarballObject = (sha: string) => `${releasePrefix(sha)}release.tgz`;
 export const manifestObject = (sha: string) => `${releasePrefix(sha)}manifest.json`;
 export const signatureObject = (sha: string) => `${releasePrefix(sha)}manifest.sig`;
+export const pqSignatureObject = (sha: string) => `${releasePrefix(sha)}manifest.sig.slhdsa`;
+
+/**
+ * DER SubjectPublicKeyInfo header for an SLH-DSA-SHA2-128s key (RFC 9909: id-slh-dsa-sha2-128s, 2.16.840.1.101.3.4.3.20,
+ * no parameters) followed by a BIT STRING of the 32-byte FIPS 205 public key (PK.seed || PK.root). Cloud KMS exports
+ * PQC public keys only in that raw form (`publicKeyFormat=NIST_PQC`); Node imports SPKI. The puller has the same bytes.
+ */
+export const SLH_DSA_SHA2_128S_SPKI_PREFIX = Buffer.from("3030300b0609608648016503040314032100", "hex");
+export const SLH_DSA_SHA2_128S_PUBLIC_KEY_BYTES = 32;
 
 const seq = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 

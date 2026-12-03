@@ -3,7 +3,7 @@
 // through WIF. It runs no product code: it reads the build's tarball as bytes and hands everything to the adapter's
 // signer (`publishRelease`), which checks ancestry, signs with Cloud KMS and uploads create-only.
 //
-// The bucket and key version come from the workflow file (rendered from factory.yaml by the adapter and reviewed as
+// The bucket and both key versions come from the workflow file (rendered from factory.yaml by the adapter and reviewed as
 // part of the release execution set), never from a repo variable.
 import { PublishRefusal, publishRelease, type PublishResult } from "@globalhost/adapter-gce-vm-pull";
 import type { Env } from "./dispatch.js";
@@ -44,6 +44,7 @@ export async function vmReleasePublishStep(deps: VmReleasePublishDeps): Promise<
       tarballPath: env.GLOBALHOST_RELEASE_TARBALL ?? "",
       bucket: env.GLOBALHOST_RELEASE_BUCKET ?? "",
       keyVersion: env.GLOBALHOST_RELEASE_KMS_KEY ?? "",
+      pqKeyVersion: env.GLOBALHOST_RELEASE_PQ_KMS_KEY ?? "",
     },
     { githubToken: token, accessToken: deps.gcpToken ?? gcloudAccessToken, fetch: deps.fetchImpl, log },
   );

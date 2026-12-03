@@ -149,6 +149,7 @@ The set leaves out the rest of the Docker build context, or it would be every fi
 | `healthUrl` | yes | `https://<host>/api/health`, with no query, fragment or credentials. The observer polls it until it reports the merged commit |
 | `bucket` | yes | the release bucket (`infra/factory` `vmReleases` output) |
 | `signingKey` | yes | a Cloud KMS key version: `projects/…/locations/…/keyRings/…/cryptoKeys/…/cryptoKeyVersions/<n>` |
+| `pqSigningKey` | yes | the SLH-DSA-SHA2-128s key version (`pqSigningKeyVersion` output), on a different key from `signingKey`. Every release is signed with both (ADR-0022 §8a) |
 | `build.scripts` | no | npm script names run after `npm ci`, in order; default `[build]` |
 | `build.pack` | yes | relative paths packed with `package.json` and the runtime `node_modules`, e.g. `[dist]` |
 | `build.nodeVersion` | no | a major version, default `"24"` |
