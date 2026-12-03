@@ -1,0 +1,25 @@
+{
+  "name": "@globalhost/eval-reviewer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "cases", "repos", "thresholds.json"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@globalhost/core": "workspace:*",
+    "@globalhost/dispatch": "workspace:*",
+    "@globalhost/roles": "workspace:*",
+    "@globalhost/runner": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

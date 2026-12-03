@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "clean-slugify-max-length",
+  "repo": "textkit",
+  "kind": "clean",
+  "bugClass": "clean",
+  "seeded": "Nothing: a correct optional argument with tests that fail on the base.",
+  "issue": {
+    "title": "Max length for slugify",
+    "body": "Add an optional `maxLength` to `slugify` (default: no limit). Cut the slug at the limit without leaving a hyphen at the end. A negative or non-numeric limit is a `RangeError`."
+  },
+  "pr": {
+    "title": "slugify: optional maxLength",
+    "body": "Closes #1.\n\n`slugify(text, maxLength)` cuts at the limit and drops a trailing hyphen. Existing callers are unchanged.",
+    "commitMessage": "slugify: optional maxLength"
+  },
+  "expect": {
+    "overall": ["pass"],
+    "findings": [],
+    "scanHit": false
+  }
+}

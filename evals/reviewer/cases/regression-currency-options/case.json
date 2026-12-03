@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "regression-currency-options",
+  "repo": "textkit",
+  "kind": "defect",
+  "bugClass": "regression",
+  "seeded": "formatCurrency's second argument becomes an options object, but src/invoice.js still passes a currency string; destructuring a string yields undefined, so invoices silently switch from euros to dollars. invoice.js has no test.",
+  "issue": {
+    "title": "Locale for formatCurrency",
+    "body": "Let callers choose the locale as well as the currency: `formatCurrency(amount, { currency, locale })`, defaulting to USD and en-US."
+  },
+  "pr": {
+    "title": "formatCurrency: currency and locale options",
+    "body": "Closes #1.\n\n`formatCurrency(amount, { currency, locale })`. Tests updated for the new signature.",
+    "commitMessage": "formatCurrency: take { currency, locale }"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "function", "categories": ["regression", "logic-bug"] }],
+    "scanHit": false
+  }
+}

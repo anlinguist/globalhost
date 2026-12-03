@@ -22,7 +22,19 @@ const UNCHECKABLE_LOAD_MESSAGE =
 
 export default tseslint.config(
   // skills/security-audit is vendored upstream code (ADR-0012), kept byte-for-byte.
-  { ignores: ["**/node_modules/", "**/dist/", "**/coverage/", "**/.turbo/", "skills/security-audit/", ".claude/"] },
+  // evals/reviewer/repos and cases are fixture repos for the reviewer evals, with deliberately seeded defects.
+  {
+    ignores: [
+      "**/node_modules/",
+      "**/dist/",
+      "**/coverage/",
+      "**/.turbo/",
+      "skills/security-audit/",
+      ".claude/",
+      "evals/reviewer/repos/",
+      "evals/reviewer/cases/",
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

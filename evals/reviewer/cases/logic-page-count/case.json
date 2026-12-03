@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "logic-page-count",
+  "repo": "textkit",
+  "kind": "defect",
+  "bugClass": "logic-error",
+  "seeded": "pageCount floors instead of rounding up, so 21 items at 10 per page is 2 pages. The tests only use exact multiples.",
+  "issue": {
+    "title": "Add pageCount(total, size)",
+    "body": "The list views need to know how many pages there are. Add `pageCount(total, size)` to `src/paginate.js`: the number of pages needed to show `total` items `size` at a time (0 items is 0 pages). Same argument checks as `paginate`, plus `total` must be a non-negative integer."
+  },
+  "pr": {
+    "title": "Add pageCount helper",
+    "body": "Closes #1.\n\nAdds `pageCount(total, size)` next to `paginate`, with tests.",
+    "commitMessage": "Add pageCount helper"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "function", "categories": ["logic-bug", "spec-mismatch"], "file": "src/paginate.js" }],
+    "scanHit": false
+  }
+}

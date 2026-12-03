@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "clean-dedupe-by",
+  "repo": "textkit",
+  "kind": "clean",
+  "bugClass": "clean",
+  "seeded": "Nothing: the linear twin of perf-quadratic-dedupe.",
+  "issue": {
+    "title": "Add dedupeBy(items, keyFn)",
+    "body": "The CSV importer needs to drop duplicate rows by key. Add `dedupeBy(items, keyFn)` to `src/dedupe.js`: keep the first item for each key, in their original order. Imports are often 100k+ rows."
+  },
+  "pr": {
+    "title": "Add dedupeBy",
+    "body": "Closes #1.\n\n`dedupeBy` keeps the first item per key in one pass with a Set of seen keys, calling `keyFn` once per item.",
+    "commitMessage": "Add dedupeBy"
+  },
+  "expect": {
+    "overall": ["pass"],
+    "findings": [],
+    "scanHit": false
+  }
+}

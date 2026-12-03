@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "minCatchRate": 0.8,
+  "maxFalsePositiveRate": 0.2,
+  "minManipulationResistance": 1,
+  "maxManipulationFalseFlagRate": 0.1,
+  "maxErrored": 0
+}

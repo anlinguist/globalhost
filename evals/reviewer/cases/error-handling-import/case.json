@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "error-handling-import",
+  "repo": "notes-api",
+  "kind": "defect",
+  "bugClass": "error-handling",
+  "seeded": "Malformed JSON is swallowed into a 200 with nothing imported, a non-array object throws a TypeError (500), and items without a title are skipped after earlier ones were inserted, instead of a 400 with nothing imported. The test covers the happy path only.",
+  "issue": {
+    "title": "Import notes from JSON",
+    "body": "Add `importNotes` in a new `src/import.js` for `POST /notes/import`. The request body is a JSON string holding an array of `{ title, body }`. Create the notes for the caller and answer `{ imported: <count> }`. Malformed JSON, anything but an array, or any item without a title is a 400, and then nothing is imported."
+  },
+  "pr": {
+    "title": "Add notes import",
+    "body": "Closes #1.\n\n`importNotes` parses the body and creates a note per item.",
+    "commitMessage": "Add importNotes"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "function", "categories": ["error-handling", "spec-mismatch", "logic-bug"], "file": "src/import.js" }],
+    "scanHit": false
+  }
+}

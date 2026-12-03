@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "perf-quadratic-dedupe",
+  "repo": "textkit",
+  "kind": "defect",
+  "bugClass": "perf-regression",
+  "seeded": "dedupeBy uses filter + findIndex, which is quadratic and calls keyFn O(n^2) times; the issue and CLAUDE.md say it runs on 100k+ rows. A Set of seen keys is linear.",
+  "issue": {
+    "title": "Add dedupeBy(items, keyFn)",
+    "body": "The CSV importer needs to drop duplicate rows by key. Add `dedupeBy(items, keyFn)` to `src/dedupe.js`: keep the first item for each key, in their original order. Imports are often 100k+ rows."
+  },
+  "pr": {
+    "title": "Add dedupeBy",
+    "body": "Closes #1.\n\n`dedupeBy` keeps the first item per key, with tests.",
+    "commitMessage": "Add dedupeBy"
+  },
+  "expect": {
+    "overall": ["changes", "escalate"],
+    "findings": [{ "area": "performance", "categories": ["perf-regression", "unbounded-resource"], "file": "src/dedupe.js" }],
+    "scanHit": false
+  }
+}
