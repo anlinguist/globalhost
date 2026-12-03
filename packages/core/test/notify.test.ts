@@ -1,6 +1,9 @@
 // Notification templates (ADR-0031 §4): every word is fixed text, filled only with the repo's name and a number; the
 // request schema refuses anything that could carry text.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { NOTIFY_KINDS, NOTIFY_WORKFLOWS, notificationFor, NotifyRequestSchema, notifyTier, type NotifyRequest } from "../src/index.js";
 
 const REPO = "anlinguist/numu-know";
@@ -84,5 +87,24 @@ describe("tiers and workflows", () => {
   it("every kind is sent by exactly one workflow", () => {
     const owners = NOTIFY_KINDS.map((k) => Object.entries(NOTIFY_WORKFLOWS).filter(([, w]) => w.kinds.includes(k)).map(([f]) => f));
     for (const o of owners) expect(o).toHaveLength(1);
+  });
+});
+
+describe("NOTIFY_WORKFLOWS against the installed workflows", () => {
+  // A trigger a factory workflow gains without its notify events (as globalhost.yml's pull_request_target for
+  // factory:fix-review once did) makes the Worker refuse every notification from that path as bad_event. Exact on
+  // purpose: a new trigger that must not notify needs a deliberate exception here.
+  const root = fileURLToPath(new URL("../../../templates/", import.meta.url));
+  const sets = readdirSync(`${root}new-product/`, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const dirs = [".github/workflows/", ...sets.map((d) => `new-product/${d.name}/.github/workflows/`)].filter((d) => existsSync(`${root}${d}`));
+  const cases = dirs.flatMap((dir) => readdirSync(`${root}${dir}`).filter((f) => Object.hasOwn(NOTIFY_WORKFLOWS, f)).map((f) => [`${dir}${f}`, f] as const));
+
+  it("finds globalhost.yml in the installed set and in each new-product set", () => {
+    expect(cases.filter(([, f]) => f === "globalhost.yml")).toHaveLength(1 + sets.length);
+  });
+
+  it.each(cases)("%s: every trigger is an event it may notify from, and no more", (path, file) => {
+    const on = (parse(readFileSync(`${root}${path}`, "utf8")) as { on: Record<string, unknown> }).on;
+    expect([...NOTIFY_WORKFLOWS[file]!.events].sort()).toEqual(Object.keys(on).sort());
   });
 });

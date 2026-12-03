@@ -33,7 +33,7 @@ export type NotifyTier = "blocking" | "previews" | "routine";
  * `environment: null` means the job runs outside any GitHub environment (the OIDC token has no `environment` claim).
  */
 export const NOTIFY_WORKFLOWS: Readonly<Record<string, { environment: string | null; events: readonly string[]; kinds: readonly NotifyKind[] }>> = {
-  "globalhost.yml": { environment: "globalhost", events: ["issues", "issue_comment"], kinds: ["plan_ready", "blocked", "pr_opened", "pr_updated", "run_failed"] },
+  "globalhost.yml": { environment: "globalhost", events: ["issues", "issue_comment", "pull_request_target"], kinds: ["plan_ready", "blocked", "pr_opened", "pr_updated", "run_failed"] },
   "globalhost-review.yml": { environment: "globalhost-review", events: ["workflow_run", "pull_request_target"], kinds: ["review_posted"] },
   "globalhost-release.yml": { environment: null, events: ["push"], kinds: ["deployed", "deploy_failed"] },
 };

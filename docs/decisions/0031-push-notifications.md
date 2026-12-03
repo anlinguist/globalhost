@@ -38,10 +38,11 @@ Three things have to stay true:
 
      | Workflow | Environment | Events | Kinds |
      |---|---|---|---|
-     | `globalhost.yml` | `globalhost` | `issues`, `issue_comment` | `plan_ready`, `blocked`, `pr_opened`, `pr_updated`, `run_failed` |
+     | `globalhost.yml` | `globalhost` | `issues`, `issue_comment`, `pull_request_target` (an owner's `factory:fix-review`, ADR-0027) | `plan_ready`, `blocked`, `pr_opened`, `pr_updated`, `run_failed` |
      | `globalhost-review.yml` | `globalhost-review` | `workflow_run`, `pull_request_target` | `review_posted` |
      | `globalhost-release.yml` | none | `push` | `deployed`, `deploy_failed` |
 
+     A workflow's events are exactly its triggers (a core test compares them with the templates), so a trigger added to a factory workflow can't silently lose its notifications.
    - The runner is GitHub-hosted.
 
    **Why OIDC rather than checking the event against GitHub's API.** The Worker could re-read the issue or PR with the owner's token to confirm a plan or review exists. That makes every notification depend on the owner's GitHub token being live (it's renewed, but can be wiped), adds GitHub calls, and "a plan was just posted" has no clean API check. A shared secret would sit in repo secrets, readable by any workflow that can read secrets, and would need rotating. The OIDC token proves which workflow file on which branch of which repo asked, and those files only change through a reviewed merge. What a forged-but-valid request could do is limited anyway: it can only make the Worker send its own fixed text about a number in a listed repo.

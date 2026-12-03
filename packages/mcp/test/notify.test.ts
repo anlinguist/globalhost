@@ -106,6 +106,20 @@ describe("accepted", () => {
     expect(svc.received[1]!.headers.get("urgency")).toBe("normal");
   });
 
+  it("a fix round (globalhost.yml on an owner's factory:fix-review, pull_request_target) announces its push or its failure", async () => {
+    const FIX_ROUND = { event_name: "pull_request_target" };
+    const updated = await post(await oidc.sign(FakeOidc.claims(now(), FIX_ROUND)), { v: 1, kind: "pr_updated", number: 58 });
+    expect(updated.status).toBe(200);
+    expect((await openPush(ua, svc.received[0]!.body)).title).toBe("PR updated · numu-know #58");
+    const failed = await post(await oidc.sign(FakeOidc.claims(now(), FIX_ROUND)), { v: 1, kind: "run_failed", number: 58 });
+    expect(failed.status).toBe(200);
+    expect((await openPush(ua, svc.received[1]!.body)).title).toBe("Run failed · numu-know #58");
+    // Still only its own kinds: the review workflow's kind from the dispatcher's fix-round token is refused.
+    const review = await post(await oidc.sign(FakeOidc.claims(now(), FIX_ROUND)), { v: 1, kind: "review_posted", number: 58, verdict: "pass" });
+    expect(review.status).toBe(403);
+    expect(svc.received).toHaveLength(2);
+  });
+
   it("an urgent message is never collapsed at the push service: only routine ones get a Topic, one per kind", async () => {
     const send = async (claims: Record<string, unknown>, body: object) => {
       const r = await post(await oidc.sign(FakeOidc.claims(now(), claims)), body);

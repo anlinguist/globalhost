@@ -250,50 +250,60 @@ describe("dispatch step: fix-round refusals", () => {
   });
 });
 
+/** A builder session that resumes, then fails on the fix-round message (so the round stops on a factory error). */
+function failingBuilder(sent: string[]): ManagedAgentsApi {
+  return new Proxy({}, {
+    get: (_t, name) => {
+      if (name === "retrieveSession") {
+        return async () => ({
+          id: "sesn_builder",
+          status: "idle",
+          costCents: 50,
+          activeSeconds: 1,
+          agent: { id: "a", version: 1 },
+          environmentId: "e",
+          metadata: { globalhost_role: "builder", globalhost_repo: REPO, globalhost_issue: String(ISSUE), globalhost_base: BASE, globalhost_run: "r1", globalhost_model: "m" },
+        });
+      }
+      if (name === "setBudget") return async () => undefined;
+      if (name === "listEvents") return async function* () {};
+      if (name === "streamEvents") return async () => (async function* () {})();
+      if (name === "sendMessage") {
+        return async (_id: string, text: string) => {
+          sent.push(text);
+          throw new Error("stop after the message");
+        };
+      }
+      return () => {
+        throw new Error(`unexpected session call ${String(name)}`);
+      };
+    },
+  }) as ManagedAgentsApi;
+}
+
+const cloneRepo = async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fix-clone-"));
+  mkdirSync(join(dir, "repo.git"));
+  return { bareDir: join(dir, "repo.git"), bundlePath: join(dir, "repo.bundle"), baseSha: BASE };
+};
+
+function withRepo(cloud: FakeCloud): FakeCloud {
+  // The runner reads the repo and clones it before sending; give it what it needs.
+  cloud.routes.set(`GET /repos/${REPO}`, {
+    default_branch: "main",
+    full_name: REPO,
+    clone_url: `https://github.com/${REPO}.git`,
+    private: false,
+    owner: { login: "anlinguist", id: OWNER.id },
+  });
+  return cloud;
+}
+
 describe("dispatch step: the fix round's payload", () => {
   it("resumes the builder with the record's structured fields only, then removes the label", async () => {
-    const cloud = setup();
-    // The runner reads the repo and clones it before sending; give it what it needs.
-    cloud.routes.set(`GET /repos/${REPO}`, {
-      default_branch: "main",
-      full_name: REPO,
-      clone_url: `https://github.com/${REPO}.git`,
-      private: false,
-      owner: { login: "anlinguist", id: OWNER.id },
-    });
+    const cloud = withRepo(setup());
     const sent: string[] = [];
-    const api = new Proxy({}, {
-      get: (_t, name) => {
-        if (name === "retrieveSession") {
-          return async () => ({
-            id: "sesn_builder",
-            status: "idle",
-            costCents: 50,
-            activeSeconds: 1,
-            agent: { id: "a", version: 1 },
-            environmentId: "e",
-            metadata: { globalhost_role: "builder", globalhost_repo: REPO, globalhost_issue: String(ISSUE), globalhost_base: BASE, globalhost_run: "r1", globalhost_model: "m" },
-          });
-        }
-        if (name === "setBudget") return async () => undefined;
-        if (name === "listEvents") return async function* () {};
-        if (name === "streamEvents") return async () => (async function* () {})();
-        if (name === "sendMessage") {
-          return async (_id: string, text: string) => {
-            sent.push(text);
-            throw new Error("stop after the message");
-          };
-        }
-        return () => {
-          throw new Error(`unexpected session call ${String(name)}`);
-        };
-      },
-    }) as ManagedAgentsApi;
-    const cloneRepo = async () => {
-      const dir = mkdtempSync(join(tmpdir(), "fix-clone-"));
-      mkdirSync(join(dir, "repo.git"));
-      return { bareDir: join(dir, "repo.git"), bundlePath: join(dir, "repo.bundle"), baseSha: BASE };
-    };
+    const api = failingBuilder(sent);
     await expect(dispatchStep({ ...deps(cloud, {}, api), cloneRepo })).rejects.toThrow();
     expect(sent).toHaveLength(1);
     const message = sent[0]!;
@@ -305,5 +315,22 @@ describe("dispatch step: the fix round's payload", () => {
     expect(message).not.toContain("You are the owner");
     expect(message).not.toContain("too-big"); // the meta finding stays out
     expect(cloud.labels.get(PR)?.has(FIX_REVIEW_LABEL)).toBe(false);
+  });
+
+  it("announces a fix round that stops on a factory error as run_failed on the PR (ADR-0031: globalhost.yml on pull_request_target)", async () => {
+    const OIDC = "https://oidc.example/token";
+    const cloud = withRepo(setup());
+    const notes: unknown[] = [];
+    cloud.raw.set(`GET ${OIDC}?audience=globalhost-notify`, () => Response.json({ value: "oidc" }));
+    cloud.raw.set("POST https://mcp.example/notify", () => Response.json({ sent: 1, failed: 0, removed: 0 }));
+    const fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
+      if (String(input) === "https://mcp.example/notify") notes.push(JSON.parse(String(init.body)));
+      return cloud.fetch(input, init);
+    }) as typeof fetch;
+    const on = { GLOBALHOST_NOTIFY_URL: "https://mcp.example", ACTIONS_ID_TOKEN_REQUEST_URL: OIDC, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "runtime-bearer" };
+    const sent: string[] = [];
+    await expect(dispatchStep({ ...deps(cloud, on, failingBuilder(sent)), fetchImpl, cloneRepo })).rejects.toThrow();
+    expect(sent).toHaveLength(1);
+    expect(notes).toEqual([{ v: 1, kind: "run_failed", number: PR }]);
   });
 });
