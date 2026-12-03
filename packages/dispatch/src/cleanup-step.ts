@@ -341,10 +341,14 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     await attempt("reading the authorized domains", async () => {
       const domains = await api.readDomains(product.devProject);
       const orphans = plannedDomains.get(product.devProject) ?? new Map<string, number>();
+      // A PR has an owner and a guest host (ADR-0026 §8): judge each PR once, so it's kept or removed whole.
+      const verdicts = new Map<number, boolean>();
       for (const domain of domains) {
         for (const part of product.parts) {
           const pr = prFromDomain(domain, product.product, part);
-          if (pr !== null && (await judge("authorized domain", product.repo, pr))) orphans.set(domain, pr);
+          if (pr === null) continue;
+          if (!verdicts.has(pr)) verdicts.set(pr, await judge("authorized domain", product.repo, pr));
+          if (verdicts.get(pr)) orphans.set(domain, pr);
         }
       }
       if (orphans.size > 0) plannedDomains.set(product.devProject, orphans);
@@ -435,7 +439,8 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
     sessions: Object.freeze(plannedSessions.map((s) => s.id)),
   });
   const tagPrs = plan.tags.flatMap((t) => [...t.tags.values()]);
-  const domainPrs = plan.domains.flatMap(([, m]) => [...m.values()]);
+  // One change per PR and project: its owner and guest hosts go in the same write.
+  const domainPrs = plan.domains.flatMap(([, m]) => [...new Set(m.values())]);
   const purges = plan.reviews.filter((r) => r.purge);
   const releases = plan.reviews.flatMap((r) => r.release.map((x) => ({ pr: r.entry.pr, usd: x.usd })));
   // Sessions aren't counted here: they have their own cap (MAX_SESSION_DELETIONS_PER_RUN), applied above.
@@ -481,7 +486,8 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
         const next = current.filter((d) => !orphans.has(d));
         if (next.length === current.length) return;
         await api.patchDomains(project, next);
-        for (const domain of current) if (orphans.has(domain)) report.domains.push(orphans.get(domain)!);
+        const removed = new Set(current.filter((d) => orphans.has(d)).map((d) => orphans.get(d)!));
+        report.domains.push(...removed);
       });
     }
     for (const review of plan.reviews) {

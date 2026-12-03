@@ -154,6 +154,36 @@ describe("trust gate", () => {
     });
   });
 
+  // What the MCP server posts as the owner when a share is confirmed (packages/mcp/src/share.ts), minus the
+  // `[no-factory]` footer: the marker alone must keep it from steering.
+  const SHARE_AUDIT =
+    "globalhost: the owner shared this PR's preview with one guest, confirmed with their ship passkey. Guest host(s): `numu-know-web-pr-58-share.globalhost.ai`. " +
+    "The share follows the PR (the guest sees each new push) until the PR closes, a revoke, or 2027-01-02T00:00:00Z at the latest.\n\n" +
+    '<!-- globalhost:share {"v":1,"op":"share","id":"Zm9vYmFyYmF6cXV4cXV1eA","hosts":["numu-know-web-pr-58-share.globalhost.ai"],"exp":1798848000,"emailHmac":"q2Vb3Zz0aW5nLWhtYWMtdmFsdWUtaGVyZQ"} -->';
+
+  it.each([
+    ["a share audit comment without its footer", SHARE_AUDIT],
+    ["a share audit comment with its footer", `${SHARE_AUDIT}\n\n<sub>[no-factory] Recorded by GHost; this comment doesn't steer the builder.</sub>`],
+    ["a revoke record", '<!-- globalhost:share {"v":1,"op":"revoke","hosts":[],"records":0,"emailHmacs":[]} -->'],
+    ["a ship attestation", 'globalhost: the owner confirmed shipping `abc`.\n\n<!-- globalhost:ship {"v":1} -->'],
+    ["a run marker", '<!-- globalhost:run {"run":"r1"} -->\nPlan below.'],
+    ["a marker with odd case and spacing", "Note\n<!--   GlobalHost:share {} -->"],
+  ])("ignores an owner's %s (a factory machine record)", (_name, body) => {
+    const reason = body.includes("[no-factory]") ? "comment opted out of steering" : "comment is a factory machine record";
+    expect(gate(comment({ body }), OWNERS)).toEqual({ action: "ignore", reason });
+    expect(gate(comment({ body, pullRequest: undefined, issue: { number: 12, labels: ["factory:planned"] } }), OWNERS)).toEqual({ action: "ignore", reason });
+  });
+
+  it.each([
+    "Fix the globalhost: share banner wording on the guest page.",
+    "The globalhost:share marker in the last comment shows the wrong host; use the -share host.",
+    "<!-- note to self --> Rename the button.",
+    "globalhost: <!-- this is not a marker --> keep going",
+    "&lt;!-- globalhost:share --> is how it looks escaped; ignore that and fix the header.",
+  ])("still steers on an owner's comment that only mentions globalhost: (%j)", (body) => {
+    expect(gate(comment({ body }), OWNERS)).toEqual({ action: "resume", role: "builder", issue: 12, pullRequest: 30, feedback: body });
+  });
+
   it("resumes the builder on an owner's PR comment", () => {
     expect(gate(comment(), OWNERS)).toEqual({
       action: "resume",

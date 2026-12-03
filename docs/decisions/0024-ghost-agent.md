@@ -1,6 +1,6 @@
 # ADR-0024: G.Host is a dedicated agent with its own harness, beside the MCP server
 
-- Status: accepted (owner, 2026-12-02)
+- Status: accepted (owner, 2026-12-02); §4 and §5 superseded in part 2026-12-03 (see the note at the end of Decision)
 - Date: 2026-12-02
 - Amends: ADR-0003 (the chat agent runs on WIF, not an API key), ADR-0021 §2 (a related origin for passkeys), PLAN Phase 3
 - Relates to: ADR-0004 (budget), ADR-0011 (Managed Agents), ADR-0014 (no API keys), ADR-0016 (Access), ADR-0022 (private products)
@@ -60,6 +60,12 @@ ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules 
    - Usage appears in the nightly metrics (ADR-0020).
    - The MCP route on the owner's subscription stays first-class for long planning chats, which cost the factory nothing.
 
+### Note (2026-12-03): what changed since
+
+- **No 8-hour reconnect (supersedes §4's 8-hour lifetime).** ADR-0021's "Token storage" amendment (#106) has the MCP server keep GitHub's refresh token and renew the owner's user token itself. The GitHub token behind a grant no longer ends after 8 hours, so G.Host doesn't ask the owner to reconnect every 8 hours; it signs in again only when the server reports the chain broken or revoked (ADR-0021 lists when). The grant's own lifetime and its KMS-sealed storage are unchanged.
+- **Ship and share passkeys stay on `ship.globalhost.ai` (supersedes §5 for those two).** Ship and share confirmations use the ship passkey (RP ID `ship.globalhost.ai`, ADR-0025 §4) on the static ship page, which publishes no WebAuthn related-origins file and never will: no other origin, the G.Host app included, may prompt for that passkey (ADR-0026 §3, stage-3 note). §5's related-origins file on `mcp.globalhost.ai` may still serve the MCP server's own consent passkey.
+- **Requests and approvals happen inside the G.Host app (owner, 2026-12-03).** The owner wants to make ship and share requests, and approve them, without leaving the app. Until a later ADR decides on an in-app approval card, the app presents an approval as the ship page (`ship.globalhost.ai`, or its `/share/` page) in an in-app sheet. The page stays the only thing that asks for the ship passkey, and it depends on nothing from the app that opened it.
+
 ## Consequences
 
 - **Phase 3 is reordered:** ADR-0021 first (P25-02 to P25-04), then the G.Host backend and harness, then the PWA.
@@ -72,4 +78,4 @@ ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules 
   - the Console workspace and its limit;
   - the federation rule;
   - the `app.globalhost.ai` Access application.
-- **The cost of an always-on agent:** the reconnect every 8 hours, and the narrowed connector scopes.
+- **The cost of an always-on agent:** the narrowed connector scopes. (The reconnect every 8 hours is gone; see the 2026-12-03 note.)

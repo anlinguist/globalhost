@@ -39,6 +39,8 @@ const STACK = `config:
       parts: [web]
 `;
 const domainOf = (pr: number) => `numu-know-web-pr-${pr}.globalhost.ai`;
+/** The PR's guest host (ADR-0026 §1), which the preview deploy also authorizes (§8). */
+const guestDomainOf = (pr: number) => `numu-know-web-pr-${pr}-share.globalhost.ai`;
 const LIVE_DOMAINS = ["localhost", "numu-know-dev.firebaseapp.com", "numu-know-dev.web.app"];
 
 // Recorded from the Cloud Run v2 API (numu-know-web-preview) and cut down: the main target as it is live, with a
@@ -176,6 +178,11 @@ describe("names", () => {
     expect(prFromDomain("numu-know-web-pr-5.globalhost.ai", "numu-know", "web")).toBe(5);
   });
 
+  it("matches the PR's guest host too (ADR-0026 §8)", () => {
+    expect(prFromDomain("numu-know-web-pr-5-share.globalhost.ai", "numu-know", "web")).toBe(5);
+    expect(prFromDomain("numu-know-web-pr-1234567890-share.globalhost.ai", "numu-know", "web")).toBe(1234567890);
+  });
+
   it.each([
     "numu-know-web-pr-5.globalhost.ai.evil.example",
     "evil.numu-know-web-pr-5.globalhost.ai",
@@ -185,6 +192,19 @@ describe("names", () => {
     "numu-know-web-pr-.globalhost.ai",
     "numu-know-web-pr-05.globalhost.ai",
     "numu-know-web-pr-5x.globalhost.ai",
+    // guest-host lookalikes
+    "numu-know-web-pr--share.globalhost.ai",
+    "numu-know-web-pr-share.globalhost.ai",
+    "numu-know-web-pr-05-share.globalhost.ai",
+    "numu-know-web-pr-5-share-share.globalhost.ai",
+    "numu-know-web-pr-5-shared.globalhost.ai",
+    "numu-know-web-pr-5-SHARE.globalhost.ai",
+    "numu-know-web-pr-5share.globalhost.ai",
+    "numu-know-web-pr-5-sharex.globalhost.ai",
+    "numu-know-web-pr-5-share.globalhost.ai.evil.example",
+    "evil.numu-know-web-pr-5-share.globalhost.ai",
+    "numu-know-web-dev-share.globalhost.ai", // the router refuses -dev-share; nothing to clean
+    "numu-know-web-pr-12345678901-share.globalhost.ai",
     "numu-know-api-pr-5.globalhost.ai", // another part
     "other-web-pr-5.globalhost.ai", // another product
     "NUMU-KNOW-WEB-PR-5.GLOBALHOST.AI",
@@ -500,6 +520,48 @@ describe("cleanupStep", () => {
       expect(c.writes).toHaveLength(1);
       expect(c.writes[0]!.url).toBe(`${CONFIG_URL}?updateMask=authorizedDomains`);
       expect(c.writes[0]!.headers["x-goog-user-project"]).toBe(PROJECT);
+    });
+
+    it("removes a closed PR's owner and guest hosts in one write, counted as one change, and keeps an open PR's", async () => {
+      const c = new Live();
+      const others = [...LIVE_DOMAINS, domainOf(6), guestDomainOf(6), "numu-know-web-pr-5-shared.globalhost.ai"];
+      c.domains = [domainOf(5), ...others, guestDomainOf(5)];
+      c.pr(closedPr(5, ago(3)));
+      c.pr(openPr(6));
+      const { report } = await cleanupStep(deps(c));
+      expect(report).toMatchObject({ mode: "apply", planned: 1, domains: [5] });
+      expect(c.domains).toEqual(others);
+      expect(c.writes).toHaveLength(1);
+    });
+
+    it("removes a guest host left without its owner host (the workflow removed only the owner host)", async () => {
+      const c = new Live();
+      c.domains = [...LIVE_DOMAINS, guestDomainOf(5)];
+      c.pr(closedPr(5, ago(3)));
+      const { report } = await cleanupStep(deps(c));
+      expect(report.domains).toEqual([5]);
+      expect(c.domains).toEqual(LIVE_DOMAINS);
+    });
+
+    it("keeps both hosts of a PR closed under an hour ago, and says so once", async () => {
+      const c = new Live();
+      c.domains = [...LIVE_DOMAINS, domainOf(5), guestDomainOf(5)];
+      c.pr(closedPr(5, ago(0.5)));
+      const { report } = await cleanupStep(deps(c));
+      expect(report.domains).toEqual([]);
+      expect(report.kept).toEqual([{ what: "authorized domain", pr: 5, why: "closed under an hour ago" }]);
+      expect(c.writes).toEqual([]);
+    });
+
+    it("plans one change per PR in a dry run too", async () => {
+      const c = new Live();
+      c.domains = [...LIVE_DOMAINS, domainOf(5), guestDomainOf(5), domainOf(7), guestDomainOf(7)];
+      c.pr(closedPr(5, ago(3)));
+      c.pr(closedPr(7, ago(3)));
+      const { report, markdown } = await cleanupStep(deps(c, { env: { GITHUB_TOKEN: "t" } }));
+      expect(report).toMatchObject({ mode: "dry-run", planned: 2, domains: [5, 7] });
+      expect(markdown).toContain("- Would remove authorized domains: #5, #7");
+      expect(c.allWrites()).toEqual([]);
     });
 
     it("keeps a concurrent change made between the plan's read and the write", async () => {

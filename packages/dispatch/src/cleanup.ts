@@ -15,7 +15,10 @@ export const REVIEW_STATE_RETENTION_DAYS = 7;
 export const RELEASE_RESERVATION_AFTER_HOURS = 24;
 /** A dead session's dispatch hold. Past the watcher's 24 hours, so it's red for a night before it's released. */
 export const RELEASE_DISPATCH_HOLD_AFTER_HOURS = 48;
-/** Tags, domains, closed PRs' claims and empty ledgers, and releases, together. Above it nothing is touched: it means a bug. */
+/**
+ * Tags, domains, closed PRs' claims and empty ledgers, and releases, together. A PR's owner and guest hosts in one dev
+ * project are one change (one write). Above it nothing is touched: it means a bug.
+ */
 export const MAX_CHANGES_PER_RUN = 20;
 export const PREVIEW_ZONE = "globalhost.ai";
 
@@ -31,12 +34,19 @@ export function prFromTag(tag: string): number | null {
   return PR_DIGITS.test(digits) ? Number(digits) : null;
 }
 
-/** The PR number of a domain that is exactly `<product>-<part>-pr-<n>.globalhost.ai`, or null. */
+/** A PR's guest host (ADR-0026 §1) is its owner host's first label plus this. */
+export const GUEST_HOST_SUFFIX = "-share";
+
+/**
+ * The PR number of a domain that is exactly `<product>-<part>-pr-<n>.globalhost.ai` (the owner host) or
+ * `<product>-<part>-pr-<n>-share.globalhost.ai` (its guest host, ADR-0026 §8), or null.
+ */
 export function prFromDomain(domain: string, product: string, part: string): number | null {
   const prefix = `${product}-${part}-pr-`;
   const suffix = `.${PREVIEW_ZONE}`;
   if (!domain.startsWith(prefix) || !domain.endsWith(suffix)) return null;
-  const digits = domain.slice(prefix.length, domain.length - suffix.length);
+  let digits = domain.slice(prefix.length, domain.length - suffix.length);
+  if (digits.endsWith(GUEST_HOST_SUFFIX)) digits = digits.slice(0, -GUEST_HOST_SUFFIX.length);
   return PR_DIGITS.test(digits) ? Number(digits) : null;
 }
 
@@ -202,6 +212,7 @@ export interface CleanupReport {
   planned: number;
   /** PR numbers, done (or, in a dry run, what would be done). */
   tags: number[];
+  /** Once per PR and dev project, however many of its hosts (owner and guest) went. */
   domains: number[];
   reviewState: number[];
   /** Held amounts: released without settling, so the session may have spent up to these. */
