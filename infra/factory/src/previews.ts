@@ -708,7 +708,7 @@ export function createPreviews({
               ]
             : []),
         ];
-        // Everything in the template that Pulumi owns (the workflow owns the app's image, envs, command and args).
+        // The template as Pulumi owns it, placeholder app included; the workflow replaces the app's image, command, args and envs per tagged revision.
         const template = {
           serviceAccount: runtime.email,
           scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
@@ -752,12 +752,11 @@ export function createPreviews({
           },
           {
             ...afterDevApis,
-            // The preview workflow owns the app container, revisions and tags; Pulumi owns the rest.
+            // Pulumi's template carries the placeholder app; the preview workflow replaces the app's image, command and args
+            // on each tagged revision it deploys, without touching this template's record in Pulumi. Ignoring those
+            // fields made Pulumi re-send whatever it last recorded, which can be a PR image the registry has since
+            // deleted ("Image ... not found"). Traffic and tags stay workflow-owned (see the README on preview tags).
             ignoreChanges: [
-              "template.containers[1].image",
-              "template.containers[1].envs",
-              "template.containers[1].commands",
-              "template.containers[1].args",
               "template.labels",
               "template.annotations",
               "traffics",

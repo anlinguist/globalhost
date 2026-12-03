@@ -433,6 +433,8 @@ describe("the preview service's template", () => {
   it("names its revision explicitly and no longer ignores template.revision (a stale recorded name conflicts)", async () => {
     const src = (await import("node:fs")).readFileSync(new URL("../src/previews.ts", import.meta.url), "utf8");
     expect(src).not.toContain('"template.revision"');
+    // The app's fields too: an ignored field makes Pulumi re-send its stale recorded value (a since-deleted PR image).
+    expect(src).not.toMatch(/"template\.containers\[1\]\.(image|envs|commands|args)"/);
     expect(src).toContain("template: { revision, ...template }");
     expect(src).toContain("pulumi.output(template).apply((t) => previewRevisionName(name, t))");
   });
