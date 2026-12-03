@@ -20,4 +20,4 @@ npm start      # http://localhost:8080
 
 ## Stack
 
-A dependency-free Node 24 server (`src/server.js`) with `node --test`. The first build replaces it with the stack the product's spec asks for, and updates this file, `README.md` and CI to match.
+A dependency-free Node 24 server (`src/server.js`) with `node --test`. The first build replaces it with the stack the product's spec asks for and updates this file and `README.md` to match. CI (`.github/workflows/globalhost-ci.yml`) is owner-only, so the build doesn't edit it: its PR description proposes the exact `verify` steps the new stack needs (typecheck, lint, build, a Playwright smoke test uploading a `smoke` artifact), and the owner commits them. Until then `verify` runs `npm ci` and `npm test`, so keep both working.

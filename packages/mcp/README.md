@@ -172,8 +172,9 @@ It returns the steps and links:
 1. GitHub's template page, `https://github.com/new?template_owner=<NEW_PRODUCT_OWNER>&template_name=globalhost-template-<profile>&owner=<NEW_PRODUCT_OWNER>&name=<name>[&description=…]&visibility=private` (`public` only with `private: false`). Every value is URL-encoded, so a description can't add or override a parameter. The owner checks it and taps Create;
 2. the edit page for the new repo's `factory.yaml`, to change `product: SET-ME-TO-THE-REPO-NAME` to the name. The template's placeholder is invalid on purpose, so nothing in the factory acts on the repo until then;
 3. the install pages of `globalhost-owner` (`OWNER_APP_SLUG`) and the factory App (from `BOT_LOGIN`), to add the repo to each installation;
-4. the factory setup that isn't from the phone yet: `dispatchRepos` (a Pulumi PR), the `globalhost` environment and repo variables (`packages/dispatch/README.md`, "Product-repo setup"), and a separate Pulumi PR for a dev project, previews and DNS (ADR-0023 §4);
-5. call `start_product`.
+4. protection, which a template doesn't copy: for a public repo, its rules settings page and the factory ruleset to add (ADR-0006: require a PR, require `verify`, block force-push, restrict pushes, owner-only bypass), then secret scanning and push protection; for a private repo, a note that free private repos don't enforce rulesets;
+5. the factory setup that isn't from the phone yet: `dispatchRepos` (a Pulumi PR), the `globalhost` environment and repo variables (`packages/dispatch/README.md`, "Product-repo setup"), and a separate Pulumi PR for a dev project, previews and DNS (ADR-0023 §4);
+6. call `start_product`.
 
 `start_product(repo, spec)` is a write tool (ADR-0021): strict input (`spec` 1–8000 characters, as `steer`), the pause mirror, the owner's sign-in, then, failing closed with fixed text:
 - the repo is under `NEW_PRODUCT_OWNER` and its name passes `new_product`'s rules (checked before any GitHub call);
@@ -181,7 +182,7 @@ It returns the steps and links:
 - the repo is in the `globalhost-owner` installation's repository list (a public repo is readable without it);
 - its `factory.yaml` has no placeholder, is valid, and names the product as the repo;
 - the repo has no issues or PRs yet (`GET /repos/{repo}/issues?state=all&per_page=1`);
-- two writes from the shared budget, then a once-an-hour lock per repo in the Durable Object, so two calls racing past the checks can't open two first issues.
+- a once-an-hour lock per repo in the Durable Object, so two calls racing past the checks can't open two first issues, then two writes from the shared budget (refused without spending either when fewer than two are left). The lock comes first, so a call that loses the race spends no writes. If the budget refuses or the issue POST fails (an expired sign-in, a GitHub error), the lock is given back (`releaseLock`, which only accepts `start_product:` buckets), so the owner can retry at once; an issue GitHub created but whose response was lost is caught on retry by the no-issues check.
 
 Then two writes as the owner: `POST issues` with the title `First build: <name>` and the defanged spec followed by a fixed provenance line, then `POST labels` with `factory:plan`. If the label fails, the result says the issue is open and to call `plan` on it. The result is fixed text with the issue number; the spec is never echoed or logged. It posts no comments, so it needs no `[no-factory]` footer; the issue and label are tainted like every write here (`performed_via_github_app`), so whatever they lead to is shipped by the owner.
 

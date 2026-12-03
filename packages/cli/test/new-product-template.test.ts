@@ -72,6 +72,19 @@ describe("templates/new-product/web-app", () => {
     expect(v.parts.web).toMatchObject({ profile: "web-app", preview: { enabled: false } });
   });
 
+  it("never tells an agent to edit its owner-only CI: the first build proposes CI steps and the owner commits them", () => {
+    const claude = read("CLAUDE.md").replace(/\s+/g, " ");
+    expect(claude).toContain("`.github/**` and `CODEOWNERS` are owner-only");
+    expect(claude).not.toMatch(/updates[^.]*\bCI\b/);
+    expect(claude).toContain("its PR description proposes");
+    const header = read(".github/workflows/globalhost-ci.yml")
+      .split("\n")
+      .filter((l) => l.startsWith("#"))
+      .join(" ");
+    expect(header).not.toMatch(/first build extends/i);
+    expect(header).toContain("the owner commits them here");
+  });
+
   it("names its CI and job as the reviewer and the ship action expect", () => {
     const ci = read(".github/workflows/globalhost-ci.yml");
     expect(ci).toMatch(new RegExp(`\\nname: ${CI_WORKFLOW_NAME}\\n`));

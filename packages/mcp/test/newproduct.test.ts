@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
 import { NEW_PRODUCT_PROFILES, nameProblem, newProductLinks, TEMPLATE_PLACEHOLDER } from "../src/newproduct.js";
+import { StateLogic } from "../src/state.js";
 import { githubRoutes, INJECTION, REPO } from "./fixtures/github.js";
 import { createdFromTemplate, NEW_REPO, newRepoRoutes, newRepoWorld, TEMPLATE_FACTORY_YAML, type NewRepoWorld } from "./fixtures/new-product.js";
 import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
@@ -19,6 +20,7 @@ let mirror: () => Response;
 let gh: NewRepoWorld;
 let writes: Array<{ method: string; path: string; body: Record<string, unknown> }>;
 let labelStatus: number;
+let issueStatus: number;
 
 beforeEach(async () => {
   ({ env } = makeEnv({ PAUSE_MIRROR_URL: MIRROR }));
@@ -27,13 +29,16 @@ beforeEach(async () => {
   gh = newRepoWorld();
   writes = [];
   labelStatus = 200;
+  issueStatus = 201;
   world.routes.push(
     (url) => (url.toString() === MIRROR ? mirror() : undefined),
     (url, init) => {
       const method = init.method ?? "GET";
       if (url.origin !== "https://api.github.com" || method === "GET") return undefined;
       writes.push({ method, path: url.pathname, body: JSON.parse(String(init.body)) as Record<string, unknown> });
-      if (method === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(url.pathname)) return jsonResp({ number: 1, title: "echo me", html_url: "x" }, 201);
+      if (method === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(url.pathname)) {
+        return issueStatus === 201 ? jsonResp({ number: 1, title: "echo me", html_url: "x" }, 201) : jsonResp({ message: "no" }, issueStatus);
+      }
       if (method === "POST" && url.pathname.endsWith("/labels")) return labelStatus === 200 ? jsonResp([{ name: "factory:plan" }]) : jsonResp({ message: "no" }, labelStatus);
       return jsonResp({ message: "no" }, 404);
     },
@@ -132,11 +137,21 @@ describe("new_product", () => {
     expect(world.calls.slice(before)).toEqual([]);
     expect(writes).toEqual([]);
     expect(linkIn(r.text).searchParams.get("template_name")).toBe("globalhost-template-web-app");
-    for (const s of ["1. Create it:", "2. Name the product:", "3. Add anlinguist/tide-log to both factory Apps", "4. Factory setup", "5. Then call start_product"]) expect(r.text).toContain(s);
+    for (const s of ["1. Create it:", "2. Name the product:", "3. Add anlinguist/tide-log to both factory Apps", "5. Factory setup", "6. Then call start_product"]) expect(r.text).toContain(s);
     expect(r.text).toContain(`\`product: ${TEMPLATE_PLACEHOLDER}\` to \`product: tide-log\``);
     expect(r.text).toContain("https://github.com/apps/globalhost-owner/installations/new");
     expect(r.text).toContain("https://github.com/apps/globalhost-ai/installations/new");
     expect(world.logs.at(-1)).toMatchObject({ event: "tool", tool: "new_product", outcome: "ok" });
+  });
+
+  it("asks a public repo for the factory ruleset and secret scanning, which a template doesn't copy", async () => {
+    const pub = (await callTool(env, world, access, "new_product", { name: "tide-log", profile: "web-app", private: false })).text;
+    expect(pub).toContain("4. Protect it");
+    expect(pub).toContain("https://github.com/anlinguist/tide-log/settings/rules");
+    for (const s of ["require a PR", "`verify`", "block force-push", "owner as the only bypass", "secret scanning and push protection"]) expect(pub).toContain(s);
+    const priv = (await callTool(env, world, access, "new_product", { name: "tide-log", profile: "web-app" })).text;
+    expect(priv).toContain("4. Protection: a free private repo doesn't enforce rulesets");
+    expect(priv).not.toContain("/settings/rules");
   });
 
   it("works while paused, since it changes nothing", async () => {
@@ -291,8 +306,43 @@ describe("start_product", () => {
     // The fixture still lists no issues, as a racing second call would see.
     const r = await start();
     expect(r).toMatchObject({ isError: true });
-    expect(r.text).toContain("already ran");
+    expect(r.text).toContain("already running or ran");
+    expect(r.text).toContain("if no issue was opened, try again after an hour");
     expect(writes).toHaveLength(2);
+    // The losing call took the lock before the budget, so it spent nothing: 28 of 30 writes are left.
+    for (let i = 0; i < 28; i++) expect((await callTool(env, world, access, "file_idea", { repo: REPO, title: "t" })).isError).toBe(false);
+    expect((await callTool(env, world, access, "file_idea", { repo: REPO, title: "t" })).text).toContain("write limit");
+  });
+
+  it.each([500, 410])("lets the owner retry at once when opening the issue fails (HTTP %i)", async (status) => {
+    issueStatus = status;
+    const failed = await start();
+    expect(failed.isError).toBe(true);
+    expect(writes.map((w) => w.path)).toEqual([`/repos/${NEW_REPO}/issues`]);
+    issueStatus = 201;
+    const retry = await start();
+    expect(retry.isError).toBe(false);
+    expect(retry.text).toContain(`Opened ${NEW_REPO}#1`);
+    // A third call is held by the lock again.
+    expect((await start()).text).toContain("already running or ran");
+  });
+
+  it("only gives back the per-repo lock, never the shared write budget", async () => {
+    const store = new Map<string, unknown>();
+    const storage = {
+      get: async <T>(k: string) => store.get(k) as T | undefined,
+      put: async (k: string, v: unknown) => void store.set(k, v),
+      delete: async (k: string) => store.delete(k),
+      list: async <T>() => new Map<string, T>(),
+    };
+    const logic = new StateLogic(storage);
+    expect(await logic.rateLimit("writes:all", 1, 3600)).toBe(true);
+    await expect(logic.releaseLock("writes:all", 3600)).rejects.toThrow();
+    await expect(logic.releaseLock("signin:ip:1.2.3.4", 3600)).rejects.toThrow();
+    expect(await logic.rateLimit("writes:all", 1, 3600)).toBe(false);
+    expect(await logic.rateLimit("start_product:a/b", 1, 3600)).toBe(true);
+    await logic.releaseLock("start_product:a/b", 3600);
+    expect(await logic.rateLimit("start_product:a/b", 1, 3600)).toBe(true);
   });
 
   it("needs two writes from the shared budget, and refuses with only one left", async () => {
@@ -302,6 +352,8 @@ describe("start_product", () => {
     expect(r.text).toContain("write limit");
     expect(writes).toEqual([]);
     expect(world.logs.at(-1)).toMatchObject({ tool: "start_product", outcome: "rate_limited" });
+    // The one write left wasn't spent on a call that couldn't finish.
+    expect((await callTool(env, world, access, "file_idea", { repo: REPO, title: "t" })).isError).toBe(false);
   });
 
   it("says so when the label can't be added after the issue was opened", async () => {

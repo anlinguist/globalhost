@@ -12,7 +12,7 @@ import { z } from "zod";
 import { readFactoryYaml } from "./factory.js";
 import { GitHubError, type GitHubReader } from "./github.js";
 import type { Ctx } from "./oauth.js";
-import { Created, defang, isInstalled, Ok, repoArg, spendWrite, TAINT_NOTE, text, WriteRefused } from "./writes.js";
+import { Created, defang, isInstalled, Ok, repoArg, spendWrite, TAINT_NOTE, text, WriteRefused, WRITES_PER_HOUR } from "./writes.js";
 
 /** Profiles with a template repo, `<owner>/globalhost-template-<profile>` (templates/new-product/<profile>/). */
 export const NEW_PRODUCT_PROFILES: readonly string[] = Object.freeze(["web-app"]);
@@ -149,9 +149,23 @@ export function runNewProduct(ctx: Ctx, a: z.infer<typeof NEW_PRODUCT_ARGS>): st
     `3. Add ${repo} to both factory Apps ("Only select repositories"; keep the repos already there):`,
     `   - ${ctx.cfg.ownerAppSlug}, so this server can open its first issue: ${links.installOwnerApp}`,
     `   - the factory's builder App: ${links.installFactoryApp}`,
-    "4. Factory setup, not from the phone yet: the repo in infra/factory dispatchRepos (a Pulumi PR), then its globalhost environment and repo variables (packages/dispatch README, \"Product-repo setup\"). A dev project, previews and DNS are a separate Pulumi PR (ADR-0023 §4).",
-    `5. Then call start_product with repo ${repo} and the first-build spec from this conversation. It checks the repo came from the template, is installed and named, opens the first issue and adds factory:plan.`,
+    a.private === false
+      ? `4. Protect it (rulesets aren't copied from a template): https://github.com/${repo}/settings/rules — add the factory ruleset on the default branch (ADR-0006: require a PR, require the \`verify\` check, block force-push and deletion, restrict pushes, the owner as the only bypass), then turn on secret scanning and push protection at https://github.com/${repo}/settings/security_analysis. Until then main is unprotected and CODEOWNERS has no effect.`
+      : "4. Protection: a free private repo doesn't enforce rulesets (ADR-0006), so main relies on the App's limits and owner-only merges. If it becomes public, add the factory ruleset and turn on secret scanning and push protection first.",
+    "5. Factory setup, not from the phone yet: the repo in infra/factory dispatchRepos (a Pulumi PR), then its globalhost environment and repo variables (packages/dispatch README, \"Product-repo setup\"). A dev project, previews and DNS are a separate Pulumi PR (ADR-0023 §4).",
+    `6. Then call start_product with repo ${repo} and the first-build spec from this conversation. It checks the repo came from the template, is installed and named, opens the first issue and adds factory:plan.`,
   ].join("\n");
+}
+
+const LOCK_S = 3600;
+
+/** Gives back the per-repo lock. Best effort: if the Durable Object fails, the lock just lasts its hour. */
+async function releaseLock(ctx: Ctx, lock: string): Promise<void> {
+  try {
+    await ctx.state.releaseLock(lock, LOCK_S);
+  } catch {
+    ctx.deps.log({ event: "tool", tool: "start_product", outcome: "error", reason: "lock_release_failed" });
+  }
 }
 
 const RepoInfo = z.object({
@@ -209,12 +223,25 @@ export async function runStartProduct(ctx: Ctx, gh: GitHubReader, a: z.infer<typ
     throw new WriteRefused("not_new", `${repo} already has issues or PRs, so it has started. Use file_idea and plan there. Nothing was changed.`);
   }
 
-  // Two writes: the issue, then its label.
-  await spendWrite(ctx);
-  await spendWrite(ctx);
-  // Once an hour per repo, so two calls racing past the checks above can't open two first issues.
-  if (!(await ctx.state.rateLimit(`start_product:${repo.toLowerCase()}`, 1, 3600))) {
-    throw new WriteRefused("already_started", `start_product already ran for ${repo} in the last hour. Check its issues on GitHub. Nothing was changed.`);
+  // Once an hour per repo, so two calls racing past the checks above can't open two first issues. Taken before
+  // the write budget, so a call that loses the race spends nothing. Released below if the issue isn't opened.
+  const lock = `start_product:${repo.toLowerCase()}`;
+  if (!(await ctx.state.rateLimit(lock, 1, LOCK_S))) {
+    throw new WriteRefused(
+      "already_started",
+      `start_product is already running or ran for ${repo} in the last hour. Check its issues on GitHub; if no issue was opened, try again after an hour. Nothing was changed.`,
+    );
+  }
+  try {
+    // Two writes: the issue, then its label. Both must fit, so one left over isn't spent on a call that can't finish.
+    if (!(await ctx.state.underLimit("writes:all", WRITES_PER_HOUR - 1, 3600))) {
+      throw new WriteRefused("rate_limited", `start_product needs two writes and the write limit (${WRITES_PER_HOUR} an hour) doesn't have them. Nothing was changed; try again later.`);
+    }
+    await spendWrite(ctx);
+    await spendWrite(ctx);
+  } catch (err) {
+    await releaseLock(ctx, lock);
+    throw err;
   }
 
   const body = [
@@ -224,7 +251,15 @@ export async function runStartProduct(ctx: Ctx, gh: GitHubReader, a: z.infer<typ
     "",
     `<sub>The first issue of a new ${profile} product, made from the template \`${owner}/${templateRepoName(profile)}\` and opened with start_product from the owner's chat (ADR-0023). The spec above is the owner's. \`factory.yaml\`, \`.github/**\` and \`CODEOWNERS\` came from the template and are owner-only.</sub>`,
   ].join("\n");
-  const created = await gh.send("POST", `/repos/${repo}/issues`, { title: `First build: ${name}`, body }, Created);
+  let created: z.infer<typeof Created>;
+  try {
+    created = await gh.send("POST", `/repos/${repo}/issues`, { title: `First build: ${name}`, body }, Created);
+  } catch (err) {
+    // No issue was opened (an expired sign-in, a GitHub error): let the owner retry now rather than in an hour.
+    // A response that was lost after GitHub created the issue is caught on retry by the "no issues yet" check.
+    await releaseLock(ctx, lock);
+    throw err;
+  }
   const url = `https://github.com/${repo}/issues/${created.number}`;
   try {
     await gh.send("POST", `/repos/${repo}/issues/${created.number}/labels`, { labels: ["factory:plan"] }, z.array(Ok));
@@ -235,5 +270,5 @@ export async function runStartProduct(ctx: Ctx, gh: GitHubReader, a: z.infer<typ
     }
     throw err;
   }
-  return `Opened ${repo}#${created.number} (${url}) with the first-build spec and added factory:plan. The planner starts if the factory accepts it, which needs the repo's factory setup (new_product step 4). ${TAINT_NOTE}`;
+  return `Opened ${repo}#${created.number} (${url}) with the first-build spec and added factory:plan. The planner starts if the factory accepts it, which needs the repo's factory setup (new_product step 5). ${TAINT_NOTE}`;
 }

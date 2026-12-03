@@ -1,7 +1,8 @@
 # The product's CI (globalhost web-app template, ADR-0023). Its name and the `verify` job are contracts: the reviewer
 # runs after `globalhost-ci` succeeds on a factory PR, and globalhost-ship.yml requires the `verify` check (ci-checks).
-# The first build extends the steps (typecheck, lint, build, a Playwright smoke test uploading a `smoke` artifact with
-# PNGs under screenshots/; packages/dispatch README) as the product's stack needs.
+# This file is owner-only (.github/**): agents never edit it. The first build proposes, in its PR description, the steps
+# its stack needs (typecheck, lint, build, a Playwright smoke test uploading a `smoke` artifact with PNGs under
+# screenshots/; packages/dispatch README), and the owner commits them here.
 name: globalhost-ci
 
 on:

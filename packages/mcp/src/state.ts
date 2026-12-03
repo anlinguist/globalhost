@@ -248,6 +248,19 @@ export class StateLogic {
     return true;
   }
 
+  /**
+   * Gives back one hit taken by rateLimit in this window, when the action it guarded never happened. Only for
+   * per-target locks (`start_product:`), so no code path can refund the shared write budget or a sign-in limit.
+   */
+  async releaseLock(bucket: string, windowS: number): Promise<void> {
+    if (!bucket.startsWith("start_product:")) throw new Error("releaseLock: not a lock bucket");
+    const window = Math.floor(this.sec() / windowS);
+    const key = `rl:${bucket}:${window}`;
+    const count = (await this.getTemp<number>(key)) ?? 0;
+    if (count <= 1) await this.storage.delete(key);
+    else await this.putTemp(key, count - 1, windowS);
+  }
+
   /** True while `bucket` is under `limit` in this window, without counting a hit. */
   async underLimit(bucket: string, limit: number, windowS: number): Promise<boolean> {
     const window = Math.floor(this.sec() / windowS);
@@ -690,6 +703,7 @@ export class StateLogic {
 const OPS = [
   "rateLimit",
   "underLimit",
+  "releaseLock",
   "setupSecretUsed",
   "createPending",
   "getPending",
