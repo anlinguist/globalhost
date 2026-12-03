@@ -285,9 +285,9 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   AC: a new private repo created from the phone through GitHub's template button, installed, with a `factory:plan` issue, and the factory holding no administration credential.
 
-- P25-08 Share one PR's preview with a guest from the phone (ADR-0026, owner 2026-12-03): a static guest Access application on `*-share.globalhost.ai`, share records signed with the ship passkey and checked by the router, a router-to-guard hop assertion, the `share_preview`/`revoke_share` tools, and an hourly cleanup that ends closed PRs' shares and frees guests' Cloudflare seats.
+- P25-08 Share one PR's preview with a guest from the phone (ADR-0026, owner 2026-12-03): a static guest Access application on `*-share.globalhost.ai`, share records signed with the ship passkey and checked by the router, a router-to-guard hop assertion, the `share_preview`/`revoke_share` tools, and an hourly cleanup that ends shares whose preview is gone and frees guests' Cloudflare seats.
 
-  AC: a guest sees only the shared PR's hosts until the expiry, a revoke or the PR closing, and their seat is freed afterwards without the owner; a share record without the owner's passkey, a guest JWT sent straight to a `*.run.app` URL, and a hop assertion replayed on another PR's revision are each refused (adversarial tests); the guest application's precedence over `*.globalhost.ai` is checked live before the rest is built.
+  AC: a guest sees only the shared PR's hosts until the expiry, a revoke or the PR's preview being removed, and their seat is freed afterwards without the owner; a share record without the owner's passkey, a guest JWT sent straight to a `*.run.app` URL, and a hop assertion replayed on another PR's revision are each refused (adversarial tests); the guest application's precedence over `*.globalhost.ai` is checked live before the rest is built.
 
 ## Phase 3 — Factory agent PWA (outline)
 
