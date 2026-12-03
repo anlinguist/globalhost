@@ -78,7 +78,7 @@ No path, port, userinfo or scheme ever comes from configuration.
 
 A shared PR is also reachable at `<product>-<part>-pr-<n>-share.globalhost.ai`, behind its own static guest Access application (one-time PIN only). On such a host the Worker:
 
-1. verifies the `Cf-Access-Jwt-Assertion` JWT itself: RS256 under the team's keys (`https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, cached 5 minutes per isolate; an unknown `kid` refetches at most every 30 s), `iss` `https://<ACCESS_TEAM_DOMAIN>`, an `aud` that includes `GUEST_ACCESS_AUD` (so the owner application's JWT is refused here), and `exp`/`nbf` with 60 s skew. The email comes from the JWT's `email` claim, lowercased, never from a header;
+1. verifies the `Cf-Access-Jwt-Assertion` JWT itself: RS256 under the team's keys (`https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, cached 5 minutes per isolate; an unknown `kid` refetches at most every 30 s, and a failed fetch isn't retried for 10 s), `iss` `https://<ACCESS_TEAM_DOMAIN>`, an `aud` that includes `GUEST_ACCESS_AUD` (so the owner application's JWT is refused here), and `exp`/`nbf` with 60 s skew. The email comes from the JWT's `email` claim, never from a header: a non-ASCII email is refused, and only ASCII letters are lowercased (so the Kelvin sign U+212A can't fold to `k`);
 2. reads `v1:<host>:<email>` from `SHARES` and verifies the record exactly as core's `verifyShareRecord` does (`packages/core/src/share.ts`; a test holds the two equal on shared vectors): the ship passkey's WebAuthn assertion (EC P-256 only, RP ID and origin `ship.globalhost.ai`, no frame, UP and UV) over the challenge recomputed from the record, the configured epoch, `exp` not passed, `iat` at most 5 minutes ahead, `exp − iat` ≤ 7 days, every host naming the record's PR and a product of the record's repo (`PREVIEW_REPOS`), the requested host among them, and the email equal to the JWT's. A verified result is cached per isolate for at most 60 s (never past `exp`); failures aren't cached;
 3. with no valid share, answers `403` with fixed text. The email is never echoed or logged;
 4. otherwise forwards exactly like an owner request to the same tagged origin, plus one header:
@@ -96,7 +96,7 @@ Owner hosts are unchanged: no JWT check, no KV read, no hop header.
 | Key | Value | Written by |
 |---|---|---|
 | `v1:<guest host>:<email>` | JSON share record (core's `ShareRecordSchema`): `{ v: 1, epoch, repo, pr, hosts, email, iat, exp, nonce, assertion: { credentialId, authenticatorData, clientDataJSON, signature } }`, KV expiry `exp` | the MCP Worker after the owner confirms on the ship page (stage 3) |
-| `e1:<email>` | JSON array of that email's guest hosts, KV expiry the latest `exp` | the MCP Worker, alongside the records |
+| `e1:<email>` | JSON array of that email's guest hosts, KV expiry the latest `exp` | the MCP Worker, after writing the records; it must merge into the existing array, never overwrite it |
 
 The `e1:` index exists only so the evaluator's login call can find an email's records without listing every key; it grants nothing by itself, because each listed host's record is verified in full.
 
@@ -112,8 +112,8 @@ The guest application's policy calls this endpoint (ADR-0026 §2, gate results).
 
 ### Hourly cleanup (`scheduled`)
 
-1. Lists every `v1:` record (paging through KV). Records that fail the full check (expired, stale epoch, unsigned, mis-keyed, malformed) are deleted. For each valid one it asks `https://pr-<n>---<service host><GUARD_HEALTH_PATH>` (default `/__guard/healthz`, at most 35 probes a run, one per origin): only an HTTP 404 (Cloud Run's answer for a removed tag) deletes the record; any other answer or error keeps it. Each `e1:` index is then rewritten to the hosts whose records still verify, or deleted.
-2. With `SEAT_TOKEN`, lists every Zero Trust user (`GET /accounts/<ACCOUNT_ID>/access/users`, paged) and frees the seat (`PATCH /accounts/<ACCOUNT_ID>/access/seats`, `access_seat` and `gateway_seat` false) of each seated user whose lowercased email isn't in `OWNER_EMAILS` or `KEEP_EMAILS` and who has no verified share. It skips the whole step on any error, a partial KV or users listing, a total that changes between pages, a malformed `OWNER_EMAILS`/`KEEP_EMAILS`/`ACCOUNT_ID`, or when no owner email is among the users. `SEAT_CLEANUP` is `dry-run` unless it is exactly `apply`; a dry run reports how many it would free.
+1. Lists every `v1:` record (paging through KV) and deletes only records that can never verify again, whatever the config: a malformed key or record, a key whose host or email isn't the record's, `expired`, `bad-times`, `too-long`, `host-wrong-pr`, and `stale-epoch` only when the record's epoch is below the configured one (the owner raised it). A record that fails for a reason a deploy could cause (`unknown-credential`, `bad-signature`, `unsupported-key-type`, `host-wrong-repo`, a lowered epoch, `iat-in-future`, ...) is kept and counted as `unverified`. The router still refuses it, so a typo in `SHIP_PASSKEYS` or `PREVIEW_REPOS` locks guests out until it's fixed, but doesn't wipe their shares. For each valid record it asks `https://pr-<n>---<service host><GUARD_HEALTH_PATH>` (default `/__guard/healthz`, at most 35 probes a run, one per origin). Only an HTTP 404 (Cloud Run's answer for a removed tag) deletes the record; any other answer or error keeps it. A circuit breaker stops a wrong base host from emptying KV: if at least 3 tags are probed and more than half answer 404, no record is deleted for a probe that run. Then each `e1:` index loses the hosts whose record is gone (deleted this run, or absent). The index is written only when a host is dropped, and it is re-read just before the write, so a host the MCP Worker merged in meanwhile survives.
+2. With `SEAT_TOKEN`, lists every Zero Trust user (`GET /accounts/<ACCOUNT_ID>/access/users`, paged) and frees the seat (`PATCH /accounts/<ACCOUNT_ID>/access/seats`, `access_seat` and `gateway_seat` false) of each seated user whose lowercased email isn't in `OWNER_EMAILS` or `KEEP_EMAILS` and who has no verified share. It skips the whole step on any error, a partial KV or users listing, a total that changes between pages, a malformed `OWNER_EMAILS`/`KEEP_EMAILS`/`ACCOUNT_ID`, or when no owner email is among the users. `SEAT_CLEANUP` is `dry-run` unless it is exactly `apply`; a dry run reports how many it would free. `SEAT_CLEANUP` governs only this step: record and index deletion (step 1) always runs.
 
 Without the record-verification bindings (`SHARES`, `SHARE_EPOCH`, `SHIP_PASSKEYS`, `PREVIEW_REPOS`) the cron deletes nothing and frees nothing. It logs one JSON line of counts, never an email or token.
 
@@ -135,7 +135,7 @@ All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts. A missing or
 | `OWNER_EMAILS` | var | JSON array of the owner's emails |
 | `KEEP_EMAILS` | var | JSON array of other emails never to free (optional) |
 | `SEAT_TOKEN` | secret | API token with exactly Access: Users Read and Zero Trust: Seats Write (optional) |
-| `SEAT_CLEANUP` | var | `dry-run` (default) or `apply` |
+| `SEAT_CLEANUP` | var | `dry-run` (default) or `apply`; seat step only |
 | `ACCOUNT_ID` | var | the Cloudflare account ID |
 | `GUARD_HEALTH_PATH` | var | optional, default `/__guard/healthz` |
 

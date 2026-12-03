@@ -559,6 +559,8 @@ function verifyConfig(env: Env): VerifyConfig | null {
   if (cfgKey !== key) {
     cfgKey = key;
     cfgValue = null;
+    // A removed passkey, a changed repo map or epoch takes effect at once: no verdict survives a config change.
+    verified.clear();
     const passkeys = parsePasskeys(env.SHIP_PASSKEYS);
     const repos = parseRepoMap(env.PREVIEW_REPOS);
     if (typeof env.SHARE_EPOCH === "string" && EPOCH.test(env.SHARE_EPOCH) && passkeys !== null && passkeys.length > 0 && repos.size > 0) {
@@ -626,6 +628,8 @@ const JWKS_TTL_S = 300;
 const JWKS_REFETCH_S = 30;
 const CLOCK_SKEW_S = 60;
 const jwksCache = new Map<string, { at: number; keys: Map<string, WebKey> }>();
+const JWKS_FAIL_S = 10;
+const jwksFailed = new Map<string, number>();
 
 async function fetchJwks(team: string, fetchImpl: FetchLike): Promise<Map<string, WebKey> | null> {
   let body: unknown;
@@ -656,8 +660,15 @@ async function accessKey(team: string, kid: string, fetchImpl: FetchLike, now: n
   if (hit) return hit;
   // An unknown kid refetches, but at most every JWKS_REFETCH_S, so junk tokens can't hammer the certs URL.
   if (fresh && now - cached.at < JWKS_REFETCH_S) return null;
+  // After a failed fetch, wait JWKS_FAIL_S before trying again.
+  const failedAt = jwksFailed.get(team);
+  if (failedAt !== undefined && now - failedAt < JWKS_FAIL_S) return null;
   const keys = await fetchJwks(team, fetchImpl);
-  if (keys === null) return null;
+  if (keys === null) {
+    jwksFailed.set(team, now);
+    return null;
+  }
+  jwksFailed.delete(team);
   jwksCache.set(team, { at: now, keys });
   return keys.get(kid) ?? null;
 }
@@ -706,9 +717,14 @@ export async function verifyAccessJwt(
 }
 
 /** The lowercased email, if it is a plain address. */
+/** Lowercase ASCII letters only, as the guard does: `String#toLowerCase` maps e.g. the Kelvin sign U+212A to `k`. */
+export function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
 function claimEmail(x: unknown): string | null {
-  if (typeof x !== "string") return null;
-  const e = x.toLowerCase();
+  if (typeof x !== "string" || /[^\x20-\x7e]/.test(x)) return null;
+  const e = asciiLower(x);
   return isShareEmail(e) ? e : null;
 }
 
@@ -870,7 +886,7 @@ async function handleEval(request: Request, env: Env, fetchImpl: FetchLike, now:
   const body = parseJson(text);
   const team = teamDomain(env);
   if (!isObject(body) || typeof body.token !== "string" || team === null) return plain(400, "Bad request.");
-  const claims = await verifyAccessJwt(body.token, { team, now, fetchImpl });
+  const claims = await verifyAccessJwt(body.token, { team, checkIss: true, now, fetchImpl });
   if (claims === null || typeof claims.nonce !== "string") return plain(400, "Bad request.");
 
   let success = false;
@@ -983,9 +999,13 @@ export interface CleanupReport {
   records: number;
   deleted: number;
   invalid: number;
+  /** Kept although it fails the check, for a reason a config change could cause. */
+  unverified: number;
   gone: number;
   kept: number;
   unprobed: number;
+  /** The probe circuit breaker tripped: no record was deleted for a 404 this run. */
+  breaker: boolean;
   indexes: number;
   indexesRewritten: number;
   recordsComplete: boolean;
@@ -1024,7 +1044,7 @@ export function parseEmailList(raw: string | undefined): Set<string> | null {
   const out = new Set<string>();
   for (const e of parsed) {
     if (typeof e !== "string") return null;
-    out.add(e.trim().toLowerCase());
+    out.add(asciiLower(e.trim()));
   }
   return out;
 }
@@ -1060,7 +1080,7 @@ async function listUsers(account: string, token: string, fetchImpl: FetchLike): 
     for (const u of body.result) {
       if (!isObject(u) || typeof u.email !== "string") return null;
       const seated = u.access_seat === true || u.gateway_seat === true;
-      users.push({ email: u.email.trim().toLowerCase(), seatUid: typeof u.seat_uid === "string" && u.seat_uid !== "" ? u.seat_uid : null, seated });
+      users.push({ email: asciiLower(u.email.trim()), seatUid: typeof u.seat_uid === "string" && u.seat_uid !== "" ? u.seat_uid : null, seated });
     }
     if (users.length >= total) return users.length === total ? users : null;
     if (body.result.length === 0) return null;
@@ -1103,19 +1123,35 @@ async function cleanSeats(env: Env, verifiedEmails: ReadonlySet<string>, records
 }
 
 /**
- * The hourly cron. (a) Deletes records that fail the full check (expired, stale epoch, unsigned, malformed) and records
- * whose preview tag is gone: only an HTTP 404 from the tag's guard health path counts; any other answer or error keeps
- * them. Rewrites each `e1:<email>` index to the hosts that still have a valid record. (b) With `SEAT_TOKEN`, frees seats
- * (cleanSeats). Logs counts only.
+ * Failures a deploy can't cause, so the cron may delete a record for them. A record that fails for a config-dependent
+ * reason (unknown credential or bad signature after a passkey typo, a product missing from PREVIEW_REPOS, a lowered
+ * epoch, an `iat` ahead of a skewed clock) is kept, so a bad deploy can't wipe every share; the router still refuses
+ * it. `stale-epoch` deletes only when the record's epoch is below the configured one (the owner raised it).
+ */
+const DELETABLE_FAILURES: ReadonlySet<ShareFailure> = new Set<ShareFailure>(["malformed", "expired", "bad-times", "too-long", "host-wrong-pr"]);
+
+/** The probe circuit breaker: if more than half of at least this many probed tags answer 404, delete none of them. */
+const BREAKER_MIN_PROBES = 3;
+
+/**
+ * The hourly cron. (a) Deletes records that can never verify again whatever the config: a malformed key or record, a
+ * key whose host or email isn't the record's, an expired or over-long record, a host for another PR, or an epoch below
+ * the configured one. Records failing for config-dependent reasons are kept (counted as `unverified`). Valid records
+ * whose preview tag is gone are deleted: only an HTTP 404 from the tag's guard health path counts, any other answer or
+ * error keeps them, and if more than half of the probed tags (at least BREAKER_MIN_PROBES) say 404, e.g. after a wrong
+ * base host, none are deleted. Then drops hosts whose record is gone from each `e1:<email>` index. (b) With
+ * `SEAT_TOKEN`, frees seats (cleanSeats). Logs counts only.
  */
 export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): Promise<CleanupReport> {
   const report: CleanupReport = {
     records: 0,
     deleted: 0,
     invalid: 0,
+    unverified: 0,
     gone: 0,
     kept: 0,
     unprobed: 0,
+    breaker: false,
     indexes: 0,
     indexesRewritten: 0,
     recordsComplete: false,
@@ -1123,7 +1159,7 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
   };
   const cfg = verifyConfig(env);
   if (cfg === null) {
-    // Without the full config every record would look invalid: delete nothing, and free no seats.
+    // Without the full config nothing can be checked: delete nothing, and free no seats.
     report.skipped = "no-config";
     console.log(JSON.stringify({ event: "share-cleanup", ...report }));
     return report;
@@ -1134,8 +1170,6 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
   let complete = listing.complete;
   const verifiedEmails = new Set<string>();
   const removed = new Set<string>();
-  const probes = new Map<string, Promise<"gone" | "keep">>();
-  let probeCount = 0;
   const remove = async (name: string): Promise<boolean> => {
     try {
       await cfg.kv.delete(name);
@@ -1148,6 +1182,8 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
     }
   };
 
+  // Valid records, waiting on their tag's probe.
+  const valid: Array<{ name: string; email: string; origin: string | null }> = [];
   for (const { name } of listing.keys) {
     report.records++;
     const parts = name.split(":");
@@ -1165,35 +1201,51 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
       continue;
     }
     if (raw === null) continue;
-    const v = await verifyShareRecord(parseJson(raw), { passkeys: cfg.passkeys, epoch: cfg.epoch, now, repos: cfg.repos, host, email });
-    if (!v.ok) {
+    const record = parseShareRecord(parseJson(raw));
+    if (record === null || record.email !== email || !record.hosts.includes(host)) {
       if (await remove(name)) report.invalid++;
       continue;
     }
-    const origin = originHostFor(parseHost(host)!, services);
-    let verdict: "gone" | "keep" = "keep";
-    if (origin !== null) {
-      let probe = probes.get(origin);
-      if (probe === undefined && probeCount < MAX_PROBES) {
-        probeCount++;
-        probe = fetchImpl(`https://${origin}${healthPath}`, { method: "GET", redirect: "manual" }).then(
-          (res) => (res.status === 404 ? "gone" : "keep"),
-          () => "keep" as const,
-        );
-        probes.set(origin, probe);
-      }
-      if (probe === undefined) report.unprobed++;
-      else verdict = await probe;
+    const v = await verifyShareRecord(record, { passkeys: cfg.passkeys, epoch: cfg.epoch, now, repos: cfg.repos, host, email });
+    if (!v.ok) {
+      if (DELETABLE_FAILURES.has(v.reason) || (v.reason === "stale-epoch" && record.epoch < cfg.epoch)) {
+        if (await remove(name)) report.invalid++;
+      } else report.unverified++;
+      continue;
     }
-    if (verdict === "gone") {
-      if (await remove(name)) report.gone++;
+    valid.push({ name, email, origin: originHostFor(parseHost(host)!, services) });
+  }
+
+  // Probe each origin once, at most MAX_PROBES a run.
+  const probes = new Map<string, "gone" | "keep">();
+  for (const origin of new Set(valid.map((r) => r.origin))) {
+    if (origin === null || probes.size >= MAX_PROBES) continue;
+    let verdict: "gone" | "keep";
+    try {
+      const res = await fetchImpl(`https://${origin}${healthPath}`, { method: "GET", redirect: "manual" });
+      verdict = res.status === 404 ? "gone" : "keep";
+    } catch {
+      verdict = "keep";
+    }
+    probes.set(origin, verdict);
+  }
+  const goneCount = [...probes.values()].filter((v) => v === "gone").length;
+  report.breaker = probes.size >= BREAKER_MIN_PROBES && goneCount * 2 > probes.size;
+
+  for (const r of valid) {
+    const verdict = r.origin === null ? undefined : probes.get(r.origin);
+    if (r.origin !== null && verdict === undefined) report.unprobed++;
+    if (verdict === "gone" && !report.breaker) {
+      if (await remove(r.name)) report.gone++;
       continue;
     }
     report.kept++;
-    verifiedEmails.add(v.record.email);
+    verifiedEmails.add(r.email);
   }
 
-  // The email indexes: keep a host only while its record exists and verifies.
+  // The email indexes: drop a host only when its record is gone (deleted above, or absent). The MCP Worker writes the
+  // records before merging a host into the index, and merges rather than overwrites; here the index is re-read just
+  // before writing and only the dropped hosts are taken out, so a host added meanwhile survives.
   const indexes = await listAll(cfg.kv, "e1:");
   if (!indexes.complete) complete = false;
   for (const { name, expiration } of indexes.keys) {
@@ -1208,18 +1260,33 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
     }
     if (raw === null) continue;
     const hosts = parseJson(raw);
-    const list = Array.isArray(hosts) ? hosts.slice(0, MAX_INDEX_HOSTS) : [];
-    const keepHosts: string[] = [];
-    if (isShareEmail(email)) {
-      for (const h of list) {
-        if (!isGuestHost(h) || keepHosts.includes(h) || removed.has(shareRecordKey(h, email))) continue;
-        if ((await verifiedShare(cfg, h, email, now)) !== null) keepHosts.push(h);
+    if (!Array.isArray(hosts) || !isShareEmail(email)) {
+      try {
+        await cfg.kv.delete(name);
+        report.indexesRewritten++;
+      } catch {
+        complete = false;
+      }
+      continue;
+    }
+    const drop = new Set<unknown>();
+    for (const h of hosts.slice(0, MAX_INDEX_HOSTS)) {
+      if (!isGuestHost(h) || removed.has(shareRecordKey(h, email))) {
+        drop.add(h);
+        continue;
+      }
+      try {
+        if ((await cfg.kv.get(shareRecordKey(h, email))) === null) drop.add(h);
+      } catch {
+        complete = false;
       }
     }
-    if (Array.isArray(hosts) && keepHosts.length === hosts.length) continue;
+    if (drop.size === 0) continue;
     try {
-      if (keepHosts.length === 0) await cfg.kv.delete(name);
-      else await cfg.kv.put(name, JSON.stringify(keepHosts), expiration !== undefined && expiration > now + 60 ? { expiration } : undefined);
+      const fresh = parseJson((await cfg.kv.get(name)) ?? "[]");
+      const left = Array.isArray(fresh) ? fresh.filter((h) => !drop.has(h)) : [];
+      if (left.length === 0) await cfg.kv.delete(name);
+      else await cfg.kv.put(name, JSON.stringify(left), expiration !== undefined && expiration > now + 60 ? { expiration } : undefined);
       report.indexesRewritten++;
     } catch {
       complete = false;
@@ -1240,6 +1307,7 @@ export function resetCaches(): void {
   cfgValue = null;
   verified.clear();
   jwksCache.clear();
+  jwksFailed.clear();
   hopRaw = undefined;
   hopKey = undefined;
   evalRaw = undefined;

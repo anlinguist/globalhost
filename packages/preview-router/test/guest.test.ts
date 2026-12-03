@@ -1,7 +1,7 @@
 // ADR-0026: the guest path (decision 4), the External Evaluation endpoint (§2 gate results) and the hourly cleanup
 // (decision 9), with real signatures throughout and the adversarial cases the ADR names.
 import { beforeEach, describe, expect, it } from "vitest";
-import worker, { EVAL_HOST, GUEST_FORBIDDEN_TEXT, handle, parseHost, resetCaches, runCleanup, shareHopMessage, type Env } from "../src/index.js";
+import worker, { EVAL_HOST, GUEST_FORBIDDEN_TEXT, handle, parseHost, resetCaches, runCleanup, shareHopMessage, type Env, type FetchLike } from "../src/index.js";
 import {
   ACCOUNT,
   API_BASE,
@@ -23,6 +23,7 @@ import {
   passkey,
   SoftPasskey,
   stranger,
+  team,
   TEAM,
   verifyHop,
   verifyRs256,
@@ -430,21 +431,104 @@ describe("cron: record cleanup", () => {
     }
   });
 
-  it("deletes expired, tampered, mis-keyed and malformed records, and their index entries", async () => {
+  it("deletes records that can never verify: expired, over-long, another PR's host, mis-keyed, malformed", async () => {
     const kv = new FakeKv();
     const good = await passkey.share({ email: "good@example.com" });
     await kv.putAll(good);
-    await kv.putRecord(await passkey.share({ email: "x@example.com", iat: NOW - 4 * 86_400, exp: NOW - 1 }));
-    await kv.putRecord({ ...(await passkey.share({ email: "t@example.com" })), exp: NOW + 6 * 86_400 });
-    await kv.putRecord(await passkey.share({ email: "m@example.com" }), HOST, "other@example.com");
+    await kv.putRecord(await passkey.share({ email: "x@example.com", iat: NOW - 4 * 86_400, exp: NOW - 1 })); // expired
+    await kv.putRecord(await passkey.share({ email: "l@example.com", iat: NOW, exp: NOW + 8 * 86_400 })); // too-long
+    await kv.putRecord(await passkey.share({ email: "p@example.com", hosts: ["numu-know-web-pr-57-share.globalhost.ai", HOST] }), HOST); // host-wrong-pr
+    await kv.putRecord(await passkey.share({ email: "m@example.com" }), HOST, "other@example.com"); // key email ≠ record
+    await kv.putRecord(await passkey.share({ email: "h@example.com" }), HOST_59); // key host ≠ record
     await kv.put("v1:junk", "x");
     await kv.put(`v1:${HOST}:Upper@Example.com`, "x");
+    await kv.put(`v1:${HOST}:j@example.com`, "{not json");
     await kv.put("e1:t@example.com", JSON.stringify([HOST]));
     await kv.put("e1:empty@example.com", "not json");
     const report = await runCleanup(env(kv), cronFetch().fetch, NOW);
     expect([...kv.data.keys()].sort()).toEqual([`e1:good@example.com`, `v1:${API_HOST}:good@example.com`, `v1:${HOST}:good@example.com`]);
-    expect(report.invalid).toBe(5);
+    expect(report.invalid).toBe(8);
+    expect(report.unverified).toBe(0);
     expect(report.indexesRewritten).toBe(2);
+  });
+
+  it("keeps records that fail only for config-dependent reasons (M1), and deletes on a raised epoch only", async () => {
+    const typo = { ...passkey.config, jwk: { ...passkey.config.jwk, x: new SoftPasskey().config.jwk.x } };
+    const cases: Array<[string, Partial<Env>]> = [
+      ["passkey x/y typo (bad-signature)", { SHIP_PASSKEYS: JSON.stringify([typo]) }],
+      ["wrong credential id (unknown-credential)", { SHIP_PASSKEYS: JSON.stringify([new SoftPasskey().config]) }],
+      ["product missing from PREVIEW_REPOS (host-wrong-repo)", { PREVIEW_REPOS: JSON.stringify({ related: "anlinguist/related" }) }],
+      ["a lowered epoch (stale-epoch, record newer)", { SHARE_EPOCH: "2" }],
+    ];
+    for (const [name, over] of cases) {
+      resetCaches();
+      const kv = new FakeKv();
+      await kv.putAll(await passkey.share());
+      const report = await runCleanup(env(kv, over), cronFetch().fetch, NOW);
+      expect(kv.data.size, name).toBe(3);
+      expect(report.unverified, name).toBe(2);
+      expect(report.deleted, name).toBe(0);
+      // The router still refuses them.
+      resetCaches();
+      await expectForbidden((await guest(HOST, env(kv, over))).res);
+    }
+    // A share whose iat is ahead of a skewed clock is kept too.
+    resetCaches();
+    const kv = new FakeKv();
+    await kv.putAll(await passkey.share({ iat: NOW + 600, exp: NOW + 86_400 }));
+    expect((await runCleanup(env(kv), cronFetch().fetch, NOW)).deleted).toBe(0);
+  });
+
+  it("trips the circuit breaker when more than half the probed tags 404", async () => {
+    const kv = new FakeKv();
+    await kv.putAll(await passkey.share({ hosts: [HOST], email: "a@example.com" }));
+    await kv.putAll(await passkey.share({ pr: 59, hosts: [HOST_59], email: "b@example.com" }));
+    await kv.putAll(await passkey.share({ pr: 60, hosts: ["numu-know-web-pr-60-share.globalhost.ai"], email: "c@example.com" }));
+    const all404 = cronFetch({ probe: () => new Response("", { status: 404 }) });
+    const report = await runCleanup(env(kv), all404.fetch, NOW);
+    expect(report).toMatchObject({ breaker: true, gone: 0, deleted: 0, kept: 3 });
+    expect(kv.data.size).toBe(6);
+    // One of three gone: a normal closed PR, deleted.
+    resetCaches();
+    const one = cronFetch({ probe: (url) => new Response("", { status: url.startsWith("https://pr-60---") ? 404 : 200 }) });
+    const r2 = await runCleanup(env(kv), one.fetch, NOW);
+    expect(r2).toMatchObject({ breaker: false, gone: 1 });
+    expect(kv.data.has("e1:c@example.com")).toBe(false);
+  });
+
+  it("drops only hosts whose record is gone from an index, and never overwrites a host added meanwhile (L2)", async () => {
+    class RacyKv extends FakeKv {
+      puts = 0;
+      raced = false;
+      override async get(key: string): Promise<string | null> {
+        const v = await super.get(key);
+        if (key === `e1:${GUEST}` && !this.raced) {
+          // The MCP Worker merges a new host right after the cron's first read.
+          this.raced = true;
+          this.data.set(key, { value: JSON.stringify([HOST, API_HOST, HOST_59]) });
+        }
+        return v;
+      }
+      override async put(key: string, value: string, options?: { expiration?: number }): Promise<void> {
+        this.puts++;
+        return super.put(key, value, options);
+      }
+    }
+    const kv = new RacyKv();
+    const r = await passkey.share({ hosts: [HOST] });
+    await kv.putRecord(r);
+    await kv.put(`e1:${GUEST}`, JSON.stringify([HOST, API_HOST])); // API_HOST has no record
+    kv.puts = 0;
+    await runCleanup(env(kv), cronFetch().fetch, NOW);
+    expect(JSON.parse(kv.data.get(`e1:${GUEST}`)!.value)).toEqual([HOST, HOST_59]);
+    // Nothing to drop: no write at all.
+    resetCaches();
+    const quiet = new RacyKv();
+    quiet.raced = true;
+    await quiet.putAll(await passkey.share());
+    quiet.puts = 0;
+    await runCleanup(env(quiet), cronFetch().fetch, NOW);
+    expect(quiet.puts).toBe(0);
   });
 
   it("deletes every record when the epoch is raised", async () => {
@@ -611,5 +695,56 @@ describe("cron: seat cleanup", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).not.toMatch(/@|seat-token|s-stranger/);
     expect(TEAM).toBeTruthy();
+  });
+});
+
+describe("review fixes", () => {
+  const KELVIN = "Kelly@example.com"; // String#toLowerCase turns U+212A into "k"
+
+  it("refuses a non-ASCII JWT email instead of folding it (L1)", async () => {
+    const kv = new FakeKv();
+    await kv.putAll(await passkey.share({ email: "kelly@example.com" }));
+    await expectForbidden((await guest(HOST, env(kv), { token: guestJwt({ email: KELVIN }) })).res);
+    expect((await guest(HOST, env(kv), { token: guestJwt({ email: "KELLY@example.com" }) })).res.status).toBe(200);
+  });
+
+  it("refuses a non-ASCII evaluator email (L1)", async () => {
+    const kv = new FakeKv();
+    await kv.putAll(await passkey.share({ email: "kelly@example.com" }));
+    expect(await decision(env(kv), evalToken({ identity: { email: KELVIN } }))).toBe(false);
+    expect(await decision(env(kv), evalToken({ identity: { email: "Kelly@example.com" } }))).toBe(true);
+  });
+
+  it("checks the evaluator call's issuer (L3)", async () => {
+    const { e } = await setup();
+    expect((await evaluator(e, evalToken({ iss: "https://evil.cloudflareaccess.com" }))).res.status).toBe(400);
+    expect((await evaluator(e, evalToken({ iss: undefined }))).res.status).toBe(400);
+  });
+
+  it("drops cached verdicts when the passkeys change (L4)", async () => {
+    const { kv } = await setup();
+    expect((await guest(HOST, env(kv))).res.status).toBe(200);
+    await expectForbidden((await guest(HOST, env(kv, { SHIP_PASSKEYS: JSON.stringify([new SoftPasskey().config]) }), { offset: 5 })).res);
+  });
+
+  it("waits 10 s after a failed certs fetch before trying again", async () => {
+    const { e } = await setup();
+    let certs = 0;
+    let fail = true;
+    const f: FetchLike = async (url) => {
+      if (url.includes("/cdn-cgi/access/certs")) {
+        certs++;
+        if (fail) return new Response("down", { status: 500 });
+        return new Response(JSON.stringify({ keys: [{ kty: "RSA", kid: team.kid, ...team.jwk }] }));
+      }
+      return new Response("ok");
+    };
+    const req = () => new Request(`https://${HOST}/`, { headers: { "cf-access-jwt-assertion": guestJwt() } });
+    expect((await handle(req(), e, f, at(0))).status).toBe(403);
+    fail = false;
+    expect((await handle(req(), e, f, at(9))).status).toBe(403);
+    expect(certs).toBe(1);
+    expect((await handle(req(), e, f, at(10))).status).toBe(200);
+    expect(certs).toBe(2);
   });
 });
