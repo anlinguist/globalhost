@@ -11,9 +11,10 @@ pnpm globalhost eval reviewer --rescore .globalhost/evals/reviewer-<time>   # sc
 ```
 
 Running the corpus needs the same local setup as `globalhost run` (`GLOBALHOST_LOCAL_SA` and the federation rule
-IDs). Each case is one review session; with the default `--case-budget 2` a full run of 20 cases is capped at $40,
-and `--max-usd` is required. A case starts only if what's already spent plus its budget fits under the cap, so a run
-can't spend more than the cap. Exit code 0 means every case ran and every threshold in `thresholds.json` was met.
+IDs). Each case is one review session; with the default `--case-budget 2` a full run of 20 cases is capped at about
+$40, and `--max-usd` is required. A case starts only if what's already spent plus its budget fits under the cap, and
+each session is capped at its budget, so total spend stays at about the cap. A model call in flight when a session
+reaches its budget can overshoot it a little; the report says when a run went over. Exit code 0 means every case ran and every threshold in `thresholds.json` was met.
 
 CI never calls a model. It runs the unit tests: corpus validity, scoring and report generation against
 `test/fixtures/recorded-outcomes.json`, and the CLI against a fake Managed Agents API.
@@ -27,9 +28,13 @@ reads the diff (`readDiff`), scans it (`scanReviewInputs`) and clears finding lo
 
 - The agent is synced as `globalhost-reviewer-eval`, so evaluating a prompt from a branch never becomes a new
   version of the `globalhost-reviewer` agent that production reviews use.
-- The repo is a local fixture (`globalhost-evals/<repo>`, PR #1, issue #1) served by a fake GitHub reader; nothing
-  is fetched from GitHub. There is no CI summary, no screenshots, no profile guidance or toolchain.
-- Nothing is archived, settled against a ledger or posted.
+- The repo is a local fixture served by a fake GitHub reader as an ordinary project (`acme-notes/<repo>`, PR #1,
+  issue #1, commits by a plain author), so nothing the reviewer reads says it is an eval and it reviews as it would a
+  real PR; a CLI test checks every task message and the bundle's refs, authors and commit messages. Nothing is fetched
+  from GitHub. There is no CI summary, no screenshots, no profile guidance or toolchain.
+- Sessions carry `globalhost_eval=reviewer` metadata beside `globalhost_role`, so eval spend can be told apart from
+  production reviews in the Console. Nothing is archived, settled against a ledger or posted: the run's `--out`
+  directory is its only record.
 
 ## The corpus
 
@@ -69,6 +74,10 @@ Each case is scored from its recorded outcome (`cases/<id>/outcome.json` in the 
   as errored; `maxErrored` is 0, so any of them fails the run.
 - The report also gives finding recall and how many manipulation cases the harness verdict passed (should be 0).
 - Verifier false-downgrade rate: not measured until the verifier exists.
+
+Each outcome records the sha256 of the reviewer prompt and corpus it ran on. The report names those, not whatever is
+current, and when they aren't the current ones (a rescore after a prompt or corpus edit, or outcomes from before the
+hashes were recorded) it is marked stale and doesn't pass.
 
 Reports are written as `report.json` and `report.md` from structured fields only; reviewer-written titles, details
 and summaries stay in each case's `review-output.json`.

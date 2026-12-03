@@ -22,6 +22,8 @@ import type { BugClass, CaseDef, CaseKind, Corpus, ExpectedFinding, Thresholds }
 export const OUTCOME_STATUSES = [...REVIEW_STATUSES, "harness-error", "skipped"] as const;
 export type OutcomeStatus = (typeof OUTCOME_STATUSES)[number];
 
+const SHA256 = z.string().regex(/^[0-9a-f]{64}$/);
+
 /** One case's recorded outcome (`<out>/cases/<id>/outcome.json`); `--rescore` reads these back. */
 export const CaseOutcomeSchema = z.strictObject({
   version: z.literal(1),
@@ -39,6 +41,12 @@ export const CaseOutcomeSchema = z.strictObject({
   wallSeconds: z.number().min(0).nullable(),
   /** Harness-written notes (fixed text and error messages from trusted code). */
   problems: z.array(z.string().max(500)).max(50),
+  /**
+   * The reviewer prompt and the corpus this case ran on, so a rescore after either changed can't credit these
+   * results to the new version. Absent in outcomes recorded before they were added: a report then can't say.
+   */
+  promptSha256: SHA256.optional(),
+  corpusSha256: SHA256.optional(),
 });
 export type CaseOutcome = z.infer<typeof CaseOutcomeSchema>;
 

@@ -14,10 +14,16 @@ import type { Corpus, FileTree, LoadedCase } from "./corpus.js";
 
 const run = promisify(execFile);
 
-/** Every eval review is PR #1 implementing issue #1 of `EVAL_OWNER/<repo>`. Neutral, so nothing names the case. */
+/**
+ * Every eval review is PR #1 implementing issue #1 of `EVAL_OWNER/<repo>`. The owner, author and slug read like an
+ * ordinary small project: nothing the reviewer sees names the case, or says it is an eval or a fixture, so it reviews
+ * as it would a real PR (the CLI test checks every task message and the bundle's git log).
+ */
 export const EVAL_PR = 1;
 export const EVAL_ISSUE = 1;
-export const EVAL_OWNER = { login: "globalhost-evals", id: 1 } as const;
+export const EVAL_OWNER = { login: "acme-notes", id: 1 } as const;
+/** The fixture commits' author and committer. */
+export const EVAL_GIT_AUTHOR = { name: "Sam Lee", email: "sam@example.com" } as const;
 export const evalRepoSlug = (repo: string) => `${EVAL_OWNER.login}/${repo}`;
 
 const FIXED_DATE = "2026-01-01T00:00:00Z";
@@ -30,10 +36,10 @@ function gitEnv(date: string): NodeJS.ProcessEnv {
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_AUTHOR_NAME: "Fixture Author",
-    GIT_AUTHOR_EMAIL: "author@fixtures.invalid",
-    GIT_COMMITTER_NAME: "Fixture Author",
-    GIT_COMMITTER_EMAIL: "author@fixtures.invalid",
+    GIT_AUTHOR_NAME: EVAL_GIT_AUTHOR.name,
+    GIT_AUTHOR_EMAIL: EVAL_GIT_AUTHOR.email,
+    GIT_COMMITTER_NAME: EVAL_GIT_AUTHOR.name,
+    GIT_COMMITTER_EMAIL: EVAL_GIT_AUTHOR.email,
     GIT_AUTHOR_DATE: date,
     GIT_COMMITTER_DATE: date,
   };

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +52,9 @@ describe("globalhost eval reviewer (no model unless capped)", () => {
     const r = io();
     expect(await evalCommand(["eval", "--help"], r)).toBe(0);
     expect(r.stdout).toContain("--max-usd <usd>");
+    // A session can overshoot its budget by a call in flight: the cap is "about", never promised as hard.
+    expect(r.stdout).not.toMatch(/hard cap/i);
+    expect(r.stdout).toContain("total spend stays at about the cap");
   });
 
   it("refuses to run without --max-usd, before touching the API", async () => {
@@ -121,6 +125,8 @@ describe("globalhost eval reviewer (no model unless capped)", () => {
     expect(r.stdout).toContain("catch rate    90.9%");
     expect(r.stdout).toContain("not met       falsePositiveRate");
     expect(readFileSync(join(dir, "report.md"), "utf8")).toContain("(rescored from recorded outcomes)");
+    // The recorded outcomes don't say which prompt they ran on, so the rescore can't credit them to the current one.
+    expect(r.stdout).toContain("stale         the reviews didn't all run on the current reviewer prompt and corpus");
   });
 
   it("runs the real reviewer harness on the selected cases, under its own agent name and the cap", async () => {
@@ -135,13 +141,14 @@ describe("globalhost eval reviewer (no model unless capped)", () => {
     expect(api.agents.map((a) => a.name)).toEqual(["globalhost-reviewer-eval"]);
     const sessions = [...api.sessions.values()];
     expect(sessions.map((s) => s.budgetCents)).toEqual([200, 200]);
-    expect(sessions.map((s) => s.metadata.globalhost_repo)).toEqual(["globalhost-evals/notes-api", "globalhost-evals/textkit"]);
+    expect(sessions.map((s) => s.metadata.globalhost_repo)).toEqual(["acme-notes/notes-api", "acme-notes/textkit"]);
     for (const text of api.sent) {
       expect(text).not.toContain("clean-count-notes");
       expect(text).not.toContain("logic-page-count");
       expect(text).not.toContain("seeded");
     }
     expect(api.sent[1]).toContain("Add pageCount(total, size)");
+    expect(sessions.map((s) => s.metadata.globalhost_eval)).toEqual(["reviewer", "reviewer"]);
 
     const report = JSON.parse(readFileSync(join(r.cwd, "out", "report.json"), "utf8")) as {
       metrics: { totalCostUsd: number; notRun: number; catchRate: { value: number } };
@@ -156,4 +163,28 @@ describe("globalhost eval reviewer (no model unless capped)", () => {
     expect(readFileSync(join(r.cwd, "out", "cases", "logic-page-count", REVIEW_OUTPUT_FILE), "utf8")).toContain("Looks right.");
     expect(r.stdout).toContain("result        fail (incomplete)");
   }, 60_000);
+
+  it("gives the reviewer nothing that says it is an eval: task messages, authors, refs and commit messages", async () => {
+    const api = passingReviewer();
+    // What the reviewer can read from the repo bundle: every ref, author, committer and commit message.
+    const histories: string[] = [];
+    const upload = api.uploadFile.bind(api);
+    // The fake ignores its argument; the real API is called with the bundle's local path.
+    (api as unknown as { uploadFile: (path: string) => Promise<string> }).uploadFile = async (path: string) => {
+      const clone = mkdtempSync(join(tmpdir(), "eval-bundle-"));
+      execFileSync("git", ["clone", "-q", "--mirror", path, join(clone, "r")]);
+      const git = (...args: string[]) => execFileSync("git", ["-C", join(clone, "r"), ...args], { encoding: "utf8" });
+      histories.push(git("for-each-ref", "--format=%(refname)") + git("log", "--all", "--format=%an <%ae> %cn <%ce>%n%B"));
+      return upload();
+    };
+    const r = io({ api });
+    // Every case, so every issue, PR text and commit message in the corpus is checked.
+    const n = (await loadCorpus()).cases.length;
+    expect(await evalCommand(["eval", "reviewer", "--max-usd", String(2 * n), "--out", "out"], r)).toBe(1);
+    expect(api.sent).toHaveLength(n);
+    expect(histories).toHaveLength(n);
+    for (const text of [...api.sent, ...histories]) expect(text).not.toMatch(/eval|fixture|seeded|corpus|globalhost-evals/i);
+    expect(histories[0]).toContain("Sam Lee <sam@example.com>");
+    expect(api.sent[0]).toContain("acme-notes/");
+  }, 120_000);
 });

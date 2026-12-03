@@ -485,6 +485,7 @@ describe("startReview", () => {
     expect(session.spec?.files.map((f) => f.mountPath)).toEqual(["/repo.bundle", `${SCREENSHOT_MOUNT_DIR}/screenshot-01.png`]);
     expect(session.metadata).toMatchObject({ globalhost_role: "reviewer", globalhost_pr: "7", globalhost_head: headSha, globalhost_issue: "7" });
     expect(session.spec?.title).toBe("anlinguist/demo PR #7 reviewer");
+    expect(session.metadata).not.toHaveProperty("globalhost_eval");
   });
 
   it("syncs the reviewer under another agent name when asked, leaving the production agent alone", async () => {
@@ -494,6 +495,19 @@ describe("startReview", () => {
     expect(record.status).toBe("completed");
     expect(api.agents.map((a) => a.name)).toEqual(["globalhost-reviewer-eval"]);
     expect([...api.sessions.values()][0]!.metadata).toMatchObject({ globalhost_role: "reviewer" });
+  });
+
+  it("tags an eval's session in its metadata, so its spend can be told apart", async () => {
+    const api = new FakeApi();
+    reviewerSession(api, JSON.stringify(VALID));
+    await startReview(spec(join(dir, "out"), { agentName: "globalhost-reviewer-eval", evalTag: "reviewer" }), deps(api));
+    expect([...api.sessions.values()][0]!.metadata).toMatchObject({ globalhost_role: "reviewer", globalhost_eval: "reviewer" });
+  });
+
+  it.each(["", "Reviewer", "reviewer eval", "-x", "x".repeat(33)])("refuses eval tag %j before anything runs", async (evalTag) => {
+    const api = new FakeApi();
+    await expect(startReview(spec(join(dir, "out"), { evalTag }), deps(api))).rejects.toBeInstanceOf(ReviewNotStartedError);
+    expect(api.sessions.size).toBe(0);
   });
 
   it.each(["globalhost-reviewer", "globalhost-builder-eval", "globalhost-reviewer-Eval", "globalhost-reviewer-", `globalhost-reviewer-${"x".repeat(50)}`])(

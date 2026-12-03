@@ -173,6 +173,8 @@ export const SESSION_METADATA = {
   model: "globalhost_model",
   pr: "globalhost_pr",
   head: "globalhost_head",
+  /** Set only on sessions an eval opened (e.g. "reviewer"), so eval spend can be told apart from factory work. */
+  eval: "globalhost_eval",
 } as const;
 const META = SESSION_METADATA;
 
@@ -190,6 +192,8 @@ interface SessionLaunch {
   review?: { pr: number; headSha: string };
   /** Sync the role's definition under this agent name instead of its own (reviewer evals, REVIEW_AGENT_NAME). */
   agentName?: string;
+  /** Tags the session as an eval's (SESSION_METADATA.eval). */
+  evalTag?: string;
   /** Extra read-only files to mount (local path → mount path under the uploads root). */
   mounts?: readonly { localPath: string; mountPath: string }[];
   /** Set to true just before createSession is called: from then on a session may exist. */
@@ -226,6 +230,7 @@ async function openSession(deps: RunDeps, l: SessionLaunch, bundle: RepoBundle,
       [META.budget]: String(l.budgetUsd),
       [META.model]: def.model,
       ...(l.review ? { [META.pr]: String(l.review.pr), [META.head]: l.review.headSha } : {}),
+      ...(l.evalTag ? { [META.eval]: l.evalTag } : {}),
     },
     files,
   });
@@ -475,7 +480,12 @@ export interface ReviewSpec {
    * own name so a candidate prompt never becomes a new version of the agent production reviews use.
    */
   agentName?: string;
+  /** Marks the session as an eval's in its metadata (`globalhost_eval`), e.g. "reviewer"; production reviews never set it. */
+  evalTag?: string;
 }
+
+/** An eval tag: a short kebab-case name. */
+export const EVAL_TAG = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** A reviewer agent name other than the default: `globalhost-reviewer-` and a kebab-case suffix. */
 export const REVIEW_AGENT_NAME = /^globalhost-reviewer-[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -606,6 +616,7 @@ export async function startReview(spec: ReviewSpec, deps: RunDeps): Promise<Revi
   if (spec.agentName !== undefined && (spec.agentName.length > 64 || !REVIEW_AGENT_NAME.test(spec.agentName))) {
     refuse("agentName must be globalhost-reviewer-<kebab-case suffix>");
   }
+  if (spec.evalTag !== undefined && !EVAL_TAG.test(spec.evalTag)) refuse("evalTag must be a short kebab-case name");
   const now = deps.now ?? Date.now;
   const startedAt = now();
   const progress = { creating: false };
@@ -666,6 +677,7 @@ async function reviewWithMounts(
           skillDirs: spec.skillDirs,
           review: { pr: spec.pr, headSha: bundle.headSha },
           ...(spec.agentName ? { agentName: spec.agentName } : {}),
+          ...(spec.evalTag ? { evalTag: spec.evalTag } : {}),
           mounts: shots.mounts,
           progress,
         },

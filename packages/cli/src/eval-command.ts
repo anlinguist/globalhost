@@ -26,8 +26,9 @@ export const EVAL_USAGE = `Usage:
   globalhost eval reviewer --rescore <dir>              Score a run's recorded outcomes again (no model calls)
 
 Options:
-  --max-usd <usd>       Required to run: a hard cap on total spend, at most ${MAX_EVAL_USD}. A case starts only if
-                        what's spent plus its budget fits under the cap.
+  --max-usd <usd>       Required to run: the cap on total spend, at most ${MAX_EVAL_USD}. A case starts only if
+                        what's spent plus its budget fits under the cap, and each session is capped at its
+                        budget, so total spend stays at about the cap.
   --case-budget <usd>   Each review session's budget, ${MIN_CASE_BUDGET_USD} to ${MAX_CASE_BUDGET_USD} (default ${DEFAULT_CASE_BUDGET_USD})
   --case <id>           Only this case; repeatable (the report is then incomplete)
   --model <id>          Reviewer model (default: the reviewer's pinned model)
@@ -55,6 +56,7 @@ function summary(r: EvalReport, outDir: string): string {
     `spend         $${m.totalCostUsd.toFixed(2)}`,
     `report        ${resolve(outDir, "report.md")}`,
   ];
+  if (r.stale) lines.push("stale         the reviews didn't all run on the current reviewer prompt and corpus (see report.md)");
   for (const t of r.thresholds.filter((x) => !x.ok)) lines.push(`not met       ${t.metric} ${t.value ?? "n/a"} (needs ${t.op} ${t.threshold})`);
   return `${lines.join("\n")}\n`;
 }
@@ -119,7 +121,7 @@ export async function evalCommand(argv: readonly string[], io: RunIo & { corpusD
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
     const outDir = resolve(io.cwd, values.out ?? `.globalhost/evals/reviewer-${stamp}`);
     const worst = Math.min(maxUsd, cases.length * caseBudgetUsd);
-    io.err(`eval: ${cases.length} case(s) at up to $${caseBudgetUsd.toFixed(2)} each; spend is capped at $${maxUsd.toFixed(2)} (worst case $${worst.toFixed(2)})\n`);
+    io.err(`eval: ${cases.length} case(s) at up to $${caseBudgetUsd.toFixed(2)} each; spend is capped at about $${maxUsd.toFixed(2)} (worst case about $${worst.toFixed(2)})\n`);
 
     const report = await runReviewerEval(
       { corpus, cases, maxUsd, caseBudgetUsd, timeoutMinutes, outDir, ...(values.model ? { model: values.model } : {}), skillDirs: [...(io.skillDirs ?? SKILL_DIRS)] },

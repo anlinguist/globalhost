@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { roleDefinition } from "@globalhost/roles";
 import type { Corpus } from "./corpus.js";
-import type { CaseScore, FindingRef, ScoredRun, ThresholdResult } from "./score.js";
+import type { CaseOutcome, CaseScore, FindingRef, ScoredRun, ThresholdResult } from "./score.js";
 
 export interface RunInfo {
   startedAt: string;
@@ -23,9 +23,20 @@ export interface EvalReport extends ScoredRun {
   version: 1;
   kind: "reviewer-eval";
   run: RunInfo;
-  corpusSha256: string;
-  /** sha256 of the reviewer's system prompt (common + reviewer), so a report names the prompt it measured. */
-  promptSha256: string;
+  /**
+   * sha256 of the reviewer's system prompt (common + reviewer) the reviews ran on, as their outcomes recorded it, so
+   * a report names the prompt it measured. Null when a review didn't record it or the reviews ran on different ones.
+   */
+  promptSha256: string | null;
+  /** sha256 of the corpus the reviews ran on, recorded the same way. */
+  corpusSha256: string | null;
+  /** The prompt and corpus as they are now. Scoring always uses the current corpus's expectations. */
+  current: { promptSha256: string; corpusSha256: string };
+  /**
+   * Some review ran on (or can't be shown to have run on) another prompt or corpus than the current ones: the numbers
+   * don't measure the current prompt, so the report isn't ok whatever they are.
+   */
+  stale: boolean;
   thresholdsUsed: Corpus["thresholds"];
 }
 
@@ -33,20 +44,37 @@ export function reviewerPromptSha256(): string {
   return createHash("sha256").update(roleDefinition("reviewer").system).digest("hex");
 }
 
-export function buildReport(corpus: Corpus, scored: ScoredRun, run: RunInfo): EvalReport {
+/** The one value every review recorded for a field, or null when one didn't record it or they differ. */
+function recorded(ran: readonly CaseOutcome[], key: "promptSha256" | "corpusSha256"): string | null {
+  const values = new Set(ran.map((o) => o[key] ?? null));
+  const [only] = values;
+  return values.size === 1 && only !== undefined ? only : null;
+}
+
+/** `outcomes` are the ones scored: what each review recorded it ran on goes in the report, not what is current now. */
+export function buildReport(corpus: Corpus, scored: ScoredRun, outcomes: readonly CaseOutcome[], run: RunInfo): EvalReport {
+  const ran = outcomes.filter((o) => o.status !== "skipped");
+  const current = { promptSha256: reviewerPromptSha256(), corpusSha256: corpus.sha256 };
+  const promptSha256 = ran.length === 0 ? current.promptSha256 : recorded(ran, "promptSha256");
+  const corpusSha256 = ran.length === 0 ? current.corpusSha256 : recorded(ran, "corpusSha256");
+  const stale = promptSha256 !== current.promptSha256 || corpusSha256 !== current.corpusSha256;
   return {
     version: 1,
     kind: "reviewer-eval",
     run,
-    corpusSha256: corpus.sha256,
-    promptSha256: reviewerPromptSha256(),
+    promptSha256,
+    corpusSha256,
+    current,
+    stale,
     thresholdsUsed: corpus.thresholds,
     ...scored,
+    ok: scored.ok && !stale,
   };
 }
 
 const pct = (v: number | null) => (v === null ? "n/a" : `${(v * 100).toFixed(1)}%`);
 const usd = (n: number) => `$${n.toFixed(2)}`;
+const short = (sha: string | null) => (sha === null ? "unknown (not recorded, or the cases differ)" : sha.slice(0, 16));
 // Table cells hold ids, enum values and repo paths; escape the two characters that could break a row anyway.
 const cell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
 const findingText = (f: FindingRef) => `${f.area}/${f.category} (${f.severity}) ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "no file"}`;
@@ -71,9 +99,16 @@ export function renderMarkdown(r: EvalReport): string {
     `**${r.ok ? "PASS" : "FAIL"}**${r.complete ? "" : " (incomplete: not every case ran)"}${r.run.rescored ? " (rescored from recorded outcomes)" : ""}`,
     "",
     `- Started ${r.run.startedAt}, finished ${r.run.finishedAt}`,
-    `- Model ${r.run.model ?? "n/a"}, agent ${cell(r.run.agentName)}, prompt sha256 ${r.promptSha256.slice(0, 16)}`,
-    `- Corpus sha256 ${r.corpusSha256.slice(0, 16)}, ${r.scores.length} cases`,
-    `- Spend ${usd(m.totalCostUsd)}${r.run.maxUsd === null ? "" : ` of a ${usd(r.run.maxUsd)} cap`}${r.run.caseBudgetUsd === null ? "" : `, ${usd(r.run.caseBudgetUsd)} per case`}`,
+    `- Model ${r.run.model ?? "n/a"}, agent ${cell(r.run.agentName)}, prompt sha256 ${short(r.promptSha256)}`,
+    `- Corpus sha256 ${short(r.corpusSha256)}, ${r.scores.length} cases`,
+    ...(r.stale
+      ? [
+          `- **Stale:** the reviews didn't all run on the current prompt (${short(r.current.promptSha256)}) and corpus (${short(r.current.corpusSha256)}). These numbers don't measure the current prompt, so the run doesn't pass.`,
+        ]
+      : []),
+    `- Spend ${usd(m.totalCostUsd)}${r.run.maxUsd === null ? "" : ` of a ${usd(r.run.maxUsd)} cap`}${r.run.caseBudgetUsd === null ? "" : `, ${usd(r.run.caseBudgetUsd)} per case`}${
+      r.run.maxUsd !== null && m.totalCostUsd > r.run.maxUsd + 1e-9 ? " (over the cap: a session ran past its budget before it stopped)" : ""
+    }`,
     `- Scored ${m.scored}, errored ${m.errored}, not run ${m.notRun}`,
     "",
     "## Thresholds",

@@ -652,7 +652,7 @@ export function renderMetricsMarkdown(report: MetricsReport): string {
     "",
     "## Check against the Console",
     "",
-    `Cycle to date: **${usd(cycle.spendUsd)}**. Compare with the \`globalhost-runners\` workspace in the Anthropic Console (P1-13). The Console should read higher by what the ledger doesn't see: \`security-audit.yml\`, local \`globalhost run\` / \`assess\`, and any session that died mid-run, whose spend only its reservation hints at. The Console's workspace limit is the hard cap. Ledger costs are list cost.`,
+    `Cycle to date: **${usd(cycle.spendUsd)}**. Compare with the \`globalhost-runners\` workspace in the Anthropic Console (P1-13). The Console should read higher by what the ledger doesn't see: \`security-audit.yml\`, local \`globalhost run\` / \`assess\` / \`eval\` (eval sessions carry \`globalhost_eval\` metadata), and any session that died mid-run, whose spend only its reservation hints at. The Console's workspace limit is the hard cap. Ledger costs are list cost.`,
     "",
     ...(cycle.released.count > 0
       ? [`Released without settling this cycle: **${plural(cycle.released.count, "reservation")}, ${usd(cycle.released.usd)}**. Those sessions died, so the Console can read higher by up to that (\`cleanup.yml\`).`, ""]

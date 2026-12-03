@@ -6,6 +6,7 @@ import { ReviewNotStartedError, ReviewRunError, type ManagedAgentsApi, type Revi
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadCorpus, selectCases, type Corpus } from "../src/corpus.js";
 import { EVAL_AGENT_NAME, readOutcomes, rescoreReviewerEval, runReviewerEval, validateCostCap } from "../src/run.js";
+import { reviewerPromptSha256 } from "../src/report.js";
 import { CaseOutcomeSchema } from "../src/score.js";
 import { recordedOutcomes } from "./fixtures.js";
 
@@ -145,7 +146,7 @@ describe("runReviewerEval", () => {
     const [call] = calls;
     const c = cases[0]!;
     expect(call!.spec).toMatchObject({
-      repo: "globalhost-evals/notes-api",
+      repo: "acme-notes/notes-api",
       pr: 1,
       issue: 1,
       baseBranch: "main",
@@ -158,10 +159,11 @@ describe("runReviewerEval", () => {
       skillDirs: ["/skills/web-app"],
       ownerIds: [1],
       agentName: EVAL_AGENT_NAME,
+      evalTag: "reviewer",
     });
     expect(call!.spec.runId).toBe("eval-20261203T100000Z-01");
     expect(call!.bundleHead).toBe(call!.spec.headSha);
-    expect(call!.issue).toEqual({ title: c.def.issue.title, body: c.def.issue.body, author: { login: "globalhost-evals", id: 1 }, number: 1, comments: [] });
+    expect(call!.issue).toEqual({ title: c.def.issue.title, body: c.def.issue.body, author: { login: "acme-notes", id: 1 }, number: 1, comments: [] });
     // outDir is where the harness writes locally; everything else in the spec reaches the session.
     const sent = { ...call!.spec, outDir: undefined };
     const reachesReviewer = JSON.stringify({ spec: sent, issue: call!.issue });
@@ -196,6 +198,19 @@ describe("runReviewerEval", () => {
     expect(again.metrics).toEqual(report.metrics);
     expect(again.scores).toEqual(report.scores);
     expect(again.run.rescored).toBe(true);
+    expect(again).toMatchObject({ promptSha256: reviewerPromptSha256(), corpusSha256: corpus.sha256, stale: false });
+
+    // Every outcome records what it ran on. After a prompt edit, a rescore credits the old prompt, not the new one.
+    const before = "b".repeat(64);
+    for (const c of corpus.cases) {
+      const path = join(dir, "cases", c.def.id, "outcome.json");
+      const o = CaseOutcomeSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+      expect(o).toMatchObject({ promptSha256: reviewerPromptSha256(), corpusSha256: corpus.sha256 });
+      writeFileSync(path, JSON.stringify({ ...o, promptSha256: before }));
+    }
+    const stale = await rescoreReviewerEval(corpus, dir, () => NOW);
+    expect(stale).toMatchObject({ promptSha256: before, current: { promptSha256: reviewerPromptSha256() }, stale: true, ok: false });
+    expect(readFileSync(join(dir, "report.md"), "utf8")).toContain("- **Stale:**");
   }, 120_000);
 });
 

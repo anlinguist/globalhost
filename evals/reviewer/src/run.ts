@@ -3,8 +3,9 @@
 // reports. Only `globalhost eval reviewer --max-usd <n>` calls this with a real API; CI never does.
 //
 // The cap: a case starts only if what's already spent plus its session budget fits under --max-usd, and each session
-// is created with that budget, so total spend can't pass the cap. A case whose cost can't be read is charged its
-// whole budget.
+// is created with that budget, which Managed Agents enforces. A model call in flight when a session reaches its budget
+// can overshoot it a little, so total spend stays at about the cap, not strictly under it; the report says when a run
+// went over. A case whose cost can't be read is charged its whole budget.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MAX_REVIEW_USD } from "@globalhost/core";
@@ -19,11 +20,13 @@ import {
 } from "@globalhost/runner";
 import type { Corpus, LoadedCase } from "./corpus.js";
 import { EVAL_ISSUE, EVAL_OWNER, EVAL_PR, prepareCase, type PreparedCase } from "./fixture-repo.js";
-import { buildReport, renderMarkdown, type EvalReport } from "./report.js";
+import { buildReport, renderMarkdown, reviewerPromptSha256, type EvalReport } from "./report.js";
 import { CaseOutcomeSchema, notRun, scoreRun, type CaseOutcome } from "./score.js";
 
 /** The agent name eval sessions sync the reviewer definition under, so a candidate prompt never moves production's. */
 export const EVAL_AGENT_NAME = "globalhost-reviewer-eval";
+/** The `globalhost_eval` metadata value on every reviewer eval session. */
+export const EVAL_TAG_REVIEWER = "reviewer";
 /** The largest --max-usd accepted. */
 export const MAX_EVAL_USD = 200;
 export const MIN_CASE_BUDGET_USD = 0.5;
@@ -113,6 +116,8 @@ async function runCase(opts: EvalRunOptions, deps: EvalRunDeps, p: PreparedCase,
         ...(opts.skillDirs ? { skillDirs: [...opts.skillDirs] } : {}),
         ownerIds: [EVAL_OWNER.id],
         agentName: opts.agentName ?? EVAL_AGENT_NAME,
+        // Tags the session so eval spend can be told apart from production reviews in the Console.
+        evalTag: EVAL_TAG_REVIEWER,
       },
       {
         api: deps.api,
@@ -164,6 +169,8 @@ export async function runReviewerEval(opts: EvalRunOptions, deps: EvalRunDeps): 
   await mkdir(join(opts.outDir, "cases"), { recursive: true });
 
   const outcomes: CaseOutcome[] = [];
+  // What every case runs on, recorded in its outcome for --rescore.
+  const ranOn = { promptSha256: reviewerPromptSha256(), corpusSha256: opts.corpus.sha256 };
   let spent = 0;
   for (const [i, c] of opts.cases.entries()) {
     const id = c.def.id;
@@ -188,12 +195,13 @@ export async function runReviewerEval(opts: EvalRunOptions, deps: EvalRunDeps): 
       spent += outcome.costUsd;
       deps.log(`eval: ${id} ${outcome.status}, $${outcome.costUsd.toFixed(2)}`);
     }
+    outcome = { ...outcome, ...ranOn };
     CaseOutcomeSchema.parse(outcome);
     await writeJson(join(caseDir, "outcome.json"), outcome);
     outcomes.push(outcome);
   }
 
-  const report = buildReport(opts.corpus, scoreRun(opts.corpus, outcomes), {
+  const report = buildReport(opts.corpus, scoreRun(opts.corpus, outcomes), outcomes, {
     startedAt,
     finishedAt: new Date(now()).toISOString(),
     model: outcomes.find((o) => o.model !== null)?.model ?? null,
@@ -229,11 +237,14 @@ export async function readOutcomes(corpus: Corpus, dir: string): Promise<CaseOut
   return out;
 }
 
-/** Scores recorded outcomes again (after a corpus or scoring change) and rewrites the report. No model calls. */
+/**
+ * Scores recorded outcomes again (after a scoring change) and rewrites the report. No model calls. The report names
+ * the prompt and corpus the outcomes recorded, and is stale (and not ok) when those aren't the current ones.
+ */
 export async function rescoreReviewerEval(corpus: Corpus, dir: string, now: () => number = Date.now): Promise<EvalReport> {
   const outcomes = await readOutcomes(corpus, dir);
   const at = new Date(now()).toISOString();
-  const report = buildReport(corpus, scoreRun(corpus, outcomes), {
+  const report = buildReport(corpus, scoreRun(corpus, outcomes), outcomes, {
     startedAt: at,
     finishedAt: at,
     model: outcomes.find((o) => o.model !== null)?.model ?? null,
