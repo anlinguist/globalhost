@@ -258,7 +258,7 @@ In each product repo, create the GitHub environment `globalhost` and restrict it
 
 ### Previews (once)
 
-1. Create a Cloudflare API token (My Profile → API Tokens → Custom) with: Account › Workers Scripts: Edit, Account › Access: Apps and Policies: Edit, Account › Access: Service Tokens: Edit, Account › Workers KV Storage: Edit (ADR-0026's share records); Zone (`globalhost.ai` only) › Workers Routes: Edit, DNS: Edit. Then:
+1. Create a Cloudflare API token (My Profile → API Tokens → Custom) with: Account › Workers Scripts: Edit, Account › Access: Apps and Policies: Edit, Account › Access: Service Tokens: Edit, Account › Workers KV Storage: Edit (ADR-0026's share records; without it Pulumi can't create or delete any KV namespace); Zone (`globalhost.ai` only) › Workers Routes: Edit, DNS: Edit. Then:
    ```sh
    pulumi config set --secret cloudflare:apiToken
    pulumi config set --secret --path 'cloudflare.accountId' <id>   # globalhost-ops/factory/ids.md

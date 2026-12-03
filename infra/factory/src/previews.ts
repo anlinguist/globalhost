@@ -291,7 +291,7 @@ export function createPreviews({ config, factoryRepoName, pool, afterApis, cloud
     });
     // Guests (ADR-0026 §2): `<product>-<part>-pr-<n>-share` hosts get their own application, so a guest's JWT carries
     // its own AUD and never the owner application's. Stage 1 is the precedence gate only: the policy admits the owner
-    // alone, so nobody else can sign in (no strangers, no seats) until External Evaluation or the documented fallback
+    // alone, so nobody else can sign in (no strangers, no seats) until stage 2's External Evaluation
     // replaces it, and the router still refuses every -share host. The one-time PIN is the only login method here;
     // the account's existing one is named in config (Cloudflare allows one per account), and the owner application keeps its own.
     const guestGate = new cloudflare.ZeroTrustAccessPolicy("preview-guests-gate", {
