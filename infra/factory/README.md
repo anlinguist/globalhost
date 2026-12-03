@@ -257,6 +257,12 @@ To add a product repo, append it to `dispatchRepos` in `Pulumi.prod.yaml` (name,
 
 In each product repo, create the GitHub environment `globalhost` and restrict its deployment branches to the default branch. The dispatcher job declares `environment: globalhost`.
 
+### Applying changes to a preview service
+
+Two rules for any `pulumi up` that changes a `<product>-<part>-preview` Cloud Run service (its guard image or settings, scaling, probes):
+- **Open PRs lose their preview tags.** Traffic is ignored in the program, so Pulumi re-sends the traffic in its state, which never holds the workflow's `pr-<n>` tags, and Cloud Run drops them even when the rest of the update fails. Before applying, list the tags (`gcloud run services describe <service> --project <product>-dev --region us-central1 --format=json`, `status.traffic`); afterwards, put each back with `gcloud run services update-traffic <service> --project <product>-dev --region us-central1 --set-tags pr-<n>=<revision>`, or push to each PR.
+- **No `--refresh` on this stack.** Refresh reads back the workflow's revision name and app image, and the next update re-sends the template's hashed revision name with them, which Cloud Run refuses if that name exists. The template's revision name (`<service>-g<hash>`) changes with every Pulumi-owned template change, so a plain `pulumi up` never reuses one.
+
 ### Previews (once)
 
 1. Create a Cloudflare API token (My Profile → API Tokens → Custom) with: Account › Workers Scripts: Edit, Account › Access: Apps and Policies: Edit, Account › Access: Service Tokens: Edit, Account › Workers KV Storage: Edit (ADR-0026's share records; without it Pulumi can't create or delete any KV namespace); Zone (`globalhost.ai` only) › Workers Routes: Edit, DNS: Edit. Then:

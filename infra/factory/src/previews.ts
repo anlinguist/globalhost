@@ -63,11 +63,11 @@ export const previewServiceName = (p: PreviewProduct, part: string) => `${p.prod
 export const screenshotBucketName = (p: PreviewProduct) => `${p.devProject}-previews`;
 
 /**
- * The revision name for a preview service's Pulumi-owned template: `<service>-g<10 hex>`, the hash of the guard's image
- * and settings. gcloud names the preview workflow's revisions `<service>-<number>-<random>`, so the two never collide.
+ * The revision name for a preview service's Pulumi-owned template: `<service>-g<10 hex>`, the hash of that template
+ * (everything but the revision name). gcloud names the preview workflow's revisions `<service>-<number>-<random>`, so the two never collide.
  */
-export function previewRevisionName(service: string, guardImage: string, guardEnvs: ReadonlyArray<{ name: string; value: string }>): string {
-  const h = createHash("sha256").update(JSON.stringify({ guardImage, guardEnvs })).digest("hex").slice(0, 10);
+export function previewRevisionName(service: string, template: unknown): string {
+  const h = createHash("sha256").update(JSON.stringify(template)).digest("hex").slice(0, 10);
   return `${service}-g${h}`;
 }
 
@@ -708,13 +708,37 @@ export function createPreviews({
               ]
             : []),
         ];
-        // An explicit revision name for Pulumi's own template changes, derived from what Pulumi owns in it (the guard).
-        // Pulumi used to re-send the name it last recorded, which Cloud Run refuses once it exists ("conflicting
-        // revision name"). This one changes only when the guard does, so it never churns, and it can't collide with
-        // the preview workflow's revisions, which gcloud names `<service>-<number>-<random>`.
-        const revision = pulumi
-          .all([config.accessGuardImage, pulumi.output(guardEnvs)])
-          .apply(([image, envs]) => previewRevisionName(name, image, envs));
+        // Everything in the template that Pulumi owns (the workflow owns the app's image, envs, command and args).
+        const template = {
+          serviceAccount: runtime.email,
+          scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
+          maxInstanceRequestConcurrency: 40,
+          timeout: "60s",
+          containers: [
+            {
+              name: "guard",
+              image: config.accessGuardImage,
+              ports: { containerPort: GUARD_PORT },
+              envs: guardEnvs,
+              resources: { limits: { cpu: "1", memory: "256Mi" }, cpuIdle: true },
+              startupProbe: { httpGet: { path: GUARD_HEALTH_PATH, port: GUARD_PORT } },
+            },
+            {
+              name: "app",
+              image: PLACEHOLDER_APP_IMAGE,
+              args: PLACEHOLDER_APP_ARGS,
+              // The guard starts first and holds 8080, so PR code can never take the ingress port.
+              dependsOns: ["guard"],
+              resources: { limits: { cpu: "1", memory: "1Gi" }, cpuIdle: true },
+              startupProbe: { tcpSocket: { port: APP_PORT }, periodSeconds: 2, failureThreshold: 60 },
+            },
+          ],
+        };
+        // An explicit revision name for Pulumi's own template changes, hashed from everything above. Pulumi used to
+        // re-send the name it last recorded, which Cloud Run refuses once it exists ("conflicting revision name").
+        // This one changes whenever the Pulumi-owned template does and never otherwise, and can't collide with the
+        // preview workflow's revisions, which gcloud names `<service>-<number>-<random>`.
+        const revision = pulumi.output(template).apply((t) => previewRevisionName(name, t));
         const service = new gcp.cloudrunv2.Service(
           n(`${part}-preview`),
           {
@@ -724,32 +748,7 @@ export function createPreviews({
             ingress: "INGRESS_TRAFFIC_ALL",
             deletionProtection: false,
             labels,
-            template: {
-              revision,
-              serviceAccount: runtime.email,
-              scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
-              maxInstanceRequestConcurrency: 40,
-              timeout: "60s",
-              containers: [
-                {
-                  name: "guard",
-                  image: config.accessGuardImage,
-                  ports: { containerPort: GUARD_PORT },
-                  envs: guardEnvs,
-                  resources: { limits: { cpu: "1", memory: "256Mi" }, cpuIdle: true },
-                  startupProbe: { httpGet: { path: GUARD_HEALTH_PATH, port: GUARD_PORT } },
-                },
-                {
-                  name: "app",
-                  image: PLACEHOLDER_APP_IMAGE,
-                  args: PLACEHOLDER_APP_ARGS,
-                  // The guard starts first and holds 8080, so PR code can never take the ingress port.
-                  dependsOns: ["guard"],
-                  resources: { limits: { cpu: "1", memory: "1Gi" }, cpuIdle: true },
-                  startupProbe: { tcpSocket: { port: APP_PORT }, periodSeconds: 2, failureThreshold: 60 },
-                },
-              ],
-            },
+            template: { revision, ...template },
           },
           {
             ...afterDevApis,

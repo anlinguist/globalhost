@@ -415,16 +415,17 @@ describe("router key conversions", () => {
 
 describe("preview service revision names", async () => {
   const { previewRevisionName } = await import("../src/previews.js");
-  const envs = [{ name: "ACCESS_AUD", value: "a".repeat(64) }];
-  it("are stable, change with the guard, fit Cloud Run's limit, and can't look like gcloud's", () => {
-    const a = previewRevisionName("numu-know-web-preview", "img@sha256:1", envs);
-    expect(a).toBe(previewRevisionName("numu-know-web-preview", "img@sha256:1", envs));
-    expect(a).not.toBe(previewRevisionName("numu-know-web-preview", "img@sha256:2", envs));
-    expect(a).not.toBe(previewRevisionName("numu-know-web-preview", "img@sha256:1", [...envs, { name: "GUEST_ACCESS_AUD", value: "b".repeat(64) }]));
+  const t = (over: Record<string, unknown> = {}) => ({ timeout: "60s", containers: [{ name: "guard", image: "img@sha256:1", envs: [] }], ...over });
+  it("are stable, change with any Pulumi-owned field, fit Cloud Run's limit, and can't look like gcloud's", () => {
+    const a = previewRevisionName("numu-know-web-preview", t());
+    expect(a).toBe(previewRevisionName("numu-know-web-preview", t()));
+    // Not only the guard: any template field Pulumi owns must give a new name, or Cloud Run refuses the reused one.
+    expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ timeout: "120s" })));
+    expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ containers: [{ name: "guard", image: "img@sha256:2", envs: [] }] })));
+    expect(a).not.toBe(previewRevisionName("numu-know-web-preview", t({ scaling: { maxInstanceCount: 2 } })));
     expect(a).toMatch(/^numu-know-web-preview-g[0-9a-f]{10}$/);
     expect(a.length).toBeLessThanOrEqual(63);
-    // gcloud: <service>-<5 digits>-<3 letters>
-    expect(a).not.toMatch(/-\d{5}-[a-z]{3}$/);
+    expect(a).not.toMatch(/-\d{5}-[a-z]{3}$/); // gcloud: <service>-<5 digits>-<3 letters>
   });
 });
 
@@ -432,7 +433,8 @@ describe("the preview service's template", () => {
   it("names its revision explicitly and no longer ignores template.revision (a stale recorded name conflicts)", async () => {
     const src = (await import("node:fs")).readFileSync(new URL("../src/previews.ts", import.meta.url), "utf8");
     expect(src).not.toContain('"template.revision"');
-    expect(src).toMatch(/template: \{\n\s+revision,/);
+    expect(src).toContain("template: { revision, ...template }");
+    expect(src).toContain("pulumi.output(template).apply((t) => previewRevisionName(name, t))");
   });
 });
 
