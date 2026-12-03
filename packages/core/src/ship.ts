@@ -23,7 +23,7 @@ export const SHIP_LABEL = "factory:ship";
 /** The required check the merge App posts (ADR-0015 §10). */
 export const MERGE_POLICY_CHECK = "globalhost/merge-policy";
 /**
- * The guardrails check (P2-03, ADR-0027). Shadow mode: unless the branch rules require it, the merge policy ignores it
+ * The guardrails check (P2-03, ADR-0028). Shadow mode: unless the branch rules require it, the merge policy ignores it
  * (a run or status of this name, failing, pending or passing, from anyone), so a trip that only the owner's ship can
  * clear doesn't block that ship. When a rule requires it, the rule must pin the App that posts it: a check this name
  * from GitHub Actions can be posted by any workflow in the repo with `checks: write`.

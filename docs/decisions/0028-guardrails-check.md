@@ -1,4 +1,4 @@
-# ADR-0027: Running the guardrails engine as a check
+# ADR-0028: Running the guardrails engine as a check
 
 - Status: proposed
 - Date: 2026-12-03

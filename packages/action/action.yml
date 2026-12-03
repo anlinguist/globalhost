@@ -15,7 +15,7 @@
 #                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
 #                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
 #                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
-#   guardrails     globalhost-guardrails.yml (P2-03, ADR-0027): runs the guardrails engine on a factory PR's head in a
+#   guardrails     globalhost-guardrails.yml (P2-03, ADR-0028): runs the guardrails engine on a factory PR's head in a
 #                  child process (heap limit, hard kill) and posts globalhost/guardrails there; approved:* labels count
 #                  only from an owner, after the head's last push. Fetches git objects into a bare repo, never checks
 #                  out or runs PR code. Needs a GITHUB_TOKEN with contents, pull-requests and issues read and checks

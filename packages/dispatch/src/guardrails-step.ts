@@ -1,4 +1,4 @@
-// `globalhost dispatch guardrails` (PLAN P2-03 slice 2, ADR-0015 §8–10, ADR-0027): runs the guardrails engine on a
+// `globalhost dispatch guardrails` (PLAN P2-03 slice 2, ADR-0015 §8–10, ADR-0028): runs the guardrails engine on a
 // factory PR's head and posts the check `globalhost/guardrails` there: success when nothing is left for the owner,
 // failure (with fixed text naming each trigger) otherwise. Shadow mode: no ruleset requires it yet.
 //
@@ -258,7 +258,7 @@ function entryLines(e: GuardrailEntry): string[] {
 }
 
 const FOOTER =
-  "Shadow mode: no ruleset requires this check yet, and ship does not wait on it (ADR-0027). An `approved:*` label clears only its own guardrail, only when an owner applies it after the latest push; integrity, instruction-surface, prod-credential, release-set and immutable triggers need the owner's ship (ADR-0015 §10). Paths are percent-encoded; treat them as untrusted.";
+  "Shadow mode: no ruleset requires this check yet, and ship does not wait on it (ADR-0028). An `approved:*` label clears only its own guardrail, only when an owner applies it after the latest push; integrity, instruction-surface, prod-credential, release-set and immutable triggers need the owner's ship (ADR-0015 §10). Paths are percent-encoded; treat them as untrusted.";
 
 /** The check's conclusion, title and summary: fixed text, IDs, classes, codes and encoded paths only. */
 export function renderGuardrailCheck(report: GuardrailReport, sha: string): { conclusion: "success" | "failure"; title: string; summary: string } {

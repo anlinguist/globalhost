@@ -1,4 +1,4 @@
-// The child side of `globalhost dispatch guardrails` (PLAN P2-03 slice 2, ADR-0015 §8–10, ADR-0027): runs the pure
+// The child side of `globalhost dispatch guardrails` (PLAN P2-03 slice 2, ADR-0015 §8–10, ADR-0028): runs the pure
 // guardrails engine over a PR that the parent step has already fetched into a bare repo (never checked out).
 //
 // It runs in its own Node process (`globalhost dispatch guardrails-eval`), started by the parent with a heap limit
@@ -77,7 +77,7 @@ export type EvalInput = z.infer<typeof EvalInputSchema>;
 /**
  * `ownerIds` are the IDs the child judged labels against (the workflow file's that factory.yaml also lists). The parent
  * intersects them with the workflow file's again and recomputes every approval itself from its own label evidence, so
- * this answer can't clear a guardrail or add an owner (ADR-0027 §3).
+ * this answer can't clear a guardrail or add an owner (ADR-0028 §3).
  */
 export type EvalOutput = { ok: true; report: GuardrailReport; ownerIds: number[] } | { ok: false; code: EvalFailureCode };
 

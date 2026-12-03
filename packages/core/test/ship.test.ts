@@ -294,7 +294,7 @@ describe("summarizeChecks", () => {
     expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success")], statuses: [], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" }).state).toBe("success");
   });
 
-  describe("the guardrails check (shadow mode, ADR-0027)", () => {
+  describe("the guardrails check (shadow mode, ADR-0028)", () => {
     const base = { statuses: [], ciChecks: [], mergeAppSlug: "m" };
     it("doesn't block a ship when it failed, is stuck in progress, or is a status, while no rule requires it", () => {
       for (const g of [run(2, GUARDRAILS_CHECK, "completed", "failure"), run(2, GUARDRAILS_CHECK, "in_progress", null), run(2, GUARDRAILS_CHECK, "completed", "cancelled")]) {

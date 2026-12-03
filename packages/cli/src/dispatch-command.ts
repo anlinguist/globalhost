@@ -24,7 +24,7 @@ import { ADAPTERS, PROFILES, SKILL_DIRS, defaultDeps, printable } from "./main.j
 const CLI_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
 
 /**
- * `globalhost dispatch guardrails-eval`: the guardrails engine's child process (P2-03, ADR-0027). JSON on stdin, JSON
+ * `globalhost dispatch guardrails-eval`: the guardrails engine's child process (P2-03, ADR-0028). JSON on stdin, JSON
  * on stdout, no logging: the parent (`dispatch guardrails`) starts it with a heap limit and a hard kill timeout, and
  * reads anything but a valid answer as a trip.
  */

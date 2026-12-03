@@ -1,8 +1,8 @@
 # globalhost guardrails check, shadow mode (rendered into product repos by `globalhost install`; PLAN P2-03,
-# ADR-0015 §8–10, ADR-0027). On every new head of a same-repo factory PR, and whenever an `approved:*` label is added
+# ADR-0015 §8–10, ADR-0028). On every new head of a same-repo factory PR, and whenever an `approved:*` label is added
 # or removed, this runs the guardrails engine on the head and posts the check `globalhost/guardrails` there: success
 # when nothing is left for the owner, failure naming each trigger otherwise. No ruleset requires it yet, and the ship
-# action's merge policy ignores it until one does (ADR-0027 §6).
+# action's merge policy ignores it until one does (ADR-0028 §6).
 # An `approved:*` label clears only its own guardrail, and only when an owner applied it after the head's last push.
 # No label clears an instruction-surface, prod-credential, release-set or immutable trigger: only the owner's ship.
 # Runs from the default branch only. No job checks out or runs PR code: the step fetches git objects into a bare repo
