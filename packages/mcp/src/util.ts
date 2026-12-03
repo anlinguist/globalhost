@@ -143,3 +143,11 @@ export async function readBody(req: Request, maxBytes: number): Promise<string |
     return undefined;
   }
 }
+
+/**
+ * Appended to every comment the server posts on a factory issue or PR (share and revoke audits, ship attestations).
+ * They're made as the owner, and an owner's comment on a factory PR steers the builder unless it contains
+ * `[no-factory]` (core trust gate). Without this, a share's audit comment started a builder round (numu-know #58).
+ */
+export const NO_FACTORY_FOOTER = "\n\n<sub>[no-factory] Recorded by GHost; this comment doesn't steer the builder.</sub>";
+

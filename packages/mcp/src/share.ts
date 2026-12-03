@@ -48,7 +48,7 @@ import { GitHubError, GitHubReader, PullSchema, TokenExpiredError } from "./gith
 import { AssertionSchema, ownerToken, rateLimited, type Ctx } from "./oauth.js";
 import { shipCors } from "./ship.js";
 import { SHARE_CONFIRM_TTL_S, type PendingShare } from "./state.js";
-import { b64url, json, randomToken, readBody } from "./util.js";
+import { b64url, json, NO_FACTORY_FOOTER, randomToken, readBody } from "./util.js";
 import { assertNotPaused, assertProduct, numberArg, REPO, repoArg, spendWrite, WriteRefused } from "./writes.js";
 
 const MAX_JSON = 32 * 1024;
@@ -452,7 +452,8 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
         body:
           `globalhost: the owner shared this PR's preview with one guest, confirmed with their ship passkey. Guest host(s): ${hostList(link.hosts)}. ` +
           `The share follows the PR (the guest sees each new push) until the PR closes, a revoke, or ${iso(link.exp)} at the latest.\n\n` +
-          shareMarker({ v: 1, op: "share", id: link.nonce, hosts: link.hosts, exp: link.exp, emailHmac: hmac }),
+          shareMarker({ v: 1, op: "share", id: link.nonce, hosts: link.hosts, exp: link.exp, emailHmac: hmac }) +
+          NO_FACTORY_FOOTER,
       },
       z.object({}).loose(),
     );
@@ -498,8 +499,8 @@ export async function shareConfirm(ctx: Ctx, req: Request): Promise<Response> {
         `/repos/${link.repo}/issues/${link.pr}/comments`,
         {
           body: clean
-            ? `globalhost: the share recorded above (\`${link.nonce}\`) didn't go live: writing its access records failed and was rolled back. This share gave nobody access; any earlier share for the same guest is unchanged.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce })}`
-            : `globalhost: the share recorded above (\`${link.nonce}\`) failed part-way and may work for some of its hosts until it's revoked.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce, partial: true })}`,
+            ? `globalhost: the share recorded above (\`${link.nonce}\`) didn't go live: writing its access records failed and was rolled back. This share gave nobody access; any earlier share for the same guest is unchanged.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce })}${NO_FACTORY_FOOTER}`
+            : `globalhost: the share recorded above (\`${link.nonce}\`) failed part-way and may work for some of its hosts until it's revoked.\n\n${shareMarker({ v: 1, op: "failed", id: link.nonce, partial: true })}${NO_FACTORY_FOOTER}`,
         },
         z.object({}).loose(),
       );
@@ -570,7 +571,8 @@ export async function runRevokeShare(ctx: Ctx, gh: GitHubReader | null, args: z.
       {
         body:
           `globalhost: the owner revoked ${keys.length} share record(s) on this PR's preview (${emails.length} guest(s); host(s): ${hostList(hosts)}). Access ends within about 2 minutes.\n\n` +
-          shareMarker({ v: 1, op: "revoke", hosts, records: keys.length, emailHmacs: hmacs.sort() }),
+          shareMarker({ v: 1, op: "revoke", hosts, records: keys.length, emailHmacs: hmacs.sort() }) +
+          NO_FACTORY_FOOTER,
       },
       z.object({}).loose(),
     );

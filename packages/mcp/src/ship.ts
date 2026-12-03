@@ -33,7 +33,7 @@ import { CheckRunsSchema, CombinedStatusSchema, GitHubError, GitHubReader, PullS
 import { AssertionSchema, ownerToken, rateLimited, type Ctx } from "./oauth.js";
 import { jwkToCose } from "./ship-passkey.js";
 import { SHIP_CONFIRM_TTL_S, type ShipLink } from "./state.js";
-import { fromB64url, json, randomToken, readBody } from "./util.js";
+import { fromB64url, json, NO_FACTORY_FOOTER, randomToken, readBody } from "./util.js";
 import { assertNotPaused, assertProduct, numberArg, REPO, repoArg, spendWrite, WriteRefused } from "./writes.js";
 
 /** ADR-0021 §8: `ship` is limited to 5 an hour, owner-wide. */
@@ -396,7 +396,7 @@ export async function shipConfirm(ctx: Ctx, req: Request): Promise<Response> {
     await gh.send(
       "POST",
       `/repos/${link.repo}/issues/${link.pr}/comments`,
-      { body: `globalhost: the owner confirmed shipping \`${link.sha}\` with their ship passkey.\n\n${renderShipAttestationMarker(attestation)}` },
+      { body: `globalhost: the owner confirmed shipping \`${link.sha}\` with their ship passkey.\n\n${renderShipAttestationMarker(attestation)}${NO_FACTORY_FOOTER}` },
       z.object({}).loose(),
     );
     progress.commented = true;
