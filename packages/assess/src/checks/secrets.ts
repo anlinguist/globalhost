@@ -1,10 +1,10 @@
 // Secrets (ONBOARDING §1 "Secrets"): gitleaks over the full history of every branch, plus credential-shaped
 // files ever committed. Findings carry file path, rule and commit only. A matched value never leaves this
 // module: gitleaks runs with --redact, the report parser keeps only those three fields, and stderr is dropped.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git } from "@globalhost/runner";
+import { git, removeTemp } from "@globalhost/runner";
 import { z } from "zod";
 import { execFailure, type Exec } from "../common.js";
 
@@ -77,7 +77,7 @@ export async function runGitleaks(bareDir: string, exec: Exec): Promise<Gitleaks
     }
     return { status: "ran", version, ...parsed };
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTemp(dir);
   }
 }
 

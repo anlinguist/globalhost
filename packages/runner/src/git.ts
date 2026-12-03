@@ -3,12 +3,13 @@
 // (no checkout, no hooks), and the harness checks its shape before anything uses it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { RepoSnapshot } from "@globalhost/core";
 import type { BundleSummary } from "./records.js";
+import { removeTemp } from "./temp.js";
 
 const run = promisify(execFile);
 
@@ -35,9 +36,24 @@ function gitEnv(token?: string): NodeJS.ProcessEnv {
   return env;
 }
 
-/** git with hooks off and no user or system config; exported for other trusted callers (assessments). */
+/**
+ * Prepended to every git call: hooks off, and no auto gc/maintenance. Auto maintenance can detach into the
+ * background after a clone, fetch or bundle and keep writing into the repo while the caller removes it (ENOTEMPTY).
+ */
+export const GIT_SAFETY_ARGS: readonly string[] = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "gc.auto=0",
+  "-c",
+  "gc.autoDetach=false",
+  "-c",
+  "maintenance.auto=false",
+];
+
+/** git with hooks off, no auto maintenance, and no user or system config; exported for other trusted callers (assessments). */
 export async function git(args: string[], opts: { cwd?: string; token?: string } = {}): Promise<string> {
-  const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+  const { stdout } = await run("git", [...GIT_SAFETY_ARGS, ...args], {
     cwd: opts.cwd,
     env: gitEnv(opts.token),
     maxBuffer: 64 * 1024 * 1024,
@@ -150,7 +166,7 @@ export async function bundleReviewFrom(source: string, req: ReviewBundleRequest,
   try {
     return await bundleReviewInto(dir, source, req, headBranch, token);
   } catch (err) {
-    await rm(dir, { recursive: true, force: true });
+    await removeTemp(dir);
     throw err;
   }
 }

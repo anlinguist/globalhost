@@ -7,7 +7,7 @@
 // cost (or the per-run cap when a session may exist and its cost is unknown), so the PR ledger never loses
 // spend. The review is posted only by the run that completed the claim, with a token that can write PR
 // reviews, issues and labels but not contents.
-import { appendFile, readFile, rm } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   MAX_REVIEW_USD,
@@ -32,6 +32,7 @@ import {
   createReviewBundle,
   federationIdsFromEnv,
   githubActionsIdentity,
+  removeTemp,
   sdkApi,
   startReview,
   type ManagedAgentsApi,
@@ -480,8 +481,8 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   } catch (err) {
     primary = err;
   } finally {
-    if (shots?.dir) await rm(shots.dir, { recursive: true, force: true }).catch(() => undefined);
-    if (bundle) await rm(join(bundle.bareDir, ".."), { recursive: true, force: true }).catch(() => undefined);
+    if (shots?.dir) await removeTemp(shots.dir);
+    if (bundle) await removeTemp(join(bundle.bareDir, ".."));
   }
 
   // A session may have cost something and nothing archived its run.json: archive a record of it, so run records

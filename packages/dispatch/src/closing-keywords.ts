@@ -6,7 +6,8 @@
 // raw object and proves afterwards that every rewritten commit has exactly the tree git (and so the path
 // policy) saw.
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { removeTemp } from "@globalhost/runner";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -153,6 +154,6 @@ export async function rewriteClosingKeywords(bareDir: string, baseSha: string, r
     }
     return changed;
   } finally {
-    if (tmp) await rm(tmp, { recursive: true, force: true });
+    if (tmp) await removeTemp(tmp);
   }
 }
