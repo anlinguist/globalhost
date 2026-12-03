@@ -73,7 +73,8 @@ pulumi.runtime.setMocks(
           state.name = `projects/${String(args.inputs.project)}/roles/${String(args.inputs.roleId)}`;
           break;
         case "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication":
-          state.aud = "a".repeat(64);
+          // Distinct per application, so a test can tell the owner AUD from the guests' AUD.
+          state.aud = args.name === "preview-guests" ? "b".repeat(64) : "a".repeat(64);
           break;
         case "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken":
           state.clientId = "client-id.access";
@@ -526,6 +527,11 @@ describe("previews (P1-11)", () => {
     const service = one("gcp:cloudrunv2/service:Service", "numu-know-web-preview");
     const guard = (service.inputs.template as { containers: Array<{ name: string; envs: Array<{ name: string; value: string }> }> }).containers.find((x) => x.name === "guard")!;
     expect(guard.envs.map((e) => e.name)).not.toContain("GUEST_ACCESS_AUD");
+    // The guard trusts the owner application's AUD only, never the guests'.
+    const aud = guard.envs.find((e) => e.name === "ACCESS_AUD")!.value;
+    expect(aud).toBe("a".repeat(64));
+    expect(aud).not.toContain("b".repeat(64));
+    expect(guests.inputs.autoRedirectToIdentity).toBe(true);
   });
 
   it("points ship.<zone> at GitHub Pages, DNS only (never proxied through the preview Worker or Access)", () => {
