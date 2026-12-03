@@ -39,6 +39,16 @@ export function dispatchRepoRunsCondition(r: DispatchRepo, bucket: string): stri
   return objectPrefix(bucket, `${r.name}/`);
 }
 
+/**
+ * Runs bucket, read only: the run archives above, plus this repo's review archives, which a fix round reads its
+ * findings from (ADR-0027). Those are keyed by the lowercased name, so a repo whose name has capitals needs the extra
+ * prefix; for an all-lowercase name it's already covered and the condition is unchanged.
+ */
+export function dispatchRepoRunsReadCondition(r: DispatchRepo, bucket: string): string {
+  const runs = dispatchRepoRunsCondition(r, bucket);
+  return r.name === r.name.toLowerCase() ? runs : `${runs} || ${reviewRepoRunsCondition(r, bucket)}`;
+}
+
 export interface RepoGrantInputs {
   kind: "dispatch" | "review";
   repo: DispatchRepo;
@@ -80,7 +90,7 @@ export function createRepoBucketGrants({ kind, repo, member, control, runs, cont
       bucket: runs.name,
       role: "roles/storage.objectViewer",
       member,
-      condition: { title: `dispatch-${repo.id}-runs`, expression },
+      condition: { title: `dispatch-${repo.id}-runs`, expression: runs.name.apply((b) => dispatchRepoRunsReadCondition(repo, b)) },
     });
   } else {
     new gcp.storage.BucketIAMMember(n("runs-create"), {

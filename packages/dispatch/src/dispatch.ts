@@ -6,7 +6,17 @@
 // The agent never runs in the job: it runs in the Managed Agents sandbox and returns a bundle.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gate, parseFactoryYaml, validateFactoryConfig, type FactoryConfig, type GateEvent, type Profile, type Registry } from "@globalhost/core";
+import {
+  FIX_REVIEW_LABEL,
+  gate,
+  parseFactoryYaml,
+  validateFactoryConfig,
+  type FactoryConfig,
+  type FixRound,
+  type GateEvent,
+  type Profile,
+  type Registry,
+} from "@globalhost/core";
 import {
   GitHubReader,
   RunNotStartedError,
@@ -25,6 +35,7 @@ import { z } from "zod";
 import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, type AccessToken } from "./gcp.js";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { CommentSchema, GitHubClient, GitHubError, PUBLISH_PERMISSIONS, installationToken, latestMarker, listComments } from "./github.js";
+import { checkFixRound } from "./fix-review.js";
 import { githubSnapshot, profileRunSettings } from "./profile-settings.js";
 import { runProvenance } from "./provenance.js";
 import { LABELS, publish } from "./publish.js";
@@ -90,8 +101,19 @@ const EventSchema = z.object({
   comment: z.object({ id: z.number().int(), body: z.string().nullable() }).optional(),
 });
 
+/** pull_request_target `labeled`: an owner's factory:fix-review (ADR-0027). The dispatch job re-reads all of it. */
+const PrLabelEventSchema = z.object({
+  action: z.string(),
+  sender: z.object({ id: z.number().int(), type: z.string() }),
+  label: z.object({ name: z.string() }).optional(),
+  pull_request: z.object({
+    number: z.number().int().positive(),
+    head: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
+  }),
+});
+
 export interface GateOutputs {
-  action: "ignore" | "start" | "resume";
+  action: "ignore" | "start" | "resume" | "fix-review";
   role?: "planner" | "builder";
   issue?: number;
   pr?: number;
@@ -103,9 +125,30 @@ export async function gateStep(deps: DispatchDeps): Promise<GateOutputs> {
   const { env } = deps;
   const repo = RepoSlug.parse(need(env, "GITHUB_REPOSITORY"));
   const eventName = need(env, "GITHUB_EVENT_NAME");
-  const event = EventSchema.parse(JSON.parse(await readFile(need(env, "GITHUB_EVENT_PATH"), "utf8")));
+  const rawEvent: unknown = JSON.parse(await readFile(need(env, "GITHUB_EVENT_PATH"), "utf8"));
   const gh = new GitHubClient(need(env, "GITHUB_TOKEN"), deps.fetchImpl);
 
+  if (eventName === "pull_request_target") {
+    const e = PrLabelEventSchema.safeParse(rawEvent);
+    if (!e.success || e.data.action !== "labeled" || !e.data.label) return { action: "ignore", reason: "not a PR label event" };
+    const prEvent: GateEvent = {
+      kind: "pr-label",
+      label: e.data.label.name,
+      sender: e.data.sender,
+      pullRequest: { number: e.data.pull_request.number, headRef: e.data.pull_request.head.ref, headRepoIsBase: e.data.pull_request.head.repo?.full_name === repo },
+    };
+    let prConfig: FactoryConfig;
+    try {
+      prConfig = await loadConfig(gh, repo, deps.registry);
+    } catch (err) {
+      return { action: "ignore", reason: (err as Error).message };
+    }
+    const d = gate(prEvent, prConfig.owners.map((o) => o.id));
+    if (d.action !== "fix-review") return { action: "ignore", reason: d.action === "ignore" ? d.reason : "unexpected gate decision" };
+    return { action: "fix-review", role: "builder", issue: d.issue, pr: d.pullRequest };
+  }
+
+  const event = EventSchema.parse(rawEvent);
   let gateEvent: GateEvent;
   if (eventName === "issues" && event.label) {
     gateEvent = { kind: "label", label: event.label.name, senderId: event.sender.id, issue: event.issue.number, isPullRequest: event.issue.pull_request !== undefined };
@@ -134,6 +177,7 @@ export async function gateStep(deps: DispatchDeps): Promise<GateOutputs> {
   const decision = gate(gateEvent, config.owners.map((o) => o.id));
   if (decision.action === "ignore") return { action: "ignore", reason: decision.reason };
   if (decision.action === "start") return { action: "start", role: decision.role, issue: decision.issue };
+  if (decision.action === "fix-review") return { action: "ignore", reason: "fix rounds come from PR label events only" };
   if (decision.role === "planner") return { action: "resume", role: "planner", issue: decision.issue, comment: event.comment!.id };
   return { action: "resume", role: "builder", issue: decision.issue, pr: decision.pullRequest, comment: event.comment!.id };
 }
@@ -166,24 +210,33 @@ const intEnv = (env: Env, name: string): number | undefined => {
  * the issue or PR with a link to the Actions run and labels the issue factory:failed, then rethrows so the job fails.
  */
 export async function dispatchStep(deps: DispatchDeps): Promise<RunRecord | undefined> {
-  const onError: { report?: (err: unknown) => Promise<void> } = {};
+  const hooks: DispatchHooks = {};
   try {
-    return await runDispatch(deps, onError);
+    return await runDispatch(deps, hooks);
   } catch (err) {
-    await onError.report?.(err).catch(() => undefined);
+    await hooks.report?.(err).catch(() => undefined);
     throw err;
+  } finally {
+    // A fix round's label is removed however the job ends (ran, refused or failed), so the owner can apply it again.
+    await hooks.cleanup?.().catch((err: unknown) => deps.log(`couldn't remove ${FIX_REVIEW_LABEL}: ${(err as Error).message}`));
   }
 }
 
-async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown) => Promise<void> }): Promise<RunRecord | undefined> {
+interface DispatchHooks {
+  report?: (err: unknown) => Promise<void>;
+  cleanup?: () => Promise<void>;
+}
+
+async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<RunRecord | undefined> {
   const { env, log } = deps;
   const repo = RepoSlug.parse(need(env, "GITHUB_REPOSITORY"));
   const action = need(env, "GLOBALHOST_ACTION");
   const role = need(env, "GLOBALHOST_ROLE");
   const issue = intEnv(env, "GLOBALHOST_ISSUE");
-  if ((action !== "start" && action !== "resume") || (role !== "planner" && role !== "builder") || !issue) {
+  if ((action !== "start" && action !== "resume" && action !== "fix-review") || (role !== "planner" && role !== "builder") || !issue) {
     throw new Error("bad gate outputs");
   }
+  if (action === "fix-review" && role !== "builder") throw new Error("bad gate outputs");
   const reader = new GitHubClient(need(env, "GITHUB_TOKEN"), deps.fetchImpl);
   const config = await loadConfig(reader, repo, deps.registry);
   const ownerIds = config.owners.map((o) => o.id);
@@ -209,7 +262,18 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     return undefined;
   };
 
-  const pr = action === "resume" ? intEnv(env, "GLOBALHOST_PR") : undefined;
+  const pr = action === "resume" || action === "fix-review" ? intEnv(env, "GLOBALHOST_PR") : undefined;
+  if (action === "fix-review") {
+    if (!pr) throw new Error("fix round without a PR");
+    onError.cleanup = async () => {
+      const { gh } = await writer();
+      try {
+        await gh.request("DELETE", `/repos/${repo}/issues/${pr}/labels/${encodeURIComponent(FIX_REVIEW_LABEL)}`);
+      } catch (err) {
+        if (!(err instanceof GitHubError && err.status === 404)) throw err;
+      }
+    };
+  }
   const target = pr ?? issue;
   onError.report = async () => {
     // Only fixed text and the run link: error messages can carry API responses, so they stay in the Actions log.
@@ -233,6 +297,30 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
   let approvedPlan: string | undefined;
   let earlierTainted = false;
   let commentViaApp = false;
+  let fixLabelViaApp = false;
+  let fixRound: FixRound | undefined;
+  if (action === "fix-review") {
+    // An owner's factory:fix-review (ADR-0027): one builder round on the structured findings of the review of the head.
+    const check = await checkFixRound({
+      gh: reader,
+      store: new ObjectStore(gcpToken, deps.fetchImpl),
+      repo,
+      pr: pr!,
+      issue,
+      ownerIds,
+      botLogin,
+      defaultBranch: config.git.defaultBranch,
+      log,
+    });
+    if (!check.ok) return refuse(target, `\`${FIX_REVIEW_LABEL}\`: ${check.reason}`);
+    fixRound = check.round;
+    fixLabelViaApp = check.labelViaApp;
+    log(`fix-review: ${fixRound.findings.length} finding(s) from review ${check.reviewId} of ${check.headSha.slice(0, 12)}`);
+    const prev = latestMarker(await listComments(reader, repo, target), botLogin, "builder");
+    if (!prev) return refuse(target, `\`${FIX_REVIEW_LABEL}\`: no earlier builder session found on this PR, so there's nothing to resume.`);
+    resumeFrom = { session: prev.marker.session, costUsd: prev.marker.costUsd };
+    earlierTainted = prev.marker.tainted === true;
+  }
   if (action === "start" && role === "builder") {
     try {
       await reader.request("GET", `/repos/${repo}/branches/${encodeURIComponent(branch)}`);
@@ -274,6 +362,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     ownerIds,
     startLabel: action === "start" ? (role === "planner" ? LABELS.plan : LABELS.build) : undefined,
     commentViaApp,
+    labelViaApp: fixLabelViaApp,
     earlierTainted,
   });
   if (provenance.viaOwnerApp) log(`provenance: tainted (${provenance.sources.join(", ")})`);
@@ -304,7 +393,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     // never had a session gives it back.
     const hold = await control.holdDispatchRun(repo, runId, config.limits.perRunUsd);
     const session = resumeFrom
-      ? resumeRun({ sessionId: resumeFrom.session, feedback: feedback!, addBudgetUsd: config.limits.perRunUsd, timeoutMinutes: config.limits.perRunMinutes, outDir, toolchain: settings.toolchain }, runDeps)
+      ? resumeRun({ sessionId: resumeFrom.session, ...(fixRound ? { fixReview: fixRound } : { feedback: feedback! }), addBudgetUsd:config.limits.perRunUsd, timeoutMinutes: config.limits.perRunMinutes, outDir, toolchain: settings.toolchain }, runDeps)
       : startRun(
           {
             runId,
@@ -333,6 +422,8 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
     await control.recordSpend(repo, record.runId, Math.max(0, record.costUsd - (resumeFrom?.costUsd ?? 0)), hold);
     record.provenance = provenance;
     await writeFile(join(outDir, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
+    // What a fix round passed the builder, for audit next to the turn it drove.
+    if (fixRound) await writeFile(join(outDir, "fix-review.json"), `${JSON.stringify(fixRound, null, 2)}\n`);
     await archive(new ObjectStore(gcpToken, deps.fetchImpl), repo, record, outDir);
 
     const issueInfo = await reader.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ title: z.string() }));
@@ -351,7 +442,7 @@ async function runDispatch(deps: DispatchDeps, onError: { report?: (err: unknown
   }
 }
 
-const ARCHIVED = ["run.json", "report.json", "plan.md", "result.bundle"];
+const ARCHIVED = ["run.json", "report.json", "plan.md", "result.bundle", "fix-review.json"];
 
 async function archive(store: ObjectStore, repo: string, record: RunRecord, outDir: string): Promise<void> {
   for (const name of ARCHIVED) {

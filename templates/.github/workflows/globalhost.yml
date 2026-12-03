@@ -1,6 +1,7 @@
 # globalhost dispatcher (rendered into product repos by `globalhost install`; ARCHITECTURE §2.3).
-# Only an owner's factory:plan / factory:build label, an owner's comment on a factory/* PR, or an owner's
-# reply on a planned issue starts work. Owners are matched by immutable user ID from factory.yaml on the default branch.
+# Only an owner's factory:plan / factory:build label, an owner's comment on a factory/* PR, an owner's reply on a
+# planned issue, or an owner's factory:fix-review on a factory/* PR (one builder round on the review's findings,
+# ADR-0027) starts work. Owners are matched by immutable user ID from factory.yaml on the default branch.
 # Repo variables (identifiers, not secrets): ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_FEDERATION_RULE_ID,
 # ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_WORKSPACE_ID, GLOBALHOST_WIF_PROVIDER, GLOBALHOST_DISPATCH_SA (unset under per-repository
 # principals: the job then federates as its own repository; ADR-0022 §3),
@@ -15,13 +16,12 @@ on:
   # commenter's user ID against owners, and the agent runs in the Managed Agents sandbox.
   issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
+  # An owner's factory:fix-review on a factory PR. Same reasoning: the workflow and action come from the default branch, no
+  # job checks out PR code, the gate matches the labeler's user ID, and the dispatch job re-reads the label's history.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [labeled]
 
 permissions: {}
-
-# One run per issue or PR at a time; a second trigger waits rather than racing the first.
-concurrency:
-  group: globalhost-${{ github.event.issue.number }}
-  cancel-in-progress: false
 
 jobs:
   gate:
@@ -32,6 +32,8 @@ jobs:
           && (github.event.issue.pull_request
               || contains(github.event.issue.labels.*.name, 'factory:planned')
               || contains(github.event.issue.labels.*.name, 'factory:blocked')))
+      || (github.event_name == 'pull_request_target' && github.event.label.name == 'factory:fix-review'
+          && github.event.sender.type == 'User')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -54,7 +56,12 @@ jobs:
 
   dispatch:
     needs: gate
-    if: needs.gate.outputs.action == 'start' || needs.gate.outputs.action == 'resume'
+    if: needs.gate.outputs.action == 'start' || needs.gate.outputs.action == 'resume' || needs.gate.outputs.action == 'fix-review'
+    # One run per issue or PR at a time; a second trigger waits rather than racing the first. On this job, not the
+    # workflow, so the runs every other PR label or comment starts (gated out) never queue in, or displace from, the group.
+    concurrency:
+      group: globalhost-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     # perRunMinutes is at most 180; the rest is setup and publishing.
     timeout-minutes: 200

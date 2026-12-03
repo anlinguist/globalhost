@@ -11,6 +11,7 @@ import {
   parseReviewOutput,
   ToolchainSchema,
   toolchainProblems,
+  type FixRound,
   type RepoSnapshot,
   type ReviewOutput,
   type ReviewOutputIssue,
@@ -38,8 +39,10 @@ import {
   SCREENSHOT_MOUNT_DIR,
   buildAssessTaskMessage,
   buildFeedbackMessage,
+  buildFixReviewMessage,
   buildReviewTaskMessage,
   buildTaskMessage,
+  type SteeringComment,
 } from "./prompt.js";
 import {
   AgentReportSchema,
@@ -151,7 +154,10 @@ export interface StartSpec {
 
 export interface ResumeSpec {
   sessionId: string;
-  feedback: string;
+  /** Owner feedback from a PR or issue comment. Exactly one of `feedback` and `fixReview`. */
+  feedback?: string;
+  /** A fix round (ADR-0027): a builder session's next turn on a review's structured findings only. */
+  fixReview?: FixRound;
   /** Added on top of what the session has spent so far. */
   addBudgetUsd: number;
   timeoutMinutes: number;
@@ -447,8 +453,12 @@ export interface ReviewSpec {
   headSha: string;
   /** The PR's base branch. Must be the repo's default branch: factory PRs never target anything else. */
   baseBranch: string;
-  /** The issue the PR implements (factory/issue-<n>); its title and body are the spec, fenced. Comments are not passed. */
+  /** The issue the PR implements (factory/issue-<n>); its title and body are the spec, fenced. Its comments are not passed. */
   issue?: number;
+  /** The approved plan (the planner's comment the build followed), part of the spec (fenced). */
+  approvedPlan?: string;
+  /** The owner's steering comments on the PR, part of the spec (fenced; ADR-0027). Non-owners' are dropped by the prompt too. */
+  steering?: readonly SteeringComment[];
   /** PR title and description (builder-written; fenced). */
   prTitle?: string;
   prBody?: string;
@@ -725,6 +735,8 @@ async function reviewWithMounts(
           ownerIds,
           issue,
           prTitle: spec.prTitle,
+          approvedPlan: spec.approvedPlan,
+          steering: spec.steering,
           prBody: spec.prBody,
           ciSummary: spec.ciSummary,
           screenshots: shots.mounts.map((s) => ({ name: s.name, label: s.label })),
@@ -819,6 +831,13 @@ export async function resumeRun(spec: ResumeSpec, deps: RunDeps): Promise<RunRec
   const repoSlug = meta[META.repo] ?? "";
   const issueNumber = Number(meta[META.issue]);
   const baseSha = meta[META.base] ?? "";
+  if ((spec.feedback === undefined) === (spec.fixReview === undefined)) throw new Error("resume needs exactly one of feedback and fixReview");
+  if (spec.fixReview && role !== "builder") throw new Error(`a fix round resumes a builder session, not a ${role}`);
+  const branch = role === "builder" ? branchFor(issueNumber) : undefined;
+  // Built before anything else is done, so a bad fix round fails before cloning or raising the budget.
+  const message = spec.fixReview
+    ? buildFixReviewMessage({ branch, baseSha }, spec.fixReview)
+    : buildFeedbackMessage({ role, branch, baseSha }, spec.feedback!);
 
   const repo = await deps.github.repo(repoSlug);
   // A fresh clone of the default branch; the original base is an ancestor unless history was rewritten.
@@ -828,7 +847,6 @@ export async function resumeRun(spec: ResumeSpec, deps: RunDeps): Promise<RunRec
     const budgetUsd = session.costCents / 100 + spec.addBudgetUsd;
     await deps.api.setBudget(spec.sessionId, budgetUsd * 100);
     const priorMessages = await countMessages(deps.api, spec.sessionId);
-    const branch = role === "builder" ? branchFor(issueNumber) : undefined;
     deps.log(`resuming ${spec.sessionId} (turn ${priorMessages + 1}, budget now $${budgetUsd.toFixed(2)})`);
     // The same versions as the first turn: resolved at the stored base (in the fresh clone unless history was rewritten).
     const preProblems: string[] = [];
@@ -841,7 +859,7 @@ export async function resumeRun(spec: ResumeSpec, deps: RunDeps): Promise<RunRec
       sessionId: spec.sessionId,
       bundle,
       model: meta[META.model] ?? "",
-      message: buildFeedbackMessage({ role, branch, baseSha }, spec.feedback),
+      message,
       priorMessages,
       budgetUsd,
       timeoutMinutes: spec.timeoutMinutes,

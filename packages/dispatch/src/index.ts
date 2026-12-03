@@ -3,6 +3,7 @@ export * from "./cleanup.js";
 export * from "./cleanup-step.js";
 export * from "./closing-keywords.js";
 export * from "./dispatch.js";
+export * from "./fix-review.js";
 export * from "./gcp.js";
 export * from "./github.js";
 export * from "./metrics.js";

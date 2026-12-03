@@ -188,6 +188,7 @@ export const CommentSchema = z.object({
   id: z.number().int(),
   body: z.string().nullable(),
   user: z.object({ login: z.string(), id: z.number().int(), type: z.string() }),
+  created_at: z.string().optional(),
   /** Set when the comment was made with an App's user-to-server token (e.g. the globalhost-owner MCP server). */
   performed_via_github_app: z.object({ slug: z.string().optional() }).nullable().optional(),
 });

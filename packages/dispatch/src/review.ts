@@ -44,7 +44,18 @@ import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken } from "./github.js";
 import { githubSnapshot, profileRunSettings, type RunSettings } from "./profile-settings.js";
 import { decideReview, REVIEW_LABEL, type ReviewTarget } from "./review-gate.js";
-import { INPUTS_TIMEOUT_MS, readCiScreenshots, readCiSummary, readDiff, UNKNOWN_PATCH_ID, type CiSummary, type DiffInfo, type Screenshots } from "./review-inputs.js";
+import {
+  INPUTS_TIMEOUT_MS,
+  readCiScreenshots,
+  readCiSummary,
+  readDiff,
+  readReviewSpec,
+  UNKNOWN_PATCH_ID,
+  type CiSummary,
+  type DiffInfo,
+  type ReviewSpecInputs,
+  type Screenshots,
+} from "./review-inputs.js";
 import { clearFindingsOutsideDiff, scanReviewInputs } from "./review-harness.js";
 import { postReview, renderReviewBody } from "./review-post.js";
 
@@ -303,6 +314,8 @@ interface InputsRecord {
   screenshotProblems: string[];
   /** The overall input deadline cut reading CI logs or screenshots short. */
   inputsDeadlineReached: boolean;
+  /** Which comments the reviewer got as spec besides the issue (ADR-0027); their text is on GitHub. */
+  spec: { approvedPlanCommentId: number | null; steeringCommentIds: number[] };
   taint: ReviewRecord["taint"];
   /** Findings whose file is outside the diff: the harness cleared file and line. */
   outsideDiff: { index: number; file: string }[];
@@ -330,6 +343,7 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   let settle = true;
   let primary: unknown;
   let taint: ReviewRecord["taint"] = { tainted: false, reasons: [] };
+  let spec: ReviewSpecInputs = { steering: [] };
 
   try {
     const reserved = await control.reserveReview(head, runId, { perRun: limits.reviewPerRunUsd, perPr: limits.reviewPerPrUsd, dailyUsd: limits.dailyUsd });
@@ -352,6 +366,10 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
         env.GITHUB_TOKEN,
       );
       diff = await readDiff(bundle.bareDir, bundle.mergeBaseSha, bundle.headSha);
+      // The rest of the spec (ADR-0027): the approved plan and the owner's steering on the PR. Without them the
+      // reviewer judges against the issue alone and reports scope the owner asked for as a mismatch.
+      spec = await readReviewSpec(reader, head.repo, target, c.ownerIds, c.botLogin);
+      if (spec.steering.some((s) => s.viaApp)) taint = { tainted: true, reasons: [...taint.reasons, "steering-via-owner-app"] };
       // One deadline across CI logs and the screenshot artifact; past it, the review goes ahead with what was read.
       const inputsSignal = AbortSignal.timeout(INPUTS_TIMEOUT_MS);
       ci = await readCiSummary(reader, head.repo, target.ciRunId, inputsSignal).catch((err: unknown) => {
@@ -369,6 +387,7 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
         diff,
         prTitle: target.pull.title,
         prBody: target.pull.body ?? "",
+        approvedPlan: spec.approvedPlan,
         ciSummary: ci?.text,
         screenshotLabels: shots.files.map((f) => f.label),
       });
@@ -394,6 +413,8 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
             issue: target.issue,
             prTitle: target.pull.title,
             prBody: target.pull.body ?? "",
+            ...(spec.approvedPlan ? { approvedPlan: spec.approvedPlan } : {}),
+            steering: spec.steering.map((s) => s.comment),
             ciSummary: ci?.text,
             screenshots: shots.files,
             budgetUsd: limits.reviewPerRunUsd,
@@ -466,6 +487,10 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
       screenshots: (shots?.files ?? []).map((s) => ({ label: s.label })),
       screenshotProblems: shots?.problems ?? [],
       inputsDeadlineReached: ci?.deadlineReached === true || (shots?.problems ?? []).some((p) => p.startsWith("input deadline")),
+      spec: {
+        approvedPlanCommentId: spec.approvedPlanCommentId ?? null,
+        steeringCommentIds: spec.steering.map((s) => s.id),
+      },
       taint,
       outsideDiff: [...outsideDiff].map((index) => ({ index, file: run!.output!.findings[index]!.file! })),
       timeoutMinutes,

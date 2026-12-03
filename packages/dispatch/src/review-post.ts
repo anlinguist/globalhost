@@ -162,11 +162,26 @@ export const MAX_REVIEW_PAGES = 30;
  * page; if the PR has more reviews than MAX_REVIEW_PAGES can hold, it throws rather than risk posting a duplicate.
  */
 export async function findPostedReview(gh: GitHubClient, repo: string, pr: number, sha: string, botLogin: string): Promise<number | null> {
+  return (await findPostedReviewMarker(gh, repo, pr, sha, botLogin))?.id ?? null;
+}
+
+/**
+ * findPostedReview with the review's marker: which run's record it shows. The marker only locates the archived
+ * record; verdicts and findings are read from GCS, never from the review body (ADR-0015 §3).
+ */
+export async function findPostedReviewMarker(
+  gh: GitHubClient,
+  repo: string,
+  pr: number,
+  sha: string,
+  botLogin: string,
+): Promise<{ id: number; marker: ReviewMarker } | null> {
   for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
     const batch = await gh.request("GET", `/repos/${repo}/pulls/${pr}/reviews?per_page=100&page=${page}`, undefined, ReviewListSchema);
     for (const r of batch) {
       if (r.user?.type !== "Bot" || r.user.login !== botLogin) continue;
-      if (parseReviewMarker(r.body)?.sha === sha) return r.id;
+      const marker = parseReviewMarker(r.body);
+      if (marker?.sha === sha) return { id: r.id, marker };
     }
     if (batch.length < 100) return null;
   }

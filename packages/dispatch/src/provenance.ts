@@ -30,6 +30,8 @@ export interface ProvenanceInput {
   startLabel?: string;
   /** For a resume: whether the steering comment was made through an App (from its API read). */
   commentViaApp?: boolean;
+  /** For a fix round: whether the owner's `factory:fix-review` was applied through an App (from its API read). */
+  labelViaApp?: boolean;
   /** Earlier runs in the chain (the plan a build follows, the session a resume continues) that were tainted. */
   earlierTainted?: boolean;
 }
@@ -48,6 +50,7 @@ export async function runProvenance(gh: GitHubClient, input: ProvenanceInput): P
     else if (label.viaApp) sources.add("label");
   }
   if (input.commentViaApp) sources.add("comment");
+  if (input.labelViaApp) sources.add("label");
   if (input.earlierTainted) sources.add("earlier-run");
   const list = [...sources].sort();
   return { viaOwnerApp: list.length > 0, sources: list };

@@ -6,10 +6,12 @@ import { realpath, mkdtemp, writeFile } from "node:fs/promises";
 import { removeTemp } from "@globalhost/runner";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddedLine } from "@globalhost/core";
+import { ownerSteeringComments, type AddedLine } from "@globalhost/core";
+import type { SteeringComment } from "@globalhost/runner";
 import { maskSecrets, stripControlChars } from "@globalhost/sanitize";
 import { z } from "zod";
-import type { GitHubClient } from "./github.js";
+import { latestMarker, listComments, type GitHubClient } from "./github.js";
+import type { ReviewTarget } from "./review-gate.js";
 import { readZip, type ZipLimits } from "./zip.js";
 
 // ---- CI summary ----
@@ -240,6 +242,41 @@ export async function readCiScreenshots(
     await removeTemp(dir);
     throw err;
   }
+}
+
+// ---- The rest of the spec: the approved plan and the owner's steering (ADR-0027) ----
+
+export interface ReviewSpecInputs {
+  /** The planner's latest plan on the issue, marker stripped (agent-written; fenced and scanned). */
+  approvedPlan?: string;
+  approvedPlanCommentId?: number;
+  /** The owner's steering comments on the PR, oldest first. */
+  steering: { id: number; viaApp: boolean; comment: SteeringComment }[];
+}
+
+const RUN_MARKER = /<!-- globalhost:run [^\n]* -->/g;
+
+/**
+ * Reads the spec beyond the issue: the plan the build followed (the factory bot's latest planner comment on the issue,
+ * as the dispatcher picks it when a build starts) and the owner's steering comments on the PR (core
+ * ownerSteeringComments: an owner ID, type User, steering text). The bot's own comments, non-owners' comments, quote
+ * replies and `[no-factory]` comments never become spec.
+ */
+export async function readReviewSpec(
+  gh: GitHubClient,
+  repo: string,
+  target: Pick<ReviewTarget, "pr" | "issue">,
+  ownerIds: readonly number[],
+  botLogin: string,
+): Promise<ReviewSpecInputs> {
+  const steering = ownerSteeringComments(await listComments(gh, repo, target.pr), ownerIds).map((c) => ({
+    id: c.id,
+    viaApp: !!c.performed_via_github_app,
+    comment: { author: { login: c.user.login, id: c.user.id, type: c.user.type }, createdAt: c.created_at ?? "", body: c.body ?? "" },
+  }));
+  const plan = latestMarker(await listComments(gh, repo, target.issue), botLogin, "planner");
+  const approvedPlan = plan?.comment.body?.replace(RUN_MARKER, "").trim();
+  return { steering, ...(approvedPlan ? { approvedPlan, approvedPlanCommentId: plan!.comment.id } : {}) };
 }
 
 // ---- The diff, for the scan and the Finding.file check ----
