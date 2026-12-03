@@ -69,8 +69,8 @@ config:
       defaultBranch: main
   # Whose pull_request events get preview credentials: the owner (anlinguist) and the factory App's bot user.
   globalhost-factory:previewActorIds: ["47403803", "350478808"]
-  # Published by access-guard-image.yml on main (2b285c9); change only by PR.
-  globalhost-factory:accessGuardImage: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/access-guard@sha256:f7cd43a34fddba959dfe61ab14997545b9ecdcc6b91c0c57dffba6bfa11630e5
+  # Published by access-guard-image.yml on main (5d9daf1, the #95 merge); change only by PR.
+  globalhost-factory:accessGuardImage: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/access-guard@sha256:e88b4b477484e06c67c5acb5d0d5393f0df8fe656524771b36585bd274000a88
   # Published by token-broker-image.yml on main (1e2fee0); change only by PR. ADR-0022 §2 rollout step 3.
   globalhost-factory:tokenBroker:
     image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/token-broker@sha256:6c456050a079918c9cf333f1731a65c16326b0ad68fac9b492efc5c56b7d0eac
@@ -95,5 +95,13 @@ config:
       - secure: v1:okgXoKawcm7Zye0r:InMb428O4NfU1a2vau1nult5vH38MPvYeccxHdz5/+aLs7rg6w==
     otpIdentityProviderId:
       secure: v1:naU/idkJQd7pUxCM:doXh+6sAjR5DDU2G5fXgv81AydG+q/+E6Os1Tr1bEuJpK8y7tmPteEgVKP7BVOAvA2SsyA==
+  globalhost-factory:shipPasskeys:
+    - id: 9jURnfGhC0QB9tBtgg-lHEsq2iQ
+      jwk:
+        kty: EC
+        crv: P-256
+        x: tYzcWvbftLUjQpnwcu6goUCBsCyJHJpgJBhj6TKerGU
+        "y": KxPK-3P9eHABTe1AEwVZFFqu279DfL_ObEZB1CmDq98
+  globalhost-factory:previewSharing: router
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=
