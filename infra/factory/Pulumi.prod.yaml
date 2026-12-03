@@ -102,8 +102,9 @@ config:
         crv: P-256
         x: tYzcWvbftLUjQpnwcu6goUCBsCyJHJpgJBhj6TKerGU
         "y": KxPK-3P9eHABTe1AEwVZFFqu279DfL_ObEZB1CmDq98
-  globalhost-factory:previewSharing: router
+  globalhost-factory:previewSharing: on
   globalhost-factory:previewSeatToken:
     secure: v1:4Zt4CkbrZN3zEAmq:tXWzgX0KNkhcNbJ4jSpT0BI0SQU9CxlES/Cb+m5l1dDTPfn5udgf3SDIdgy1NJAl9lMYAcCDbVqLKcA5VCEVmgan3lyY
+  globalhost-factory:previewSeatCleanup: apply
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=
