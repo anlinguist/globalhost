@@ -36,6 +36,8 @@ const FACTORY_BRANCH = /^factory\/issue-([1-9][0-9]{0,9})$/;
  * tolerated; `globalhost:` in prose, or any other HTML comment, still steers.
  */
 const MACHINE_RECORD = /<!--\s*globalhost:/i;
+/** True when a comment body holds a machine record, which the gate never treats as a steer. Writers share this. */
+export const isMachineRecord = (body: string): boolean => MACHINE_RECORD.test(body);
 
 export function gate(event: GateEvent, ownerIds: readonly number[]): GateDecision {
   const owner = ownerIds.includes(event.senderId);
@@ -52,7 +54,7 @@ export function gate(event: GateEvent, ownerIds: readonly number[]): GateDecisio
   if (body === "" || body.startsWith(">") || body.toLowerCase().includes("[no-factory]")) {
     return { action: "ignore", reason: "comment opted out of steering" };
   }
-  if (MACHINE_RECORD.test(body)) return { action: "ignore", reason: "comment is a factory machine record" };
+  if (isMachineRecord(body)) return { action: "ignore", reason: "comment is a factory machine record" };
   if (!event.pullRequest) {
     // On an issue: only a reply to a plan (or to the planner's questions) does anything.
     if (!event.issue || !event.issue.labels.some((l) => (REPLAN_LABELS as readonly string[]).includes(l))) {

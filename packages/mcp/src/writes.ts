@@ -15,6 +15,7 @@
 //   6. the shared write budget (30 an hour, in the Durable Object, §8);
 //   7. exactly one GitHub write.
 // Results are fixed text with numbers only: nothing GitHub returns, and none of the input text, is echoed.
+import { isMachineRecord } from "@globalhost/core";
 import { z } from "zod";
 import { FACTORY_BRANCH, readFactoryYaml, type ProductInfo } from "./factory.js";
 import { GitHubReader, IssueSchema, PullSchema, TokenExpiredError } from "./github.js";
@@ -78,7 +79,7 @@ export const WRITE_TOOLS = [
   {
     name: "steer",
     title: "Steer",
-    description: "Comment on a factory issue or PR as the owner: a reply to a plan revises it, a comment on a factory PR redirects the builder.",
+    description: "Comment on a factory issue or PR as the owner: a reply to a plan revises it, a comment on a factory PR redirects the builder. A body holding a factory record marker (<!-- globalhost: ... -->) is refused, since the factory ignores it.",
     inputSchema: {
       type: "object",
       properties: { repo: REPO_SCHEMA, number: NUMBER_SCHEMA, body: { type: "string", minLength: 1, maxLength: 8000 } },
@@ -261,6 +262,11 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
     }
     case "steer": {
       const number = args.number as number;
+      // The trust gate never steers on a body holding a machine record (`<!-- globalhost:`), so posting one would
+      // report success while no builder starts. Refuse it before the write, with the same definition.
+      if (isMachineRecord(args.body as string)) {
+        throw new WriteRefused("machine_record", "That steer contains a factory record marker (<!-- globalhost: ... -->), which the factory ignores, so it would never reach the builder. Nothing was changed; resend it without the marker.");
+      }
       const kind = await assertFactoryItem(gh, repo, number, ctx.cfg.botLogin);
       await spendWrite(ctx);
       await gh.send("POST", `/repos/${repo}/issues/${number}/comments`, { body: defang(args.body as string) }, Ok);

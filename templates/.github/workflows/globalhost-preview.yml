@@ -158,6 +158,8 @@ jobs:
             --container app --image "$IMAGE" --command "" --args "" \
             --set-env-vars "FIREBASE_PROJECT_ID=${DEV_PROJECT}"
       - name: Allow sign-in from the owner and guest hosts (Firebase Auth, dev project)
+        # bash, not the default: GitHub then adds pipefail, so a failed GET can't feed a PATCH.
+        shell: bash
         env:
           TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
@@ -315,6 +317,8 @@ jobs:
             gcloud run services update-traffic "$SERVICE" --project "$DEV_PROJECT" --region "$REGION" --quiet --remove-tags "pr-${PR}"
           fi
       - name: Remove the owner and guest authorized domains
+        # bash, not the default: GitHub then adds pipefail, so a failed GET can't feed a PATCH.
+        shell: bash
         env:
           TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |

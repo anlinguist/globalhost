@@ -15,7 +15,7 @@ import { prFromDomain } from "../src/cleanup.js";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const text = readFileSync(`${root}templates/.github/workflows/globalhost-preview.yml`, "utf8");
 
-const Step = z.object({ name: z.string().optional(), run: z.string().optional() }).loose();
+const Step = z.object({ name: z.string().optional(), run: z.string().optional(), shell: z.string().optional() }).loose();
 const Workflow = z.object({
   env: z.object({ DEV_PROJECT: z.string(), HOST_PREFIX: z.string(), ZONE: z.string() }).loose(),
   jobs: z.record(z.string(), z.object({ steps: z.array(Step) }).loose()),
@@ -24,10 +24,24 @@ const workflow = Workflow.parse(parseYaml(text));
 const { DEV_PROJECT, HOST_PREFIX, ZONE } = workflow.env;
 const [PRODUCT, PART] = [HOST_PREFIX.slice(0, HOST_PREFIX.lastIndexOf("-")), HOST_PREFIX.slice(HOST_PREFIX.lastIndexOf("-") + 1)];
 
-function script(job: string, name: RegExp): string {
+/**
+ * The bash flags GitHub uses for a step's `shell:` (no workflow `defaults:` here): unset is `bash -e {0}`,
+ * `bash` is `bash --noprofile --norc -eo pipefail {0}`. The steps run under exactly what production runs.
+ */
+function githubBashFlags(shell: string | undefined): string[] {
+  if (shell === undefined) return ["-e"];
+  if (shell === "bash") return ["-e", "-o", "pipefail"];
+  throw new Error(`unexpected shell: ${shell}`);
+}
+
+interface Script {
+  body: string;
+  shell: string | undefined;
+}
+function script(job: string, name: RegExp): Script {
   const steps = workflow.jobs[job]!.steps.filter((s) => s.name !== undefined && name.test(s.name));
   expect(steps).toHaveLength(1);
-  return steps[0]!.run!;
+  return { body: steps[0]!.run!, shell: steps[0]!.shell };
 }
 const DEPLOY = script("deploy", /authorized|sign-in/i);
 const TEARDOWN = script("teardown", /authorized domain/i);
@@ -43,7 +57,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ "$patch" = 1 ]; then printf '%s' "$body" > "$WORK/patched"; else cat "$WORK/config.json"; fi
+if [ "$patch" = 1 ]; then printf '%s' "$body" > "$WORK/patched"; exit 0; fi
+if [ -n "\${FAIL_GET:-}" ]; then printf '%s' "$FAIL_GET"; exit 22; fi
+cat "$WORK/config.json"
 `;
 
 let work: string;
@@ -54,9 +70,9 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-function run(body: string, pr: number, config: unknown, env: Record<string, string> = {}): { domains: string[]; calls: string[]; stdout: string } {
+function run(step: Script, pr: number, config: unknown, env: Record<string, string> = {}): { domains: string[]; calls: string[]; stdout: string } {
   writeFileSync(join(work, "config.json"), JSON.stringify(config));
-  const stdout = execFileSync("bash", ["-e", "-o", "pipefail", "-c", body], {
+  const stdout = execFileSync("bash", [...githubBashFlags(step.shell), "-c", step.body], {
     env: { PATH: `${work}:${process.env.PATH}`, WORK: work, PR: String(pr), TOKEN: "tok", DEV_PROJECT, HOST_PREFIX, ZONE, ...env },
     encoding: "utf8",
   });
@@ -80,6 +96,22 @@ describe("globalhost-preview.yml template", () => {
   it("names hosts the nightly cleanup recognizes, owner and guest", () => {
     expect(prFromDomain(owner(58), PRODUCT, PART)).toBe(58);
     expect(prFromDomain(guest(58), PRODUCT, PART)).toBe(58);
+  });
+
+  it("runs both domain steps with pipefail in production (`shell: bash`), and the tests under the same flags", () => {
+    expect(DEPLOY.shell).toBe("bash");
+    expect(TEARDOWN.shell).toBe("bash");
+    expect(githubBashFlags(undefined)).toEqual(["-e"]);
+  });
+
+  // curl -f exits non-zero on an HTTP error; whatever it printed must never reach the PATCH. Without pipefail the
+  // pipeline's status is jq's, so an error body that parses as a config (or a filter added after jq) would be written.
+  it.each([
+    ["deploy", () => DEPLOY],
+    ["teardown", () => TEARDOWN],
+  ])("%s writes nothing when the GET fails, even if its body parses", (_name, step) => {
+    expect(() => run(step(), 58, { authorizedDomains: LIVE }, { FAIL_GET: JSON.stringify({ authorizedDomains: [] }) })).toThrow();
+    expect(() => readFileSync(join(work, "patched"))).toThrow();
   });
 
   describe("deploy", () => {

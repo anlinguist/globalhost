@@ -29,8 +29,8 @@ ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules 
    - Its ingress requires a valid Cloudflare Access JWT for the owner, verified like `access-guard` (ADR-0016), plus an `Origin` check for `app.globalhost.ai`.
 4. **The backend holds the owner's grant only as long as the GitHub token behind it.**
    - G.Host connects to the ADR-0021 server as a pre-registered client, and consent happens in the owner's browser with the passkey.
-   - The grant's refresh lifetime is 8 hours, matching the GitHub token. It's encrypted with a Cloud KMS key that only `sa:globalhost-ghost` can use and stored in Secret Manager.
-   - After 8 hours G.Host asks the owner to reconnect, one passkey tap.
+   - ~~The grant's refresh lifetime is 8 hours, matching the GitHub token.~~ (Superseded 2026-12-03: refresh lifetime follows ADR-0021; see the note.) It's encrypted with a Cloud KMS key that only `sa:globalhost-ghost` can use and stored in Secret Manager.
+   - ~~After 8 hours G.Host asks the owner to reconnect, one passkey tap.~~ (Superseded 2026-12-03: no 8-hour reconnect; see the note.)
 5. **Passkeys work from the PWA.** `mcp.globalhost.ai` serves a WebAuthn related-origins file listing `app.globalhost.ai`, so the PWA can prompt for the same passkey. Where a browser doesn't support that, the PWA opens the MCP server's confirmation page instead.
 
 ### Harness, connectors and untrusted text
@@ -62,7 +62,7 @@ ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules 
 
 ### Note (2026-12-03): what changed since
 
-- **No 8-hour reconnect (supersedes §4's 8-hour lifetime).** ADR-0021's "Token storage" amendment (#106) has the MCP server keep GitHub's refresh token and renew the owner's user token itself. The GitHub token behind a grant no longer ends after 8 hours, so G.Host doesn't ask the owner to reconnect every 8 hours; it signs in again only when the server reports the chain broken or revoked (ADR-0021 lists when). The grant's own lifetime and its KMS-sealed storage are unchanged.
+- **No 8-hour reconnect (supersedes §4's second and third grant bullets).** ADR-0021's "Token storage" amendment (#106) has the MCP server keep GitHub's refresh token and renew the owner's user token itself. The GitHub token behind a grant no longer ends after 8 hours, so G.Host doesn't ask the owner to reconnect every 8 hours; it signs in again only when the server reports the chain broken or revoked (ADR-0021 lists when). The grant's refresh lifetime follows ADR-0021 (7-day refresh tokens), no longer 8 hours; its KMS-sealed storage is unchanged.
 - **Ship and share passkeys stay on `ship.globalhost.ai` (supersedes §5 for those two).** Ship and share confirmations use the ship passkey (RP ID `ship.globalhost.ai`, ADR-0025 §4) on the static ship page, which publishes no WebAuthn related-origins file and never will: no other origin, the G.Host app included, may prompt for that passkey (ADR-0026 §3, stage-3 note). §5's related-origins file on `mcp.globalhost.ai` may still serve the MCP server's own consent passkey.
 - **Requests and approvals happen inside the G.Host app (owner, 2026-12-03).** The owner wants to make ship and share requests, and approve them, without leaving the app. Until a later ADR decides on an in-app approval card, the app presents an approval as the ship page (`ship.globalhost.ai`, or its `/share/` page) in an in-app sheet. The page stays the only thing that asks for the ship passkey, and it depends on nothing from the app that opened it.
 
