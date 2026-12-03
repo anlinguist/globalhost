@@ -133,7 +133,11 @@ export function rewriteSetCookie(value: string): string | undefined {
 
 function upstreamRequestHeaders(req: IncomingMessage): string[] {
   const headers = filterRaw(req.rawHeaders, connectionTokens(req.headers.connection), (lower, value) => {
-    if (lower.startsWith(RESERVED_PREFIX) || lower.startsWith(ACCESS_HEADER_PREFIX) || lower === "x-forwarded-host") return undefined;
+    // CGI-style stacks (WSGI, Rack, PHP) map `X_Globalhost_Share` and `X-Globalhost-Share` to the same variable, so
+    // underscore spellings of the reserved names are dropped too: a guest must not be able to pose as the owner to an
+    // app that trusts `HTTP_CF_ACCESS_AUTHENTICATED_USER_EMAIL`.
+    const name = lower.replace(/_/g, "-");
+    if (name.startsWith(RESERVED_PREFIX) || name.startsWith(ACCESS_HEADER_PREFIX) || name === "x-forwarded-host") return undefined;
     if (lower === "cookie") return stripAccessCookie(value);
     return value;
   });

@@ -22,7 +22,7 @@ export const SHARE_HOP_PREFIX = "globalhost-share-hop:v1";
  * Latest `exp` accepted, in seconds from now. The router signs `now + 60`; anything
  * much later is a router bug or a forged lifetime, so it's refused rather than trusted.
  */
-export const MAX_HOP_LIFETIME_SECONDS = 300;
+export const MAX_HOP_LIFETIME_SECONDS = 120;
 const MAX_HEADER_LENGTH = 1024;
 const MAX_EMAIL_LENGTH = 254;
 const ED25519_SIGNATURE_BYTES = 64;

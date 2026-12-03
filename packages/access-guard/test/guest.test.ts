@@ -159,6 +159,21 @@ describe("guest path: rejected", () => {
   it("a hop with a different email", () => expectRejected(guestHeaders(hop(HOST, "someone@example.com")), "guest_email_mismatch"));
   it("a hop signed by another key", () => expectRejected(guestHeaders(hop(HOST, GUEST, NOW + 60, otherHopKeys.privateKey)), "guest_bad_hop_signature"));
   it("an expired hop", () => expectRejected(guestHeaders(hop(HOST, GUEST, NOW - 60)), "guest_hop_expired"));
+  it("never passes underscore spellings of reserved headers to the app (CGI maps them to the same variable)", async () => {
+    const res = await request({
+      ...guestHeaders(hop(HOST, GUEST, NOW + 60)),
+      x_globalhost_share: "forged",
+      cf_access_authenticated_user_email: "owner@example.com",
+      X_Forwarded_Host: "evil.example",
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    const names = Object.keys(seen[0]!.headers).map((k) => k.toLowerCase().replace(/_/g, "-"));
+    expect(names.filter((n) => n.startsWith("x-globalhost-") || n.startsWith("cf-access-"))).toEqual([]);
+    expect(seen[0]!.rawHeaders.join("\n")).not.toContain("evil.example");
+    expect(seen[0]!.rawHeaders.join("\n")).not.toContain("forged");
+  });
+
   it("a hop too far in the future", () => expectRejected(guestHeaders(hop(HOST, GUEST, NOW + MAX_HOP_LIFETIME_SECONDS + 1)), "guest_hop_too_far"));
   it("a Host with a port", () => expectRejected({ ...guestHeaders(), host: `${HOST}:443` }, "guest_bad_host"));
   it("a guest JWT without an email claim", () => expectRejected(guestHeaders(hop(), guestJwt({ email: undefined })), "guest_no_email"));

@@ -29,7 +29,7 @@ Closed unless both `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY` are set; with n
 - the token has a non-empty string `email` claim;
 - exactly one `X-Globalhost-Share` header, exactly `v1.<base64url email>.<exp>.<base64url signature>`: canonical unpadded base64url, the email printable ASCII (at most 254 characters), `exp` decimal Unix seconds with no sign or leading zero, a 64-byte signature, nothing else;
 - exactly one `Host`, a bare DNS name (no port: Cloud Run and the router send none), compared lowercased;
-- `exp` hasn't passed (60 s skew, as for the JWT) and is at most 300 s ahead (the router signs now + 60);
+- `exp` hasn't passed (60 s skew, as for the JWT) and is at most 120 s ahead (the router signs now + 60; the margin is for router clock skew);
 - the signature is Ed25519, under `SHARE_HOP_PUBLIC_KEY`, over the UTF-8 text `shareHopMessage(host, email, exp)`: the lines `globalhost-share-hop:v1`, the lowercased `Host`, the header's email and `exp`, joined by `\n` with no trailing newline. The preview router signs the same message for the `pr-<n>---<service host>` it calls, so a hop for one revision fails on every other (another PR, the untagged URL, another service). `packages/preview-router` keeps an import-free copy of `shareHopMessage` that must match;
 - the header's email equals the token's, both lowercased (A-Z only, so no Unicode folding).
 
