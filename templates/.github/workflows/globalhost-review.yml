@@ -8,7 +8,8 @@
 # principals, where the job federates as its own repository, ADR-0022 §3), GLOBALHOST_APP_ID,
 # GLOBALHOST_APP_SLUG, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_WORKSPACE_ID, and the review's own Anthropic federation
 # rule: ANTHROPIC_REVIEW_FEDERATION_RULE_ID, ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID. Optional: GLOBALHOST_TOKEN_BROKER_URL (when set,
-# the review-scoped App token comes from the token broker for this job's OIDC token instead of from the App key; ADR-0022).
+# the review-scoped App token comes from the token broker for this job's OIDC token instead of from the App key; ADR-0022) and
+# GLOBALHOST_NOTIFY_URL (when set, a posted review is pushed to the owner's phone; ADR-0027).
 name: globalhost-review
 
 on:
@@ -93,7 +94,7 @@ jobs:
       issues: read # the factory issue (the PR's spec)
       pull-requests: read
       actions: read # CI jobs, log tails and the `smoke` artifact
-      id-token: write # WIF: GCP as the review identity, Anthropic via the review's own federation rule, the token broker
+      id-token: write # WIF: GCP as the review identity, Anthropic via the review's own federation rule, the token broker, notifications
     steps:
       # The review's deadline is this job's start plus its timeout (packages/dispatch README, "Timeouts"). A step
       # output rather than the job environment file, so nothing later in the job can be changed through it.
@@ -114,6 +115,7 @@ jobs:
           GLOBALHOST_APP_ID: ${{ vars.GLOBALHOST_APP_ID }}
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
           GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
+          GLOBALHOST_NOTIFY_URL: ${{ vars.GLOBALHOST_NOTIFY_URL }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_REVIEW_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID }}

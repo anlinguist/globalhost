@@ -45,6 +45,7 @@ import { z } from "zod";
 import { loadConfig, type Env } from "./dispatch.js";
 import { gcloudAccessToken, type AccessToken } from "./gcp.js";
 import { GitHubClient, GitHubError, listComments } from "./github.js";
+import { notifyOwner, releaseNotifications } from "./notify.js";
 import { LABELS, removeLabel } from "./publish.js";
 
 /** The identity behind a workflow's GITHUB_TOKEN; only its comments are edited. */
@@ -477,5 +478,9 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   }
 
   const outcome = succeeded ? "succeeded" : failed ? "failed" : pending ? "pending" : "unverified";
+  // Push notifications (ADR-0027): nothing unless GLOBALHOST_NOTIFY_URL is set.
+  for (const note of releaseNotifications(outcome, pulls.map((p) => p.number))) {
+    await notifyOwner(note, { env, log, notifications: config.notifications, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  }
   return { outcome, parts, pulls: pulls.map((p) => p.number), closedIssues };
 }

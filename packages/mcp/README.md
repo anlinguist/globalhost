@@ -1,6 +1,6 @@
 # @globalhost/mcp
 
-The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way, and `new_product`/`start_product` (ADR-0023, P25-07), which start a new product from a template repo the owner creates with GitHub's own button.
+The owner's phone surface (ADR-0021): a remote MCP server on a Cloudflare Worker at `mcp.globalhost.ai`. Claude's apps (web, desktop, mobile) add it once as a custom connector. It has read tools (`products`, `inbox`, `item`, `status`; P25-02) and write tools (`file_idea`, `plan`, `build`, `steer`, `discard`; P25-03), `ship` (P25-04), which only returns a link to the static ship page (`ship.globalhost.ai`, ADR-0025 §4) that the owner completes with their ship passkey, `share_preview`/`revoke_share` (ADR-0026), which share a PR's preview with a guest the same way, and `new_product`/`start_product` (ADR-0023, P25-07), which start a new product from a template repo the owner creates with GitHub's own button. It also pushes fixed-text notifications to the owner's phone when factory workflows report a plan, a PR, a review or a failure (ADR-0027, "Push notifications").
 
 The server acts as the owner on GitHub through the `globalhost-owner` App's user-to-server token, so its own auth stands in for Cloudflare Access, which MCP clients can't pass.
 
@@ -205,6 +205,27 @@ Both write the mirror first. If that fails, `state.json` isn't touched. If a res
 
 The budget-pause function writes the mirror before `state.json`, retrying. If the mirror can't be written, it leaves `state.json` alone and throws, so Pub/Sub retries the event.
 
+### Push notifications (ADR-0027)
+
+The Worker pushes a notification to the owner's registered devices when a factory workflow says a plan is ready, the agent has a question, a factory PR opened or got new commits (a new preview), a review was posted, a run failed, or a release was confirmed or failed.
+
+```
+dispatcher / reviewer / observer job ──POST /notify, Bearer <GitHub OIDC token, aud globalhost-notify>──▶ Worker
+   { v: 1, kind, number, verdict? }        token checked: GitHub's key, repo id in NOTIFY_REPOS, owner, default branch,
+                                           factory workflow file, its event, environment and kinds, jti once
+                                                       │
+                                                       ▼ fixed template + repo name + number + github.com link
+                                           Web Push (RFC 8291 aes128gcm, VAPID) ──▶ Apple / Google / Mozilla ──▶ phone
+```
+
+- **The page:** `https://mcp.globalhost.ai/app/` is installable (manifest and service worker, both scoped to `/app/`). On iPhone, add it to the home screen and open it from there; iOS delivers Web Push only to home-screen apps. Turn on asks for notification permission and subscribes; Confirm with passkey registers the device with the server's own passkey (the `/setup` one, RP ID `mcp.globalhost.ai`), bound to that exact subscription. A test notification follows. Turn off forgets this device.
+- **Text:** fixed templates only (core `notificationFor`): for example "Plan ready · numu-know #57" / "The planner posted a plan on issue #57. Apply factory:build, or reply to revise it." The request can't carry text: an unknown field is refused. Links are built by the Worker and the service worker opens only `https://github.com/` links.
+- **Tiers:** the sender skips a kind whose `factory.yaml` `notifications` tier is `none`. `digest` is sent at once until digests exist.
+- **Devices:** at most 10; a new one past that replaces the oldest. A push service's 404/410 deletes the device.
+- **Limits:** 60 notifications per repo per hour; refused `/notify` calls 30 a minute per IP; registration 20 requests per 10 minutes per IP.
+- **Switches:** `PUSH_NOTIFY` must be exactly `on` and `VAPID_PRIVATE_KEY` valid, or `/notify` answers 503 before reading the token and registration is refused. Repos send only when their `GLOBALHOST_NOTIFY_URL` variable is set. `POST /admin/push-clear` forgets every device.
+- **Logs:** kind, repo, number, counts and refusal reasons. Never the token.
+
 ## Owner setup
 
 All of this is outward-facing, so the owner does it. Nothing here is a secret value.
@@ -261,6 +282,26 @@ The page publishes no `/.well-known/webauthn` (related origins) file, and must n
 - no factory App may hold the `pages` permission: the token broker refuses to grant it and the App manifest never requests it;
 - if globalhost is ever onboarded to itself, add `ship-page/**` to its immutable paths.
 
+## Push notifications: rollout
+
+Nothing is sent until every step is done. Each is the owner's, since it's a secret, a deploy or a repo setting.
+
+1. **Set the VAPID key.** From `packages/mcp`, this generates a P-256 key and pipes it straight into the secret, so it's never printed or saved:
+   ```
+   node -e 'const k=require("node:crypto").generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({format:"jwk"});process.stdout.write(JSON.stringify(k))' | npx wrangler@4.162.0 secret put VAPID_PRIVATE_KEY
+   ```
+   Replacing it later makes every device register again.
+2. **Turn it on:** in `wrangler.jsonc`, set `PUSH_NOTIFY` to `"on"`. Check `NOTIFY_REPOS` lists each product repo by GitHub repository ID with its default branch (`gh api repos/<owner>/<repo> --jq .id`). Then `pnpm build` at the repo root and `npx wrangler@4.162.0 deploy` here.
+3. **Register the phone:** open `https://mcp.globalhost.ai/app/` in Safari, Share, Add to Home Screen, open G.Host from the home screen, tap Turn on notifications, allow them, then Confirm with passkey. A test notification ("Notifications are on") should arrive within seconds. Repeat on any other device.
+4. **Update each product repo's workflows** from `templates/.github/workflows/` (`globalhost.yml`, `globalhost-review.yml`, `globalhost-release.yml`). They pass `GLOBALHOST_NOTIFY_URL` through to the steps. Merge that PR yourself. A `gce-vm-pull` product's release workflow is unchanged, so its releases aren't announced yet (ADR-0027, Consequences).
+5. **Enable it per repo:** set the repository variable `GLOBALHOST_NOTIFY_URL` to `https://mcp.globalhost.ai` (Settings → Secrets and variables → Actions → Variables). Unset it to stop that repo's notifications.
+6. **Check:** the next plan, PR or review in that repo produces a notification, and its job log shows `notify: <kind> #<n>: HTTP 200`. A `403` means the job's token didn't match `NOTIFY_REPOS` or the workflow table (ADR-0027 §3); the Worker's log has the reason.
+
+**Turning it off:** set `PUSH_NOTIFY` to `"off"` and deploy (nothing is sent; devices stay registered), unset a repo's `GLOBALHOST_NOTIFY_URL`, or forget every device:
+```
+curl -X POST -H "Authorization: Bearer $ADMIN_SECRET" https://mcp.globalhost.ai/admin/push-clear
+```
+
 ## Revoke everything
 
 ```
@@ -277,4 +318,4 @@ This revokes every grant and deletes the stored GitHub tokens. Then it deletes t
 pnpm --filter @globalhost/mcp build typecheck test
 ```
 
-Tests run in Node with an in-memory Durable Object, a fake GitHub (hand-written fixtures in `test/fixtures/`), and a software passkey that produces real ES256 WebAuthn responses for SimpleWebAuthn to verify. `test/ship-page.test.ts` and `test/ship.test.ts` load the ship page's own `ship-page/ship-core.js` as-is, to hold its challenge to core's and drive a confirmation from the page through this Worker to the ship action's verifier. They make no network calls. The review and run markers in the fixtures are rendered by `@globalhost/dispatch`, so a change to those formats breaks these tests.
+Tests run in Node with an in-memory Durable Object, a fake GitHub (hand-written fixtures in `test/fixtures/`), and a software passkey that produces real ES256 WebAuthn responses for SimpleWebAuthn to verify. `test/ship-page.test.ts` and `test/ship.test.ts` load the ship page's own `ship-page/ship-core.js` as-is, to hold its challenge to core's and drive a confirmation from the page through this Worker to the ship action's verifier. They make no network calls. The review and run markers in the fixtures are rendered by `@globalhost/dispatch`, so a change to those formats breaks these tests. `test/webpush.test.ts` reproduces RFC 8291's example message byte for byte and decrypts pushes the way a browser does (`test/push-helpers.ts`, written independently of the encryptor); `test/notify.test.ts` signs GitHub-shaped OIDC tokens with a test RSA key served as a fake JWKS.

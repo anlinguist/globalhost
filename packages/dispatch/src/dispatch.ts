@@ -36,6 +36,7 @@ import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { CommentSchema, GitHubClient, GitHubError, PUBLISH_PERMISSIONS, installationToken, latestMarker, listComments } from "./github.js";
 import { checkFixRound } from "./fix-review.js";
+import { notifyOwner, publishNotification } from "./notify.js";
 import { githubSnapshot, profileRunSettings } from "./profile-settings.js";
 import { runProvenance } from "./provenance.js";
 import { LABELS, publish } from "./publish.js";
@@ -275,14 +276,21 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     };
   }
   const target = pr ?? issue;
+  // Push notifications (ADR-0027): nothing unless GLOBALHOST_NOTIFY_URL is set.
+  const notifyOpts = { env, log, notifications: config.notifications, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) };
   onError.report = async () => {
     // Only fixed text and the run link: error messages can carry API responses, so they stay in the Actions log.
-    const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${githubIdEnv(env, "GITHUB_RUN_ID")}`;
-    const { gh } = await writer();
-    await gh.request("POST", `/repos/${repo}/issues/${target}/comments`, {
-      body: `**globalhost:** the ${role} run stopped on a factory error (not the agent's). Details are in the [Actions run](${runUrl}).`,
-    });
-    await gh.request("POST", `/repos/${repo}/issues/${issue}/labels`, { labels: [LABELS.failed] });
+    try {
+      const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${githubIdEnv(env, "GITHUB_RUN_ID")}`;
+      const { gh } = await writer();
+      await gh.request("POST", `/repos/${repo}/issues/${target}/comments`, {
+        body: `**globalhost:** the ${role} run stopped on a factory error (not the agent's). Details are in the [Actions run](${runUrl}).`,
+      });
+      await gh.request("POST", `/repos/${repo}/issues/${issue}/labels`, { labels: [LABELS.failed] });
+    } finally {
+      // Even when GitHub couldn't take the comment (the token broker down, say), the owner hears about it.
+      await notifyOwner({ v: 1, kind: "run_failed", number: target }, notifyOpts);
+    }
   };
   if (await control.paused()) return refuse(target, "the factory is paused, so nothing ran. The owner restarts it with `globalhost resume` (run locally with gcloud access to the factory project), then re-applies the label or comments again.");
   const spent = await control.spentTodayUsd(repo);
@@ -432,6 +440,8 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
       const { gh, token } = await writer();
       const result = await publish({ gh, pushToken: token, repo, issue, issueTitle: issueInfo.title, config, record, outDir, base, pullRequest: pr, log });
       log(`published: ${result.outcome}${result.pullRequest ? ` (#${result.pullRequest})` : ""}`);
+      const note = publishNotification(result, { issue, target, steering: pr !== undefined });
+      if (note) await notifyOwner(note, notifyOpts);
       return record;
     } finally {
       // Never throws: a leftover temp dir mustn't turn a published run into a failure.

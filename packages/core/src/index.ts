@@ -366,3 +366,15 @@ export {
   type TestsFirstPhase,
   type TestsFirstReport,
 } from "./tests-first.js";
+export {
+  NOTIFY_AUDIENCE,
+  NOTIFY_KINDS,
+  NOTIFY_WORKFLOWS,
+  notificationFor,
+  NotifyRequestSchema,
+  notifyTier,
+  type Notification,
+  type NotifyKind,
+  type NotifyRequest,
+  type NotifyTier,
+} from "./notify.js";

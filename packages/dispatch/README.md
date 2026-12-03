@@ -77,6 +77,17 @@ For an open same-repo `factory/issue-<n>` PR against the default branch it posts
 
 **Failures** of the dispatcher itself (sign-in, API or harness errors) are reported on the issue or PR with a link to the Actions run, and the issue is labeled `factory:failed`; the error text stays in the run log.
 
+**Push notifications** (ADR-0027, `notify.ts`): off unless the repo variable `GLOBALHOST_NOTIFY_URL` is set (a plain https origin, `https://mcp.globalhost.ai`); the installed workflows pass it through. When set, after the step has written to GitHub, it POSTs `{ v: 1, kind, number, verdict? }` to `<url>/notify` with a fresh GitHub OIDC token (audience `globalhost-notify`, so the job needs `id-token: write`):
+
+| Step | Kind |
+|---|---|
+| run, after publishing | `plan_ready` (issue), `blocked`, `pr_opened` or `pr_updated` (steering), `run_failed` (failed or rejected by the path policy) |
+| run, factory error | `run_failed`, after the failure comment |
+| review, after posting | `review_posted` with the verdict |
+| observe | `deployed` or `deploy_failed` per merged PR (at most 3); nothing while pending or unverified. Not yet for `gce-vm-pull` releases, whose `observe` job has no `id-token` |
+
+Refusals (paused, budget, busy slot) send nothing: they answer the owner's own action. A kind whose `factory.yaml` `notifications` tier is `none` isn't sent. Never text: the Worker writes the words. A notification never fails a step: an error is one log line with the HTTP status or the error's name, and nothing is retried.
+
 **Refusals** are posted as a comment, and nothing runs. They happen when:
 - the factory is paused;
 - today's per-repo spend plus `perRunUsd` would exceed `dailyUsd`;

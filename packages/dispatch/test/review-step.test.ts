@@ -844,3 +844,30 @@ describe("reviewStep: an owner's factory:review", () => {
     expect(new Set(seen)).toEqual(new Set(["Bearer review-app-token"]));
   });
 });
+
+describe("reviewStep: push notifications (ADR-0027)", () => {
+  const ON = { GLOBALHOST_NOTIFY_URL: "https://mcp.example", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "b" };
+
+  it("announces a posted review with its verdict and nothing else, after posting it", async () => {
+    const s = setup({ start: stubRun(output()).fn, env: ON });
+    const sent: unknown[] = [];
+    const base = s.cloud.fetch;
+    s.deps.fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
+      if (String(input) === "https://mcp.example/notify") sent.push(JSON.parse(String(init.body)));
+      return base(input, init);
+    }) as typeof fetch;
+    s.cloud.raw.set("GET https://oidc.example/token?audience=globalhost-notify", () => Response.json({ value: "oidc" }));
+    s.cloud.raw.set("POST https://mcp.example/notify", () => Response.json({ sent: 1, failed: 0, removed: 0 }));
+    const out = await reviewStep(s.deps);
+    expect(out).toMatchObject({ outcome: "reviewed", posted: expect.any(Number) });
+    expect(sent).toEqual([{ v: 1, kind: "review_posted", number: PR, verdict: "pass" }]);
+    const paths = s.cloud.calls.map((c) => c.path);
+    expect(paths.findIndex((p) => /\/pulls\/\d+\/reviews$/.test(p))).toBeLessThan(paths.indexOf("https://mcp.example/notify"));
+  });
+
+  it("sends nothing without GLOBALHOST_NOTIFY_URL", async () => {
+    const s = setup({ start: stubRun(output()).fn });
+    await reviewStep(s.deps);
+    expect(s.cloud.calls.some((c) => c.path.includes("notify"))).toBe(false);
+  });
+});

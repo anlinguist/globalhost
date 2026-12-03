@@ -8,6 +8,9 @@
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
 //   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
 //   /share/confirm                               the share page's passkey POST, same rules (ADR-0026 §3)
+//   /app/, /app/push/*                           the installable notifications page and device registration (ADR-0027)
+//   /notify                                      a factory workflow's notification request, GitHub OIDC (ADR-0027 §3)
+//   /admin/push-clear                            admin: forget every push subscription
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
 import { handleMcp } from "./mcp.js";
@@ -25,6 +28,9 @@ import {
   token,
   type Ctx,
 } from "./oauth.js";
+import { MemoryLimiter } from "./limiter.js";
+import { notifyIngest } from "./notify.js";
+import { appIcon, appManifest, appPage, appServiceWorker, pushClear, pushOptions, pushRegister, pushUnregister } from "./push.js";
 import { shareConfirm } from "./share.js";
 import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
@@ -32,37 +38,7 @@ import { errorPage } from "./pages.js";
 import { clientIp, defaultLog, json, type Deps, type FetchLike } from "./util.js";
 import { isTrustedClient } from "./config.js";
 
-/**
- * Per-IP fixed-window counter in isolate memory (best effort: each isolate has its own). Bounded in size, so a
- * flood of distinct IPs can't grow it without limit.
- */
-export class MemoryLimiter {
-  private readonly hits = new Map<string, { window: number; count: number }>();
-  constructor(
-    private readonly limit: number,
-    private readonly windowMs: number,
-    private readonly maxKeys = 5000,
-  ) {}
-
-  exhausted(key: string, now: number): boolean {
-    const h = this.hits.get(key);
-    return !!h && h.window === Math.floor(now / this.windowMs) && h.count >= this.limit;
-  }
-
-  hit(key: string, now: number): void {
-    const window = Math.floor(now / this.windowMs);
-    const h = this.hits.get(key);
-    if (h && h.window === window) h.count++;
-    else {
-      if (this.hits.size >= this.maxKeys) this.hits.clear();
-      this.hits.set(key, { window, count: 1 });
-    }
-  }
-
-  reset(): void {
-    this.hits.clear();
-  }
-}
+export { MemoryLimiter };
 
 /** Unauthenticated /mcp requests: 30 a minute per IP. */
 export const unauthLimiter = new MemoryLimiter(30, 60_000);
@@ -167,6 +143,27 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       // The share page's passkey POST (ADR-0026 §3): the same origin and CORS rules as /ship/confirm.
       if (m === "OPTIONS") return shipPreflight(ctx, req, "share");
       return m === "POST" ? shareConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
+    // Push notifications (ADR-0027). Same-origin pages and POSTs only: no CORS anywhere here.
+    case "/app":
+      return new Response(null, { status: 308, headers: { location: "/app/", "cache-control": "no-store" } });
+    case "/app/":
+      return m === "GET" ? appPage(ctx) : methodNotAllowed("GET");
+    case "/app/manifest.webmanifest":
+      return m === "GET" ? appManifest() : methodNotAllowed("GET");
+    case "/app/sw.js":
+      return m === "GET" ? appServiceWorker() : methodNotAllowed("GET");
+    case "/app/icon.svg":
+      return m === "GET" ? appIcon() : methodNotAllowed("GET");
+    case "/app/push/options":
+      return m === "POST" ? pushOptions(ctx, req) : methodNotAllowed("POST");
+    case "/app/push/register":
+      return m === "POST" ? pushRegister(ctx, req) : methodNotAllowed("POST");
+    case "/app/push/unregister":
+      return m === "POST" ? pushUnregister(ctx, req) : methodNotAllowed("POST");
+    case "/notify":
+      return m === "POST" ? notifyIngest(ctx, req) : methodNotAllowed("POST");
+    case "/admin/push-clear":
+      return m === "POST" ? pushClear(ctx, req) : methodNotAllowed("POST");
     default:
       return notFound();
   }
