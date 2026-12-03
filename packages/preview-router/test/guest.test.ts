@@ -736,10 +736,18 @@ describe("review fixes", () => {
     expect(await decision(env(kv), evalToken({ identity: { email: "Kelly@example.com" } }))).toBe(true);
   });
 
+  it("allows a shared guest with the exact claim set Access sends (no iss), at both steps", async () => {
+    const kv = new FakeKv();
+    await kv.putAll(await passkey.share({ email: "kelly@example.com" }));
+    // The shape the stage-1 probe logged: iat, exp, identity, nonce, aud, request_url. No iss.
+    expect(await decision(env(kv), evalToken({ iss: undefined, identity: { email: "kelly@example.com" } }))).toBe(true);
+  });
+
   it("checks the evaluator call's issuer (L3)", async () => {
     const { e } = await setup();
     expect((await evaluator(e, evalToken({ iss: "https://evil.cloudflareaccess.com" }))).res.status).toBe(400);
-    expect((await evaluator(e, evalToken({ iss: undefined }))).res.status).toBe(400);
+    // Access's evaluation tokens carry no `iss` at all (ADR-0026 §2 gate results): that must still be answered.
+    expect((await evaluator(e, evalToken({ iss: undefined }))).res.status).toBe(200);
   });
 
   it("drops cached verdicts when the passkeys change (L4)", async () => {
