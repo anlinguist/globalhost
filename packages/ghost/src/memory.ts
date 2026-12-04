@@ -38,6 +38,8 @@ export interface PreferenceDiff {
 
 interface Pending extends PreferenceDiff {
   repoId: string;
+  /** The conversation that proposed it: only that conversation can keep it. */
+  conversation: string;
   replaces?: string;
   text: string;
   exp: number;
@@ -93,7 +95,7 @@ export class Memory {
   }
 
   /** A proposal the owner must confirm. Returns the diff the app shows; nothing is stored yet. */
-  async propose(repo: GhostRepo, text: string, replaces: string | undefined): Promise<PreferenceDiff | { error: string }> {
+  async propose(repo: GhostRepo, text: string, replaces: string | undefined, conversation: string): Promise<PreferenceDiff | { error: string }> {
     const { summary } = await this.load(repo);
     const before = (summary?.preferences ?? []).map((p) => p.text);
     const clean = sanitizeUntrusted(text, { maxLength: 300 }).replace(/\s+/g, " ").trim();
@@ -103,15 +105,15 @@ export class Memory {
     if (after.length > MAX_PREFERENCES) return { error: `at most ${MAX_PREFERENCES} preferences per product` };
     for (const [k, p] of this.pending) if (p.exp <= this.now()) this.pending.delete(k);
     const id = randomBytes(12).toString("base64url");
-    const p: Pending = { id, repo: repo.name, repoId: repo.id, before, after, text: clean, exp: this.now() + PENDING_TTL_MS, ...(replaces !== undefined ? { replaces } : {}) };
+    const p: Pending = { id, repo: repo.name, repoId: repo.id, conversation, before, after, text: clean, exp: this.now() + PENDING_TTL_MS, ...(replaces !== undefined ? { replaces } : {}) };
     this.pending.set(id, p);
     return { id, repo: repo.name, before, after };
   }
 
   /** The owner's answer. Applied against the current summary, so a concurrent change isn't lost. */
-  async decide(id: string, keep: boolean, repo: GhostRepo): Promise<"kept" | "dropped" | "unknown" | "conflict"> {
+  async decide(id: string, keep: boolean, repo: GhostRepo, conversation: string): Promise<"kept" | "dropped" | "unknown" | "conflict"> {
     const p = this.pending.get(id);
-    if (!p || p.exp <= this.now() || p.repoId !== repo.id) return "unknown";
+    if (!p || p.exp <= this.now() || p.repoId !== repo.id || p.conversation !== conversation) return "unknown";
     this.pending.delete(id);
     if (!keep) return "dropped";
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -125,8 +127,9 @@ export class Memory {
     return "conflict";
   }
 
-  pendingRepo(id: string): string | undefined {
-    return this.pending.get(id)?.repo;
+  pendingRepo(id: string, conversation: string): string | undefined {
+    const p = this.pending.get(id);
+    return p && p.conversation === conversation ? p.repo : undefined;
   }
 }
 

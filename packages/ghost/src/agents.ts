@@ -106,6 +106,20 @@ export function toEvent(raw: { type: string; id?: unknown } & Record<string, unk
   }
 }
 
+/** Limited networking, no allowed hosts, no package managers, no MCP servers. */
+export function isLockedDown(config: unknown): boolean {
+  const c = config as { type?: unknown; networking?: { type?: unknown; allowed_hosts?: unknown; allow_package_managers?: unknown; allow_mcp_servers?: unknown } } | null;
+  const n = c?.networking;
+  return (
+    c?.type === "cloud" &&
+    n?.type === "limited" &&
+    Array.isArray(n.allowed_hosts) &&
+    n.allowed_hosts.length === 0 &&
+    n.allow_package_managers === false &&
+    n.allow_mcp_servers !== true
+  );
+}
+
 function readSkillDir(dir: string): { path: string; data: Buffer }[] {
   const name = basename(dir);
   const files: { path: string; data: Buffer }[] = [];
@@ -155,7 +169,12 @@ export function sdkGhostApi(client: Anthropic): GhostAgentsApi {
       return { id: c.id, version: c.version };
     },
     async ensureEnvironment() {
-      for await (const e of beta.environments.list()) if (e.name === GHOST_ENVIRONMENT) return e.id;
+      for await (const e of beta.environments.list()) {
+        if (e.name !== GHOST_ENVIRONMENT) continue;
+        // Reuse it only if it is exactly as this code makes it; anything else (changed in the Console, say) is refused.
+        if (!isLockedDown(e.config)) throw new Error("environment globalhost-ghost is not limited with no allowed hosts");
+        return e.id;
+      }
       const e = await beta.environments.create({
         name: GHOST_ENVIRONMENT,
         // Always explicit: omitting networking means unrestricted egress (ADR-0011). G.Host's agent has no tool that

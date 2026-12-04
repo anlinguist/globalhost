@@ -44,6 +44,7 @@ export type ErrorCode =
   | "turn_cap"
   | "token_cap"
   | "daily_cap"
+  | "session_cap"
   | "budget_unreadable"
   | "upstream";
 
@@ -67,6 +68,9 @@ interface Conversation {
   inputTokens: number;
   outputTokens: number;
   counted: boolean;
+  /** What this conversation's hold in the day's ledger allows now (its id is the conversation's id). */
+  grantUsd: number;
+  /** Set synchronously at the start of chat() and confirm(), before any await: one turn at a time. */
   busy: boolean;
   pending: PendingWrite | undefined;
   seen: Set<string>;
@@ -95,8 +99,6 @@ export class Harness {
   private readonly convs = new Map<string, Conversation>();
   private readonly dir: Directory;
   private agent: Promise<{ agent: { id: string; version: number }; environmentId: string }> | undefined;
-  /** Spend that couldn't be written to the ledger; counted against the day until the process ends. */
-  private unrecordedUsd = 0;
 
   constructor(private readonly d: HarnessDeps) {
     this.dir = new Directory(d.cfg.repos);
@@ -120,11 +122,31 @@ export class Harness {
     return this.agent;
   }
 
-  /** What open turns may still spend that isn't recorded yet. */
-  private openHolds(except?: Conversation): number {
-    let held = this.unrecordedUsd;
-    for (const c of this.convs.values()) if (c !== except && c.busy) held += Math.max(0, this.d.cfg.limits.sessionUsd - c.costUsd);
-    return held;
+  /**
+   * Reserves what a turn of `conv` (or of a new conversation, `holdId`) may spend: the session's own cap left, or what
+   * the day has left after every other conversation's hold, in every instance, whichever is less. Sends the error and
+   * returns null when nothing may be spent.
+   */
+  private async reserve(holdId: string, conv: Conversation | undefined, sink: Sink): Promise<number | null> {
+    const left = this.d.cfg.limits.sessionUsd - (conv?.costUsd ?? 0);
+    if (left <= 0.01) {
+      sink({ type: "error", code: "session_cap" });
+      return null;
+    }
+    let grant: number;
+    try {
+      grant = await this.d.budget.reserve(holdId, left);
+    } catch (e) {
+      this.d.log("ERROR", "budget", { reason: e instanceof BudgetError ? e.message : "unknown" });
+      sink({ type: "error", code: "budget_unreadable" });
+      return null;
+    }
+    if (grant <= 0.01) {
+      if (grant > 0) await this.d.budget.release(holdId).catch(() => undefined);
+      sink({ type: "error", code: "daily_cap" });
+      return null;
+    }
+    return grant;
   }
 
   // ---- entry points -------------------------------------------------------------------------------------------------
@@ -139,32 +161,42 @@ export class Harness {
       if (conv.pending) return sink({ type: "error", code: "awaiting_confirmation" });
       if (conv.turns >= L.sessionMaxTurns) return sink({ type: "error", code: "turn_cap" });
       if (conv.inputTokens + conv.outputTokens >= L.sessionMaxTokens) return sink({ type: "error", code: "token_cap" });
+      conv.busy = true;
     }
-    if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
-
-    let remaining: number;
     try {
-      remaining = await this.d.budget.remainingUsd(this.openHolds(conv));
-    } catch (e) {
-      this.d.log("ERROR", "budget", { reason: e instanceof BudgetError ? e.message : "unknown" });
-      return sink({ type: "error", code: "budget_unreadable" });
+      if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
+      const holdId = conv?.id ?? id();
+      const grant = await this.reserve(holdId, conv, sink);
+      if (grant === null) return;
+      if (!conv) {
+        const made = await this.open(holdId, grant, sink);
+        if (!made) {
+          await this.d.budget.release(holdId).catch(() => undefined);
+          return;
+        }
+        conv = made;
+        sink({ type: "conversation", id: conv.id });
+      } else {
+        // The session's server-side cap becomes exactly what was reserved. If it can't be set, nothing runs.
+        try {
+          await this.d.api.setBudget(conv.sessionId, conv.costUsd + grant);
+        } catch {
+          await this.d.budget.release(holdId).catch(() => undefined);
+          return sink({ type: "error", code: "upstream" });
+        }
+      }
+      conv.grantUsd = grant;
+      conv.turns++;
+      conv.toolCalls = 0;
+      conv.lastActive = this.d.now();
+      const c = conv;
+      await this.turn(c, () => this.d.api.sendMessage(c.sessionId, text), sink, true);
+    } finally {
+      if (conv) {
+        conv.busy = false;
+        conv.lastActive = this.d.now();
+      }
     }
-    if (remaining <= 0.01) return sink({ type: "error", code: "daily_cap" });
-
-    if (!conv) {
-      const made = await this.open(Math.min(L.sessionUsd, remaining), sink);
-      if (!made) return;
-      conv = made;
-      sink({ type: "conversation", id: conv.id });
-    } else {
-      // The session's server-side cap: its own cap, or what the day has left, whichever comes first.
-      await this.d.api.setBudget(conv.sessionId, Math.min(L.sessionUsd, conv.costUsd + remaining)).catch(() => undefined);
-    }
-    conv.turns++;
-    conv.toolCalls = 0;
-    conv.lastActive = this.d.now();
-    const c = conv;
-    await this.turn(c, () => this.d.api.sendMessage(c.sessionId, text), sink, true);
   }
 
   /** The owner's answer to a proposed write. Continues the paused turn either way. */
@@ -174,8 +206,27 @@ export class Harness {
     if (conv.busy) return sink({ type: "error", code: "busy" });
     const p = conv.pending;
     if (!p || !same(p.action, action)) return sink({ type: "error", code: "no_such_action" });
-    conv.pending = undefined;
-    conv.lastActive = this.d.now();
+    conv.busy = true;
+    try {
+      // The turn continues, so it is re-reserved and the session's cap set again; without budget the write stays pending.
+      const grant = await this.reserve(conv.id, conv, sink);
+      if (grant === null) return;
+      try {
+        await this.d.api.setBudget(conv.sessionId, conv.costUsd + grant);
+      } catch {
+        return sink({ type: "error", code: "upstream" });
+      }
+      conv.grantUsd = grant;
+      conv.pending = undefined;
+      conv.lastActive = this.d.now();
+      await this.answer(conv, p, approve, sink);
+    } finally {
+      conv.busy = false;
+      conv.lastActive = this.d.now();
+    }
+  }
+
+  private async answer(conv: Conversation, p: PendingWrite, approve: boolean, sink: Sink): Promise<void> {
     let resultText: string;
     let isError: boolean;
     if (!approve) {
@@ -210,12 +261,13 @@ export class Harness {
   async decideMemory(conversationId: string, memoryId: string, keep: boolean): Promise<"kept" | "dropped" | "unknown" | "conflict"> {
     const conv = this.convs.get(conversationId);
     if (!conv) return "unknown";
-    const repoName = this.d.memory.pendingRepo(memoryId);
+    // A proposal belongs to the conversation that made it (and whose taint it was checked against).
+    const repoName = this.d.memory.pendingRepo(memoryId, conv.id);
     const repo = repoName ? this.dir.get(repoName) : undefined;
     if (!repo) return "unknown";
     // A preference is a write too: the taint rule applies when it's kept.
     if (keep && !conv.taint.checkWrite(repo.name).ok) return "conflict";
-    return this.d.memory.decide(memoryId, keep, repo);
+    return this.d.memory.decide(memoryId, keep, repo, conv.id);
   }
 
   async end(conversationId: string): Promise<boolean> {
@@ -238,7 +290,7 @@ export class Harness {
 
   // ---- sessions -----------------------------------------------------------------------------------------------------
 
-  private async open(budgetUsd: number, sink: Sink): Promise<Conversation | undefined> {
+  private async open(convId: string, budgetUsd: number, sink: Sink): Promise<Conversation | undefined> {
     if (this.convs.size >= this.d.cfg.limits.maxConversations) {
       const oldest = [...this.convs.values()].filter((c) => !c.busy).sort((a, b) => a.lastActive - b.lastActive)[0];
       if (!oldest) {
@@ -251,7 +303,7 @@ export class Harness {
       const { agent, environmentId } = await this.ensureAgent();
       const sessionId = await this.d.api.createSession({ agent, environmentId, budgetUsd, title: "G.Host chat", metadata: { globalhost_ghost: "1" } });
       const conv: Conversation = {
-        id: id(),
+        id: convId,
         sessionId,
         taint: new Taint(this.dir),
         turns: 0,
@@ -261,7 +313,8 @@ export class Harness {
         inputTokens: 0,
         outputTokens: 0,
         counted: false,
-        busy: false,
+        grantUsd: budgetUsd,
+        busy: true,
         pending: undefined,
         seen: new Set(),
       };
@@ -277,6 +330,8 @@ export class Harness {
 
   private async close(conv: Conversation): Promise<void> {
     this.convs.delete(conv.id);
+    // A write that awaited Confirm kept a hold; the conversation is over, so is the hold.
+    await this.d.budget.release(conv.id).catch(() => undefined);
     await this.d.api.deleteSession(conv.sessionId).catch(() => this.d.log("WARNING", "session", { step: "delete", outcome: "error" }));
   }
 
@@ -306,7 +361,6 @@ export class Harness {
   }
 
   private async turn(conv: Conversation, kick: () => Promise<void>, sink: Sink, ownerTurn: boolean): Promise<void> {
-    conv.busy = true;
     const deadline = this.d.now() + this.d.cfg.limits.turnSeconds * 1000;
     let stop = "stream_lost";
     const queue: Extract<GhostEvent, { type: "tool_use" }>[] = [];
@@ -354,9 +408,9 @@ export class Harness {
       sink({ type: "error", code: "upstream" });
     } finally {
       clearTimeout(watchdog);
-      conv.busy = false;
       conv.lastActive = this.d.now();
     }
+    // Settled while the conversation is still busy, so its next turn reserves against the settled numbers.
     await this.settle(conv, stop, sink, ownerTurn);
   }
 
@@ -407,7 +461,7 @@ export class Harness {
           await refuse(ok.ok ? "Not a configured product." : ok.text);
           continue;
         }
-        const diff = await this.d.memory.propose(r, String(args.preference), args.replaces as string | undefined).catch(() => ({ error: "memory unavailable" }));
+        const diff = await this.d.memory.propose(r, String(args.preference), args.replaces as string | undefined, conv.id).catch(() => ({ error: "memory unavailable" }));
         if ("error" in diff) {
           await refuse(`Not proposed: ${diff.error}.`);
           continue;
@@ -447,7 +501,7 @@ export class Harness {
       }
 
       if (isReadTool(checked.tool)) {
-        const mcpArgs = checked.tool === "inbox" || checked.tool === "item" ? { ...args, structured: true } : args;
+        const mcpArgs = checked.tool === "inbox" || checked.tool === "item" || checked.tool === "products" ? { ...args, structured: true } : args;
         const o = await this.d.grant.call(checked.tool, mcpArgs);
         if (o.kind !== "ok") {
           const text = outcomeText(o);
@@ -468,30 +522,36 @@ export class Harness {
     return true;
   }
 
-  /** Reads the session's usage back and records the turn's cost against the day. */
+  /**
+   * Reads the session's usage back and settles the turn in the day's ledger: its cost is added and its hold removed,
+   * or, while a write awaits Confirm, shrunk to what the reservation has left.
+   */
   private async settle(conv: Conversation, stop: string, sink: Sink, ownerTurn: boolean): Promise<void> {
-    let todayUsd: number | null = null;
+    let delta: number;
+    let deltaIn = 0;
+    let deltaOut = 0;
     try {
       const u = await this.d.api.retrieve(conv.sessionId);
-      const delta = Math.max(0, u.costUsd - conv.costUsd);
-      const delta_in = Math.max(0, u.inputTokens - conv.inputTokens);
-      const delta_out = Math.max(0, u.outputTokens - conv.outputTokens);
-      conv.costUsd = Math.max(conv.costUsd, u.costUsd);
+      delta = Math.max(0, u.costUsd - conv.costUsd);
+      deltaIn = Math.max(0, u.inputTokens - conv.inputTokens);
+      deltaOut = Math.max(0, u.outputTokens - conv.outputTokens);
       conv.inputTokens = Math.max(conv.inputTokens, u.inputTokens);
       conv.outputTokens = Math.max(conv.outputTokens, u.outputTokens);
-      try {
-        await this.d.budget.record({ usd: delta, turns: ownerTurn ? 1 : 0, sessions: conv.counted ? 0 : 1, inputTokens: delta_in, outputTokens: delta_out });
-        conv.counted = true;
-      } catch {
-        this.unrecordedUsd += delta;
-        this.d.log("ERROR", "budget", { step: "record", outcome: "error" });
-      }
-      todayUsd = (await this.d.budget.today().catch(() => null))?.usdMicros ?? null;
-      if (todayUsd !== null) todayUsd = todayUsd / 1_000_000;
     } catch {
-      // The session can't be read: count its whole cap against the day, so the budget errs toward refusing.
-      this.unrecordedUsd += Math.max(0, this.d.cfg.limits.sessionUsd - conv.costUsd);
-      conv.costUsd = this.d.cfg.limits.sessionUsd;
+      // The session can't be read: count the whole reservation as spent, so the budget errs toward refusing.
+      delta = conv.grantUsd;
+    }
+    conv.costUsd += delta;
+    const keep = stop === "awaiting_confirmation" ? Math.max(0, conv.grantUsd - delta) : 0;
+    conv.grantUsd = keep;
+    let todayUsd: number | null = null;
+    try {
+      const rec = await this.d.budget.settle(conv.id, { usd: delta, turns: ownerTurn ? 1 : 0, sessions: conv.counted ? 0 : 1, inputTokens: deltaIn, outputTokens: deltaOut }, keep);
+      conv.counted = true;
+      todayUsd = rec.usdMicros / 1_000_000;
+    } catch {
+      // The hold stays in the ledger as it was (at least this turn's cost) until it ages out: errs toward refusing.
+      this.d.log("ERROR", "budget", { step: "settle", outcome: "error" });
     }
     if (stop === "budget_reached") sink({ type: "notice", code: "budget_reached", text: "This chat reached its spending cap." });
     this.d.log("INFO", "turn", { stop, owner: ownerTurn });

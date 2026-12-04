@@ -10,7 +10,7 @@ import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js"
 import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
-import { createGhost, ghostLifecycleRules, ghostOn, type GhostPrivateConfig } from "./ghost.js";
+import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, type GhostPrivateConfig } from "./ghost.js";
 import { createPreviews } from "./previews.js";
 import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
@@ -278,6 +278,8 @@ export function createFactory({
       bucket: control.name,
       role: "roles/storage.objectUser", // read/write/delete: state.json, spend, lock objects (CAS via generation match)
       member,
+      // Never G.Host's objects (ADR-0024). createGhost also refuses unless this account doesn't exist (per-repo).
+      ...(ghostOn(config) ? { condition: { title: "not-ghost", expression: control.name.apply(exceptGhostCondition) } } : {}),
     });
     new gcp.storage.BucketIAMMember("gh-dispatch-runs-create", {
       bucket: runs.name,

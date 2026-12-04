@@ -89,13 +89,13 @@ describe("policy", () => {
 });
 
 describe("Managed Agents requests", () => {
-  function client() {
+  function client(environments: unknown[] = []) {
     const seen: { method: string; path: string; body: unknown }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       seen.push({ method: init?.method ?? "GET", path: url.pathname, body });
-      const reply = init?.method === "POST" && url.pathname === "/v1/environments" ? { id: "env_1", name: "globalhost-ghost" } : url.pathname === "/v1/sessions" ? { id: "sesn_1" } : { data: [], next_page: null };
+      const reply = init?.method === "POST" && url.pathname === "/v1/environments" ? { id: "env_1", name: "globalhost-ghost" } : url.pathname === "/v1/sessions" ? { id: "sesn_1" } : url.pathname === "/v1/environments" ? { data: environments, next_page: null } : { data: [], next_page: null };
       return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
     return { api: sdkGhostApi(new Anthropic({ apiKey: "test-key", baseURL: "https://api.anthropic.com", fetch: fetchImpl, maxRetries: 0 })), seen };
@@ -109,6 +109,24 @@ describe("Managed Agents requests", () => {
     const body = seen.at(-1)!.body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["agent", "budget", "environment_id", "metadata", "title"]);
     expect(body.budget).toEqual({ type: "limit", max_list_cost: { amount: "75", currency: "USD" } });
+  });
+
+  it("reuses an existing environment only if it is still locked down", async () => {
+    const locked = { type: "cloud", networking: { type: "limited", allow_package_managers: false, allowed_hosts: [] } };
+    const env = (config: unknown) => ({ id: "env_old", name: "globalhost-ghost", type: "environment", config });
+    expect(await client([env(locked)]).api.ensureEnvironment()).toBe("env_old");
+    for (const config of [
+      { type: "cloud", networking: { type: "unrestricted" } },
+      { ...locked, networking: { ...locked.networking, allowed_hosts: ["evil.example"] } },
+      { ...locked, networking: { ...locked.networking, allow_package_managers: true } },
+      { ...locked, networking: { ...locked.networking, allow_mcp_servers: true } },
+      { type: "cloud" },
+      null,
+    ]) {
+      const { api, seen } = client([env(config)]);
+      await expect(api.ensureEnvironment()).rejects.toThrow("not limited");
+      expect(seen.some((x) => x.method === "POST")).toBe(false);
+    }
   });
 
   it("creates the agent with only custom tools", async () => {

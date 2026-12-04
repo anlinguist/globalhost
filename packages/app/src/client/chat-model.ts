@@ -88,6 +88,7 @@ export const ERROR_TEXT: Record<string, string> = {
   turn_cap: "This chat reached its message limit. Start a new one.",
   token_cap: "This chat reached its length limit. Start a new one.",
   daily_cap: "G.Host reached today's spending limit. It resets at midnight UTC.",
+  session_cap: "This chat reached its spending limit. Start a new one.",
   budget_unreadable: "G.Host couldn't check today's spending, so it isn't answering. Try again shortly.",
   upstream: "Something upstream didn't answer. Try again.",
   offline: "You're offline.",

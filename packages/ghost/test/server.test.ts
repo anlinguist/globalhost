@@ -47,6 +47,7 @@ async function start() {
       confirm: async () => undefined,
       decideMemory: async () => "kept" as const,
       end: async () => true,
+      sweep: async () => void calls.push("sweep"),
     },
     log: silentLogger,
     now: () => NOW * 1000,
@@ -101,7 +102,8 @@ describe("ingress", () => {
     const text = await r.text();
     expect(text).toContain('event: text\ndata: {"type":"text","text":"hello"}\n\n');
     expect(text).toContain("event: done");
-    expect(calls).toEqual(["chat:hi"]);
+    // Idle conversations are swept at the start of every admitted request (the minute timer may not run).
+    expect(calls).toEqual(["sweep", "chat:hi"]);
   });
 
   it("rejects malformed bodies", async () => {

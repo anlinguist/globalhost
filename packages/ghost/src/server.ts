@@ -30,7 +30,7 @@ export interface ServerDeps {
   cfg: Pick<GhostConfig, "appOrigin" | "accessTeam" | "accessAud" | "owners" | "limits">;
   keys: KeySource;
   grant: Pick<McpGrant, "connect" | "callback" | "connected" | "disconnect">;
-  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end">;
+  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end" | "sweep">;
   log: Logger;
   /** Milliseconds. */
   now: () => number;
@@ -126,6 +126,9 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
       d.log("WARNING", "request rejected", { reason: "origin", method });
       return send(res, 403, { error: "forbidden" });
     }
+    // With CPU only during requests (cpuIdle), the minute timer may not run: every owner request also ends idle
+    // conversations first, so an idle one never lingers into, or gets its hold counted by, a new turn.
+    await d.harness.sweep().catch(() => undefined);
 
     try {
       if (method === "GET" && path === "/api/ghost/session") {

@@ -94,6 +94,15 @@ export function exceptGhostMemoryCondition(bucket: string): string {
   return `!resource.name.startsWith("projects/_/buckets/${bucket}/objects/${GHOST_MEMORY_PREFIX}")`;
 }
 
+/**
+ * The condition on a shared read-write grant of globalhost-control while G.Host is on: everything but `ghost/` and
+ * `ghost-state/`, so it can neither read private summaries nor rewrite the usage ledger or the refresh lease.
+ */
+export function exceptGhostCondition(bucket: string): string {
+  const at = (prefix: string) => `resource.name.startsWith("projects/_/buckets/${bucket}/objects/${prefix}")`;
+  return `!(${at(GHOST_MEMORY_PREFIX)} || ${at(GHOST_STATE_PREFIX)})`;
+}
+
 /** Lifecycle rules the control bucket gains while G.Host is on. */
 export function ghostLifecycleRules(on: boolean): gcp.types.input.storage.BucketLifecycleRule[] {
   if (!on) return [];
@@ -112,7 +121,7 @@ export function ghostLogExclusionFilter(): string {
 }
 
 export interface GhostInputs {
-  config: { project: string; region: string; ghost: GhostConfig };
+  config: { project: string; region: string; ghost: GhostConfig; bucketPrincipals: "service-account" | "both" | "per-repo" };
   control: gcp.storage.Bucket;
   afterApis: pulumi.CustomResourceOptions;
   /** Required when on: owner emails and the Access team come from the `cloudflare` secret config. */
@@ -128,6 +137,9 @@ export function createGhost({ config, control, afterApis, access, appAud, ghostP
   if (!ghostOn(config)) return undefined;
   const { project, region } = config;
   if (!access || !appAud) throw new Error("ghost.enabled on needs ghostApp on and the cloudflare config (its Access application and owners)");
+  // The shared dispatch account has read-write on the whole control bucket; with it present, a product repo's job could
+  // read private summaries or reset G.Host's daily ledger. Only per-repo principals (each conditioned) are acceptable.
+  if (config.bucketPrincipals !== "per-repo") throw new Error("ghost.enabled on needs bucketPrincipals per-repo (no shared read-write grant on globalhost-control)");
   if (!ghostPrivate) throw new Error("ghost.enabled on needs the ghostPrivate secret config (repos and Anthropic federation IDs)");
   const labels = { system: "globalhost", "managed-by": "pulumi" };
 
@@ -151,7 +163,11 @@ export function createGhost({ config, control, afterApis, access, appAud, ghostP
     purpose: "ENCRYPT_DECRYPT",
     labels,
   });
-  new gcp.kms.CryptoKeyIAMMember("ghost-mcp-grant-use", { cryptoKeyId: key.id, role: "roles/cloudkms.cryptoKeyEncrypterDecrypter", member });
+  // Authoritative: the key's entire IAM policy, so a grant added out of band shows up as drift and is removed.
+  new gcp.kms.CryptoKeyIAMPolicy("ghost-mcp-grant-policy", {
+    cryptoKeyId: key.id,
+    policyData: pulumi.jsonStringify({ bindings: [{ role: "roles/cloudkms.cryptoKeyEncrypterDecrypter", members: [member] }] }),
+  });
 
   const secret = new gcp.secretmanager.Secret(
     "ghost-mcp-grant",

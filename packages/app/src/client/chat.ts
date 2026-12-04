@@ -3,7 +3,7 @@
 // stays hidden and this screen says chat is off.
 //
 // What the owner sees, and how:
-//   - G.Host's own text renders like the app's other trusted text (render.ts): allowlisted links, no HTML.
+//   - G.Host's own text is plain text: no markdown, no links (it can repeat what a tool result said).
 //   - Every tool call and its result is shown. Results are plain text in a fenced box: they hold other people's words.
 //   - A write appears as a card with exactly what will happen; nothing happens until Confirm. A ship or share then
 //     opens the ship page, where the passkey confirms it, as everywhere else in the app.
@@ -11,9 +11,6 @@
 import { MCP_AUTHORIZE } from "./api.js";
 import { confirmKindOf, ERROR_TEXT, takeFrames, type ChatEvent } from "./chat-model.js";
 import { findConfirmLink } from "./links.js";
-import { renderToolText, type MiniDocument } from "./render.js";
-
-const doc = document as unknown as MiniDocument;
 
 interface GhostSession {
   connected: boolean;
@@ -120,8 +117,10 @@ function handle(e: ChatEvent, composer: HTMLTextAreaElement, send: HTMLButtonEle
       conversation = e.id;
       return;
     case "text": {
+      // Plain text, never links: what the model writes may echo other people's words (ADR-0024 §6). Links come only from
+      // UI the app builds itself, such as the ship-page button below a ship result.
       const bubble = el("div", "chat-msg assistant");
-      bubble.append(renderToolText(doc, e.text) as unknown as Node);
+      bubble.append(el("p", undefined, e.text));
       return append(bubble);
     }
     case "tool": {

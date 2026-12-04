@@ -4,7 +4,7 @@ import * as pulumi from "@pulumi/pulumi";
 import { describe, expect, it } from "vitest";
 import { parseFactoryConfig, type FactoryConfigInput } from "../src/config.js";
 import { createFactory } from "../src/factory.js";
-import { exceptGhostMemoryCondition, ghostObjectCondition, GhostPrivateConfigSchema } from "../src/ghost.js";
+import { exceptGhostCondition, exceptGhostMemoryCondition, ghostObjectCondition, GhostPrivateConfigSchema } from "../src/ghost.js";
 
 interface Registered {
   type: string;
@@ -58,6 +58,13 @@ pulumi.runtime.setMocks(
 );
 
 const BASE: FactoryConfigInput = { project: PROJECT, region: "us-central1", githubOwnerId: "47403803", dispatchRepos: [NUMU], factoryRepoId: "1437394155" };
+/** What prod runs: per-repo bucket principals, so no shared account can read-write the whole control bucket. */
+const PER_REPO: Partial<FactoryConfigInput> = {
+  ghostApp: "on",
+  tokenBroker: { image: `us-central1-docker.pkg.dev/${PROJECT}/globalhost-images/token-broker@sha256:${"c".repeat(64)}`, appId: "123456" },
+  removeDirectAppKeyAccess: true,
+  bucketPrincipals: "per-repo",
+};
 const CLOUDFLARE = {
   accountId: "c".repeat(32),
   zoneId: "d".repeat(32),
@@ -106,14 +113,22 @@ describe("ghost", () => {
   }, 30_000);
 
   it("on without an image: identity, key, secret and grants, but no service", async () => {
-    const { rs, out } = await run({ ghostApp: "on", ghost: { enabled: "on" } });
+    const { rs, out } = await run({ ...PER_REPO, ghost: { enabled: "on" } });
     expect(rs.find((r) => r.type === "gcp:serviceaccount/account:Account" && r.name === "ghost")!.inputs.accountId).toBe("globalhost-ghost");
     expect(rs.filter((r) => r.type === "gcp:cloudrunv2/service:Service" && r.name === "ghost")).toEqual([]);
     expect(out.ghostServiceUrl).toBeUndefined();
 
-    // The KMS key: only sa:globalhost-ghost may use it.
-    const keyGrants = rs.filter((r) => r.type.startsWith("gcp:kms/cryptoKeyIAM"));
-    expect(keyGrants.map((g) => [g.inputs.role, g.inputs.member])).toEqual([["roles/cloudkms.cryptoKeyEncrypterDecrypter", "serviceAccount:globalhost-ghost@globalhost-factory.iam.gserviceaccount.com"]]);
+    // The KMS key: an authoritative policy naming only sa:globalhost-ghost, and no additive grant beside it.
+    expect(rs.filter((r) => r.type === "gcp:kms/cryptoKeyIAMMember:CryptoKeyIAMMember" || r.type === "gcp:kms/cryptoKeyIAMBinding:CryptoKeyIAMBinding")).toEqual([]);
+    const keyPolicy = rs.find((r) => r.type === "gcp:kms/cryptoKeyIAMPolicy:CryptoKeyIAMPolicy")!;
+    expect(JSON.parse(String(keyPolicy.inputs.policyData))).toEqual({
+      bindings: [{ role: "roles/cloudkms.cryptoKeyEncrypterDecrypter", members: ["serviceAccount:globalhost-ghost@globalhost-factory.iam.gserviceaccount.com"] }],
+    });
+    // No shared dispatch account, and every control-bucket grant to someone else is conditioned.
+    expect(rs.find((r) => r.name === "gh-dispatch-control-rw")).toBeUndefined();
+    const unconditioned = rs.filter((r) => r.type === "gcp:storage/bucketIAMMember:BucketIAMMember" && r.inputs.bucket === "globalhost-control" && !r.inputs.condition);
+    expect(unconditioned.map((r) => r.name)).toEqual([]);
+    expect(rs.filter((r) => r.type === "gcp:storage/bucketIAMMember:BucketIAMMember" && r.inputs.bucket === "globalhost-control").length).toBeGreaterThan(4);
 
     // The secret's whole policy names only G.Host.
     const policy = rs.find((r) => r.name === "ghost-mcp-grant-policy")!;
@@ -135,7 +150,7 @@ describe("ghost", () => {
   }, 30_000);
 
   it("on with an image: a public, scale-to-zero service of one instance, configured with no secret values", async () => {
-    const { rs, out } = await run({ ghostApp: "on", ghost: { enabled: "on", image: IMAGE, limits: { ghostDailyUsd: 3 } } });
+    const { rs, out } = await run({ ...PER_REPO, ghost: { enabled: "on", image: IMAGE, limits: { ghostDailyUsd: 3 } } });
     const svc = rs.find((r) => r.type === "gcp:cloudrunv2/service:Service" && r.name === "ghost")!;
     const template = svc.inputs.template as { scaling: { minInstanceCount: number; maxInstanceCount: number }; containers: { envs: { name: string; value: string }[] }[] };
     expect(template.scaling).toEqual({ minInstanceCount: 0, maxInstanceCount: 1 });
@@ -158,7 +173,10 @@ describe("ghost", () => {
 
   it("on fails loudly without its prerequisites", async () => {
     await expect(run({ ghost: { enabled: "on" } })).rejects.toThrow("ghostApp on");
-    await expect(run({ ghostApp: "on", ghost: { enabled: "on" } }, { ghostPrivate: false })).rejects.toThrow("ghostPrivate");
+    await expect(run({ ...PER_REPO, ghost: { enabled: "on" } }, { ghostPrivate: false })).rejects.toThrow("ghostPrivate");
+    // A shared dispatch account with read-write on the whole bucket could read summaries or reset the daily ledger.
+    await expect(run({ ghostApp: "on", ghost: { enabled: "on" } })).rejects.toThrow("bucketPrincipals per-repo");
+    await expect(run({ ...PER_REPO, bucketPrincipals: "both", ghost: { enabled: "on" } })).rejects.toThrow("bucketPrincipals per-repo");
   }, 30_000);
 
   it("validates its config", () => {
@@ -167,5 +185,12 @@ describe("ghost", () => {
     expect(() => parseFactoryConfig({ ...BASE, ghost: { enabled: "on", connectors: { sentry: "write" } } as never })).toThrow();
     expect(() => parseFactoryConfig({ ...BASE, ghost: { enabled: "on", repos: [] } as never })).toThrow(); // private names never in public config
     expect(() => GhostPrivateConfigSchema.parse({ ...PRIVATE, repos: [{ name: "a/b", id: "1", visibility: "internal" }] })).toThrow();
+  });
+});
+
+describe("ghost conditions", () => {
+  it("the shared read-write exclusion covers memory and state, and nothing else", () => {
+    const c = exceptGhostCondition("globalhost-control");
+    expect(c).toBe('!(resource.name.startsWith("projects/_/buckets/globalhost-control/objects/ghost/") || resource.name.startsWith("projects/_/buckets/globalhost-control/objects/ghost-state/"))');
   });
 });

@@ -107,7 +107,8 @@ export class FakeAgents implements GhostAgentsApi {
   private feed(id: string, input: Input) {
     const s = this.get(id);
     s.inputs.push(input);
-    s.costUsd += this.costPerInput;
+    // Managed Agents stops a session at its budget; one in-flight request's overshoot isn't modelled.
+    s.costUsd = Math.min(s.costUsd + this.costPerInput, s.budgetUsd);
     s.tokens += this.tokensPerInput;
     // Emitted asynchronously, as a real stream would.
     const events = this.brain(input, s).map((e) => ({ ...e, id: e.id ?? eid() }) as GhostEvent);
@@ -166,10 +167,10 @@ export const REPOS: GhostRepo[] = [
   { name: "owner/other-private", id: "303", visibility: "private" },
 ];
 
-export function setup(brain: Brain, o: { answer?: (name: string, args: Record<string, unknown>) => CallOutcome; limits?: Partial<typeof DEFAULT_LIMITS>; connectors?: Partial<Record<"cloudflare" | "gcp" | "sentry" | "posthog", "off" | "read">> } = {}) {
-  let t = Date.parse("2026-12-03T12:00:00Z");
-  const now = () => t;
-  const store = new MemoryStore();
+export function setup(brain: Brain, o: { answer?: (name: string, args: Record<string, unknown>) => CallOutcome; limits?: Partial<typeof DEFAULT_LIMITS>; connectors?: Partial<Record<"cloudflare" | "gcp" | "sentry" | "posthog", "off" | "read">>; store?: MemoryStore; clock?: { t: number } } = {}) {
+  const clock = o.clock ?? { t: Date.parse("2026-12-03T12:00:00Z") };
+  const now = () => clock.t;
+  const store = o.store ?? new MemoryStore();
   const api = new FakeAgents(brain);
   const grant = new FakeGrant(o.answer ?? ((name) => ({ kind: "ok", text: `${name} result`, isError: false })));
   const limits = { ...DEFAULT_LIMITS, ...o.limits };
@@ -185,7 +186,7 @@ export function setup(brain: Brain, o: { answer?: (name: string, args: Record<st
   });
   const events: ChatEvent[] = [];
   const sink = (e: ChatEvent) => void events.push(e);
-  return { harness, api, grant, store, budget, events, sink, advance: (ms: number) => (t += ms), now };
+  return { harness, api, grant, store, budget, events, sink, advance: (ms: number) => (clock.t += ms), now };
 }
 
 export const conversationOf = (events: ChatEvent[]) => (events.find((e) => e.type === "conversation") as { id: string } | undefined)?.id;

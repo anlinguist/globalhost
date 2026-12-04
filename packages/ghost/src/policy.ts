@@ -187,7 +187,9 @@ export class Taint {
    * for any repo the backend doesn't know. Without a structured copy, an unscoped inbox taints with UNKNOWN.
    */
   noteRead(tool: ToolName, args: { repo?: string }, structured?: Record<string, unknown>): void {
-    if (tool === "products" || tool === "status" || tool === "propose_preference") return;
+    // `status` names no product (pause, sign-in, grants, passkeys). `products` does: it is handled below.
+    if (tool === "status" || tool === "propose_preference") return;
+    if (tool === "products") return this.noteProducts(structured);
     if (args.repo !== undefined) this.taint(args.repo);
     if (tool !== "inbox" || args.repo !== undefined) return;
     if (!structured) {
@@ -195,6 +197,26 @@ export class Taint {
       return;
     }
     for (const repo of collectRepos(structured)) this.taint(repo);
+  }
+
+  /**
+   * `products` names every product, private ones included. The stricter reading: each private product it lists taints
+   * the session (so a public write is refused afterwards), a private one G.Host isn't configured for taints it with
+   * UNKNOWN (no writes at all), and so does an answer without a readable structured copy.
+   */
+  private noteProducts(structured?: Record<string, unknown>): void {
+    const list = structured?.products;
+    if (!Array.isArray(list)) {
+      this.repos.add(UNKNOWN);
+      return;
+    }
+    for (const p of list.slice(0, 500)) {
+      const o = typeof p === "object" && p !== null ? (p as Record<string, unknown>) : {};
+      const repo = typeof o.repo === "string" && REPO.test(o.repo) ? o.repo : undefined;
+      if (o.private === false && repo) continue;
+      const r = repo ? this.dir.get(repo) : undefined;
+      this.repos.add(r && r.visibility === "private" && o.private === true ? r.name.toLowerCase() : UNKNOWN);
+    }
   }
 
   /** The rule itself (ADR-0024 §6). */
