@@ -50,10 +50,11 @@ Each is outward-facing; none is done by an agent.
    "globalhost-ghost": { "name": "G.Host chat", "redirect_uris": ["https://app.globalhost.ai/api/ghost/oauth/callback"] }
    ```
    No `max_grant_s` (ADR-0024's 2026-12-03 note: no 8-hour reconnect) and no `push_devices`.
-5. **Image.** Build from the repo root, `docker build -f packages/ghost/Dockerfile .`, and push it to
-   `globalhost-images`. There's no `ghost-image.yml` workflow yet: adding one also means adding it to the image
-   publisher's `job_workflow_ref` pin (`infra/factory/src/previews.ts`). Set `ghost.image` to the digest-pinned name
-   (`…/globalhost-images/ghost@sha256:…`) by PR, then `pulumi up`. Note the output `ghostServiceUrl`.
+5. **Image.** `pulumi up` once so the `globalhost-images` provider lets `ghost-image.yml` publish (its
+   `job_workflow_ref` pin, `infra/factory/src/previews.ts`). Then run the `ghost-image` workflow on main
+   (`workflow_dispatch`; later pushes to main that touch the image's sources run it too); its summary prints the
+   digest-pinned name. Set `ghost.image` to it (`…/globalhost-images/ghost@sha256:…`) by PR, then `pulumi up`. Note the
+   output `ghostServiceUrl`.
 6. **App Worker.** In `packages/app/wrangler.jsonc` set `GHOST_BACKEND_URL` to `ghostServiceUrl` and `GHOST_CHAT` to
    `"on"`, by PR; then `pnpm build` and `npx wrangler@4.162.0 deploy` from `packages/app`.
 7. **Connect.** Open G.Host, tap **Chat** in the header, then **Connect G.Host**, and approve with the passkey on

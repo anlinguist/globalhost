@@ -23,7 +23,11 @@ export const IMAGES_REPO = "globalhost-images";
 export const IMAGES_PROVIDER_ID = "globalhost-images";
 export const IMAGE_WORKFLOW = ".github/workflows/access-guard-image.yml";
 /** Every workflow allowed to publish images: each builds one factory image from this public repo. */
-export const IMAGE_WORKFLOWS = [IMAGE_WORKFLOW, ".github/workflows/token-broker-image.yml"] as const;
+export const IMAGE_WORKFLOWS = [
+  IMAGE_WORKFLOW,
+  ".github/workflows/token-broker-image.yml",
+  ".github/workflows/ghost-image.yml",
+] as const;
 /** The product repo's deploy/teardown workflow. It runs from the default branch (workflow_run, pull_request_target). */
 export const PREVIEW_WORKFLOW = ".github/workflows/globalhost-preview.yml";
 /** GitHub environments that pick the identity: deploying, and screenshotting (which runs a browser on PR code). */

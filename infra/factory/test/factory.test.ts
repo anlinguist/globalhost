@@ -413,7 +413,8 @@ describe("previews (P1-11)", () => {
       "assertion.repository_owner_id == '47403803' && assertion.repository_id == '1437394155' && " +
         "assertion.ref == 'refs/heads/main' && " +
         "assertion.job_workflow_ref in ['anlinguist/globalhost/.github/workflows/access-guard-image.yml@refs/heads/main', " +
-        "'anlinguist/globalhost/.github/workflows/token-broker-image.yml@refs/heads/main']",
+        "'anlinguist/globalhost/.github/workflows/token-broker-image.yml@refs/heads/main', " +
+        "'anlinguist/globalhost/.github/workflows/ghost-image.yml@refs/heads/main']",
     );
   });
 

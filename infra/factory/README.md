@@ -24,7 +24,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 
 | Where | Resource | Notes |
 |---|---|---|
-| factory | AR `globalhost-images`, SA `globalhost-image-publisher`, WIF provider `globalhost-images` | `access-guard` and `token-broker` images; only `access-guard-image.yml` and `token-broker-image.yml` on main can push (provider pins `job_workflow_ref`) |
+| factory | AR `globalhost-images`, SA `globalhost-image-publisher`, WIF provider `globalhost-images` | `access-guard`, `token-broker` and `ghost` images; only `access-guard-image.yml`, `token-broker-image.yml` and `ghost-image.yml` on main can push (provider pins `job_workflow_ref`) |
 | factory | WIF provider `<product>-preview` per product | only `globalhost-preview.yml` on the repo's default branch (`job_workflow_ref`), in environment `preview-deploy` or `preview-screenshots`; `workflow_run` needs an actor in `previewActorIds` (owner + factory bot) |
 | `<product>-dev` | APIs, AR `previews` (untagged 1 day, all 30 days), SAs `preview-deployer`, `preview-screenshots`, `preview-runtime`, custom role `globalhostPreviewAuthDomains` | deployer: push, read `globalhost-images` (deploy checks the guard image), `run.developer` on its services, act as runtime, the custom role (`firebaseauth.configs.get/update`); screenshots: the token secrets and creating screenshot objects; runtime: `datastore.user` |
 | `<product>-dev` | bucket `<dev project>-previews` | public read by URL, not listable (PR comment screenshots, dev data only), deleted after 30 days |

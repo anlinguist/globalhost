@@ -1,0 +1,75 @@
+name: ghost-image
+
+# Builds packages/ghost (the G.Host chat backend, ADR-0024) and pushes it to Artifact Registry globalhost-images.
+# Only this file, access-guard-image.yml and token-broker-image.yml on main can get the publisher identity: the WIF
+# provider pins job_workflow_ref (infra/factory/src/previews.ts). The digest it prints goes into Pulumi config
+# `ghost.image` by PR, so the backend changes only through a reviewed infra change.
+# The build runs before the auth step, so no credential exists (in env or in the build context) while it runs.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/ghost/**
+      # Everything else the image is built from (packages/ghost/Dockerfile).
+      - packages/core/**
+      - packages/roles/**
+      - packages/sanitize/**
+      - packages/access-guard/**
+      - skills/ghost/**
+      - pnpm-lock.yaml
+      - .github/workflows/ghost-image.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ghost-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout
+      id-token: write # WIF -> sa:globalhost-image-publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        env:
+          REPO: ${{ vars.GCP_IMAGES_REPOSITORY }}
+        run: docker build -f packages/ghost/Dockerfile -t "${REPO}/ghost:${GITHUB_SHA}" .
+
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_IMAGES_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_IMAGES_SA }}
+          token_format: access_token
+
+      - name: Push and record the digest
+        env:
+          REPO: ${{ vars.GCP_IMAGES_REPOSITORY }}
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          registry="${REPO%%/*}"
+          printf '%s' "$TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${registry}"
+          docker push "${REPO}/ghost:${GITHUB_SHA}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "${REPO}/ghost:${GITHUB_SHA}")"
+          docker logout "https://${registry}"
+          {
+            echo "### ghost image"
+            echo
+            echo "Set it with a PR to infra/factory/Pulumi.prod.yaml:"
+            echo
+            echo '```yaml'
+            echo "  globalhost-factory:ghost:"
+            echo "    enabled: \"on\""
+            echo "    image: ${digest}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
