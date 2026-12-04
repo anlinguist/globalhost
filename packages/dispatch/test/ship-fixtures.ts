@@ -170,7 +170,7 @@ export function fakeGitHub(s: Scenario) {
     const r = `/repos/${REPO}`;
     const n = s.pr;
     const page = Number(url.searchParams.get("page") ?? "1");
-    const paged = (items: unknown[]) => (page === 1 ? items : []);
+    const paged = (items: unknown[]) => items.slice((page - 1) * 100, page * 100);
     if (method === "GET") {
       if (path === r) return json({ default_branch: "main" });
       if (url.pathname === "/users/globalhost-ai[bot]" || url.pathname === "/users/globalhost-ai%5Bbot%5D") return json({ id: BOT.id, type: "Bot" });
@@ -189,8 +189,8 @@ export function fakeGitHub(s: Scenario) {
           },
         ]);
       if (url.pathname === `${r}/issues/7/comments`) return json(paged(s.issueComments ?? []));
-      if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:demoted") return json(s.demoted ?? []);
-      if (url.pathname === `${r}/issues` && url.searchParams.get("creator") === "github-actions[bot]") return json(s.observerIssues ?? []);
+      if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:demoted") return json(paged(s.demoted ?? []));
+      if (url.pathname === `${r}/issues` && url.searchParams.get("creator") === "github-actions[bot]") return json(paged(s.observerIssues ?? []));
       const demotedEvents = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(url.pathname);
       if (demotedEvents && s.demotedEvents?.[Number(demotedEvents[1])]) return json(paged(s.demotedEvents[Number(demotedEvents[1])]!));
       if (url.pathname === `${r}/pulls/${n}`)
@@ -235,9 +235,9 @@ export function fakeGitHub(s: Scenario) {
   return { fetchImpl, calls };
 }
 
-/** The check runs posted, as [status, conclusion] per create/update. */
+/** The merge-policy check runs posted, as [status, conclusion] per create/update (not the merge-decision records). */
 export const checkWrites = (calls: Call[]) =>
-  calls.filter((c) => c.path.includes("/check-runs") && (c.method === "POST" || c.method === "PATCH")).map((c) => {
+  calls.filter((c) => c.path.includes("/check-runs") && (c.method === "POST" || c.method === "PATCH") && (c.body as { name?: string }).name !== "globalhost/merge-decision").map((c) => {
     const b = c.body as { status: string; conclusion?: string; name?: string; head_sha?: string };
     return [b.status, b.conclusion ?? null];
   });

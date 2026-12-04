@@ -10,6 +10,9 @@ import {
   decisionExternalId,
   DEMOTED_LABEL,
   demotionState,
+  intentExternalId,
+  policyMergedFromRecords,
+  shipExternalId,
   effectiveLevel,
   ESCALATION_TRIGGERS,
   INSTRUCTION_SURFACE_GLOBS,
@@ -322,6 +325,21 @@ describe("the level", () => {
     expect(actingBlocks({ ...ok, factoryRepo: true })).toEqual(["factory-repo"]);
     expect(actingBlocks({ ...ok, releaseSafe: false })).toEqual(["not-release-safe"]);
     expect(actingBlocks({ ...ok, releaseSafe: null })).toEqual(["not-release-safe"]);
+  });
+});
+
+describe("who merged a head: intent, acted and ship records (ADR-0034 §7)", () => {
+  it("acted, or intent without an owner's ship record, is the policy's; a ship record or nothing isn't", () => {
+    expect(policyMergedFromRecords([decisionExternalId({ action: "merge" }, true, HEAD)], HEAD)).toBe(true);
+    expect(policyMergedFromRecords([intentExternalId(HEAD)], HEAD)).toBe(true);
+    expect(policyMergedFromRecords([intentExternalId(HEAD), shipExternalId(HEAD)], HEAD)).toBe(false);
+    expect(policyMergedFromRecords([shipExternalId(HEAD)], HEAD)).toBe(false);
+    expect(policyMergedFromRecords([decisionExternalId({ action: "merge" }, false, HEAD), null], HEAD)).toBe(false);
+    // Records about another head don't count.
+    expect(policyMergedFromRecords([intentExternalId(OLD), decisionExternalId({ action: "merge" }, true, OLD)], HEAD)).toBe(false);
+    // Neither new record parses as a decision, so neither counts toward promotion.
+    expect(parseDecisionExternalId(intentExternalId(HEAD))).toBeNull();
+    expect(parseDecisionExternalId(shipExternalId(HEAD))).toBeNull();
   });
 });
 

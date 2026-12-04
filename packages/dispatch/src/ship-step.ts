@@ -17,8 +17,10 @@ import {
   evaluateMergePolicy,
   headPushTime,
   issueOrigin,
+  MERGE_DECISION_CHECK,
   MERGE_POLICY_CHECK,
   MERGE_POLICY_CODES,
+  shipExternalId,
   parseShipAttestations,
   RepoActivitySchema,
   SHIP_LABEL,
@@ -81,7 +83,7 @@ export interface ShipDeps {
   /** The CLI's entry script: the merge policy runs the guardrails engine as `node <entry> dispatch guardrails-eval`. */
   childEntry?: string;
   /** Test seams for the merge policy's own decision (ADR-0034). */
-  runEval?: (input: EvalInput) => Promise<ChildResult>;
+  runEval?: (input: EvalInput, opts?: { timeoutMs?: number }) => Promise<ChildResult>;
   decisionDeps?: Partial<DecisionDeps>;
 }
 
@@ -570,7 +572,21 @@ async function shipOne(gh: GitHubClient, cfg: ShipConfig, ctx: OneCtx, n: number
       ctx.log(`ship: #${n} at ${short}: refused (label-removed just before merging)`);
       return { pr: n, sha, action: "refuse", code: "label-removed" };
     }
-    // merge: the check passes on this head only, and the merge is pinned to it.
+    // merge: first the ship record (the release observer tells an owner's ship from the policy's own merge by it,
+    // ADR-0034 §7; without it, no merge), then the check passes on this head only, and the merge is pinned to it.
+    await gh.request(
+      "POST",
+      `/repos/${cfg.repo}/check-runs`,
+      {
+        name: MERGE_DECISION_CHECK,
+        head_sha: sha,
+        external_id: shipExternalId(sha),
+        status: "completed",
+        conclusion: "neutral",
+        output: { title: "Owner ship", summary: `An owner's \`${SHIP_LABEL}\` is merging head \`${sha}\` (ADR-0025).` },
+      },
+      z.object({ id: z.number().int() }),
+    );
     await check.set("completed", "success", "Owner ship on this head", summaryFor("ok", sha));
     try {
       await gh.request("PUT", `/repos/${cfg.repo}/pulls/${n}/merge`, { sha, merge_method: cfg.mergeMethod });

@@ -6,11 +6,12 @@
 //   - the release of a commit the merge policy merged by itself failed (build, liveness, health);
 //   - a merged PR from GitHub's revert branch (`revert-<n>-…`) reverted a PR the merge policy merged by itself.
 // "Merged by itself" is read from the merge App's own decision record on the merged head (`…:acted:…`, merge-decision.ts),
-// which the policy posts only after its merge succeeded. An owner's ship never has one. If the record can't be read,
+// which the policy posts only after its merge succeeded, or its `intent` record (posted before its merge call) with no
+// owner `ship` record (which the owner's ship posts before its merge call). An owner's ship never has `acted` or intent. If the record can't be read,
 // nothing is attributed (an owner's ship would otherwise demote the repo): the observer logs it instead.
 //
 // Its token is the release job's GITHUB_TOKEN (issues write, checks read). Posted text is fixed text and PR numbers.
-import { DEMOTED_LABEL, DEMOTION_ISSUE_TITLE, MERGE_DECISION_CHECK, parseDecisionExternalId, revertedPr } from "@globalhost/core";
+import { DEMOTED_LABEL, DEMOTION_ISSUE_TITLE, MERGE_DECISION_CHECK, policyMergedFromRecords, revertedPr } from "@globalhost/core";
 import { z } from "zod";
 import type { GitHubClient } from "./github.js";
 
@@ -42,12 +43,12 @@ export async function mergedByPolicy(gh: GitHubClient, repo: string, pr: number,
   try {
     const runs = await gh.request(
       "GET",
-      `/repos/${repo}/commits/${pull.head.sha}/check-runs?check_name=${encodeURIComponent(MERGE_DECISION_CHECK)}&per_page=100`,
+      `/repos/${repo}/commits/${pull.head.sha}/check-runs?check_name=${encodeURIComponent(MERGE_DECISION_CHECK)}&filter=all&per_page=100`,
       undefined,
       Runs,
     );
-    const acted = runs.check_runs.some((r) => r.app?.slug === mergeAppSlug && parseDecisionExternalId(r.external_id ?? null)?.acted === true);
-    return acted;
+    const own = runs.check_runs.filter((r) => r.app?.slug === mergeAppSlug).map((r) => r.external_id ?? null);
+    return policyMergedFromRecords(own, pull.head.sha);
   } catch {
     return null;
   }

@@ -159,6 +159,13 @@ describe("shadow mode (the default)", () => {
     expect(r.outcomes.some((o) => o.code === "error")).toBe(false);
   });
 
+  it("a final diff that ran out of the run's time records nothing; the PR is decided on a later run", async () => {
+    const r = await run(prScenario(), ACTING, { finalDiff: { ok: false, timedOut: true } });
+    noMerge(r);
+    expect(r.decisions).toEqual([]);
+    expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, code: "decision:deferred" }));
+  });
+
   it("starts no PR once its time budget for the run is used; the rest wait for the next run", async () => {
     const gh = fakeGitHub(prScenario());
     const lines: string[] = [];
@@ -198,7 +205,7 @@ describe("acting (L3 only)", () => {
     expect(r.merges).toHaveLength(1);
     expect(r.merges[0]!.body).toMatchObject({ sha: HEAD });
     expect(r.policyChecks).toEqual([expect.objectContaining({ head_sha: HEAD, conclusion: "success" })]);
-    expect(r.decisions[0]!.external_id).toMatch(/^v1:merge:acted:/);
+    expect(r.decisions.at(-1)!.external_id).toMatch(/^v1:merge:acted:/);
     expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, action: "merged" }));
   });
 
@@ -238,6 +245,21 @@ describe("acting (L3 only)", () => {
     const r = await run(prScenario({ labels: ["factory:ship"], labelled: [12], prEvents: [{ event: "labeled", actor: STRANGER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] }), ACTING);
     expect(r.merges).toHaveLength(1);
     expect(r.decisions.at(-1)!.external_id).toMatch(/^v1:merge:acted:/);
+  });
+
+  it("posts its intent record before the merge call, and the owner's ship posts its ship record before its own", async () => {
+    const ext = (c: Call) => String((c.body as { external_id?: string } | undefined)?.external_id ?? "");
+    const policy = await run(prScenario(), ACTING);
+    const pMerge = policy.calls.findIndex((c) => c.method === "PUT" && c.path.endsWith("/merge"));
+    const intent = policy.calls.findIndex((c) => c.method === "POST" && ext(c) === `v1:merge:intent:${HEAD}`);
+    expect(intent).toBeGreaterThanOrEqual(0);
+    expect(intent).toBeLessThan(pMerge);
+    const owner = await run(scenario({ comments: [builderMarker()] }));
+    const oMerge = owner.calls.findIndex((c) => c.method === "PUT" && c.path.endsWith("/merge"));
+    const ship = owner.calls.findIndex((c) => c.method === "POST" && ext(c) === `v1:ship:${HEAD}`);
+    expect(ship).toBeGreaterThanOrEqual(0);
+    expect(ship).toBeLessThan(oMerge);
+    expect(owner.calls.some((c) => ext(c).startsWith("v1:merge:intent:"))).toBe(false);
   });
 
   it("posts the acted record only after the merge succeeded, and never leaves a passing check on a failed merge", async () => {
@@ -290,6 +312,15 @@ describe("acting (L3 only)", () => {
       expect((await run(prScenario({ observerIssues: unlabelled("closed"), demotedEvents: { 30: [other] } }), ACTING)).merges).toHaveLength(1);
     });
 
+    it("many issues from the observer don't make it unknown: the lists are paginated, and only demotion issues count", async () => {
+      const other = Array.from({ length: 150 }, (_, i) => ({ number: 100 + i, title: "Nightly report", state: "open", labels: [] }));
+      const events = Object.fromEntries(other.map((o) => [o.number, [{ event: "commented", actor: STRANGER, created_at: LABEL_AT }]]));
+      // Fewer than the history-read cap of untitled observer issues: all read, none a demotion.
+      expect((await run(prScenario({ observerIssues: other.slice(0, 90), demotedEvents: events }), ACTING)).merges).toHaveLength(1);
+      // Past the cap: can't tell, so it can't act.
+      noMerge(await run(prScenario({ observerIssues: other, demotedEvents: events }), ACTING));
+    });
+
     it("closed by an owner directly restores L3", async () => {
       const r = await run(prScenario({ demoted: demoted("closed"), demotedEvents: closed(OWNER, null) }), ACTING);
       expect(r.merges).toHaveLength(1);
@@ -307,7 +338,7 @@ describe("SHA binding and verdicts (adversarial, acting)", () => {
   it("a review carried by the policy's own patch ID merges (a rebase, ADR-0015 §6)", async () => {
     const r = await run(prScenario(), ACTING, { ledger: okLedger([entry({ sha: OLD, patchId: PATCH })]) });
     expect(r.merges).toHaveLength(1);
-    expect(r.decisions[0]!.output.summary).toContain("carried");
+    expect(r.decisions.at(-1)!.output.summary).toContain("carried");
   });
 
   it("push after the decision: a head that moved while reading never merges", async () => {
@@ -528,6 +559,29 @@ describe("finalDiffFromGit", () => {
       runEval: async () => ({ kind: "ok", stdout: JSON.stringify({ ok: true, report: { verdict: "pass", entries: [] }, ownerIds: [OWNER_ID] }) }),
     });
     expect(await forged(req(repo))).toMatchObject({ guardrails: { ok: false } });
+  });
+
+  it("the run's time budget kills a slow clone and a slow guardrails child: timed out, never a pass or an escalation", async () => {
+    repo = prRepo({ "src/app.ts": "export const x = 1;\n" });
+    const hang = finalDiffFromGit({
+      token: "t",
+      cloneBundle: (_u, r) => new Promise((_ok, fail) => r.signal!.addEventListener("abort", () => fail(new Error("killed")))),
+      runEval: async () => ({ kind: "failed", code: "crashed" }),
+    });
+    expect(await hang({ ...req(repo), timeoutMs: 30 })).toEqual({ ok: false, timedOut: true });
+    expect(await hang({ ...req(repo), timeoutMs: 0 })).toEqual({ ok: false, timedOut: true });
+    let given: number | undefined;
+    const slowChild = finalDiffFromGit({
+      token: "t",
+      cloneBundle: () => bundleOf(repo!),
+      runEval: async (_i, o) => {
+        given = o?.timeoutMs;
+        await new Promise((r) => setTimeout(r, (o?.timeoutMs ?? 0) + 20));
+        return { kind: "failed", code: "timeout" };
+      },
+    });
+    expect(await slowChild({ ...req(repo), timeoutMs: 2000 })).toEqual({ ok: false, timedOut: true });
+    expect(given).toBeLessThanOrEqual(2000);
   });
 
   it("a clone that fails is ok: false", async () => {

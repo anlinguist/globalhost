@@ -78,7 +78,9 @@ describe("ship: merging", () => {
     expect(r.merges[0]!.auth).toBe("Bearer ghs_merge");
     expect(r.calls.find((c) => c.path === "broker")!.body).toEqual({ job: "merge" });
     expect(r.checks).toEqual([["completed", "success"]]);
-    const created = r.calls.find((c) => c.method === "POST" && c.path.endsWith("/check-runs"))!.body as { name: string; head_sha: string };
+    const created = r.calls.find((c) => c.method === "POST" && c.path.endsWith("/check-runs") && (c.body as { name: string }).name === "globalhost/merge-policy")!.body as { name: string; head_sha: string };
+    // The ship record on the head, before the merge (ADR-0034 §7).
+    expect(r.calls.find((c) => c.method === "POST" && (c.body as { external_id?: string }).external_id === `v1:ship:${HEAD}`)).toBeDefined();
     expect(created).toMatchObject({ name: "globalhost/merge-policy", head_sha: HEAD });
   });
 

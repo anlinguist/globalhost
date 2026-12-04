@@ -71,6 +71,22 @@ describe("mergedByPolicy", () => {
   });
 });
 
+describe("intent and ship records (ADR-0034 §7)", () => {
+  const rec = (external_id: string, slug = "globalhost-merge") => ({ id: 1, external_id, app: { slug } });
+  it("a merge-App merge with the policy's intent and no ship record is the policy's, even without acted", async () => {
+    const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" } }, records: { 5: [rec(`v1:merge:intent:${shaOf(5)}`)] } });
+    expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBe(true);
+  });
+  it("an owner's ship record on the head wins over an earlier intent (a policy merge that failed, then the owner shipped)", async () => {
+    const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" } }, records: { 5: [rec(`v1:merge:intent:${shaOf(5)}`), rec(`v1:ship:${shaOf(5)}`)] } });
+    expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBe(false);
+  });
+  it("intent from another App, or for another head, doesn't count (adversarial)", async () => {
+    const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" } }, records: { 5: [rec(`v1:merge:intent:${shaOf(5)}`, "github-actions"), rec(`v1:merge:intent:${shaOf(6)}`)] } });
+    expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBe(false);
+  });
+});
+
 describe("demotionTriggers and the issue", () => {
   it("a failed release of a policy merge, and a GitHub revert of one, demote", async () => {
     const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" }, 9: { merged_by: OWNER, merged_at: "x" } }, records: { 5: acted(shaOf(5)) } });

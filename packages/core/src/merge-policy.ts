@@ -398,6 +398,31 @@ export function parseDecisionExternalId(id: string | null | undefined): Decision
   return m ? { action: m[1] as DecisionRecord["action"], acted: m[2] === "acted", sha: m[3]! } : null;
 }
 
+/**
+ * Who is about to merge a head, recorded by the merge App on it (same check name) before its merge call, so a merge
+ * whose `acted` record never got posted can still be told apart (ADR-0034 §7):
+ *   - `v1:merge:intent:<sha>`: the policy is about to merge this head itself;
+ *   - `v1:ship:<sha>`: an owner's ship is about to merge it.
+ */
+export function intentExternalId(headSha: string): string {
+  if (!SHA40.test(headSha)) throw new Error("intent record: the head must be a 40-hex SHA");
+  return `v1:merge:intent:${headSha}`;
+}
+export function shipExternalId(headSha: string): string {
+  if (!SHA40.test(headSha)) throw new Error("ship record: the head must be a 40-hex SHA");
+  return `v1:ship:${headSha}`;
+}
+
+/**
+ * Whether the merge policy merged a head by itself, from the merge App's own records on it (callers pass only those):
+ * `acted`, or `intent` with no owner `ship` record. The merge itself must have been made by the merge App's bot.
+ */
+export function policyMergedFromRecords(externalIds: ReadonlyArray<string | null | undefined>, headSha: string): boolean {
+  const ids = externalIds.filter((x): x is string => typeof x === "string");
+  if (ids.some((id) => { const r = parseDecisionExternalId(id); return r !== null && r.acted && r.sha === headSha; })) return true;
+  return ids.includes(intentExternalId(headSha)) && !ids.includes(shipExternalId(headSha));
+}
+
 // ---- promotion (ADR-0015 §12) ------------------------------------------------------------------------------------
 
 export interface PromotionPr {

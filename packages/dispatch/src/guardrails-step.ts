@@ -156,10 +156,11 @@ export function runChild(
 }
 
 /** The child, as the CLI runs it: a heap limit, a hard kill, and an environment with no token in it. */
-export function spawnGuardrailsEval(entry: string): (input: EvalInput) => Promise<ChildResult> {
-  return (input) =>
+export function spawnGuardrailsEval(entry: string): (input: EvalInput, opts?: { timeoutMs?: number }) => Promise<ChildResult> {
+  return (input, opts = {}) =>
     runChild(process.execPath, [`--max-old-space-size=${CHILD_HEAP_MB}`, entry, "dispatch", "guardrails-eval"], JSON.stringify(input), {
-      timeoutMs: CHILD_TIMEOUT_MS,
+      // A caller's shorter budget (the merge policy's) kills the child sooner; never later than the usual limit.
+      timeoutMs: Math.max(1, Math.min(CHILD_TIMEOUT_MS, opts.timeoutMs ?? CHILD_TIMEOUT_MS)),
       maxOutputBytes: CHILD_MAX_OUTPUT_BYTES,
       env: { PATH: process.env.PATH, HOME: process.env.HOME },
     });

@@ -25,6 +25,7 @@ import {
   decisionExternalId,
   DEMOTED_LABEL,
   DEMOTION_ISSUE_TITLE,
+  intentExternalId,
   demotionState,
   effectiveLevel,
   headPushTime,
@@ -112,8 +113,11 @@ export interface FinalDiffRequest {
   /** Bot-written, but the reviewer reads them, so the scan does too. */
   prTitle: string;
   prBody: string;
+  /** The run's remaining time budget: the clone and the guardrails child are killed when it runs out. Unset: none. */
+  timeoutMs?: number;
 }
-export type FinalDiff = { ok: false } | { ok: true; patchId: string; scanHits: ScanHitCode[]; guardrails: GuardrailsResult; policy: EvalPolicy | null };
+/** `timedOut`: the run's budget ran out mid-way; nothing is recorded and the PR is decided on a later run. */
+export type FinalDiff = { ok: false; timedOut?: true } | { ok: true; patchId: string; scanHits: ScanHitCode[]; guardrails: GuardrailsResult; policy: EvalPolicy | null };
 
 export interface DecisionDeps {
   readLedger(repo: string, pr: number): Promise<LedgerRead>;
@@ -124,7 +128,7 @@ export interface DecisionOutcome {
   pr: number;
   sha: string | null;
   /** recorded: the decision check is on the head. merged / merge-failed / update-branch: it acted (L3). */
-  outcome: "recorded" | "unchanged" | "skipped" | "merged" | "merge-failed" | "update-branch" | "error";
+  outcome: "recorded" | "unchanged" | "skipped" | "deferred" | "merged" | "merge-failed" | "update-branch" | "error";
   action?: AutonomousMergeDecision["action"];
   reasons?: string[];
   blocks?: ActingBlock[];
@@ -165,6 +169,9 @@ const DemotedIssue = z.object({
   labels: z.array(z.object({ name: z.string() })),
   pull_request: z.unknown().optional(),
 });
+/** Pages of 100 read for each issue list behind the demotion state, and other observer issues whose history is read. */
+const MAX_DEMOTION_PAGES = 10;
+const MAX_HISTORY_READS = 100;
 /** Who opens demotion issues: the release observer's job token. */
 const OBSERVER_LOGIN = "github-actions[bot]";
 const CheckRun = z.object({ id: z.number().int() });
@@ -198,20 +205,25 @@ async function chainOf(gh: GitHubClient, cfg: DecisionConfig, issue: number, pr:
  */
 export async function readDemotion(gh: GitHubClient, repo: string, ownerIds: readonly number[]): Promise<DemotionState> {
   try {
-    // The issues labelled now, and every issue the observer opened (so one whose label was removed still counts).
-    const labelled = await gh.request("GET", `/repos/${repo}/issues?state=all&labels=${encodeURIComponent(DEMOTED_LABEL)}&per_page=100`, undefined, z.array(DemotedIssue));
-    const byObserver = await gh.request("GET", `/repos/${repo}/issues?state=all&creator=${encodeURIComponent(OBSERVER_LOGIN)}&per_page=100`, undefined, z.array(DemotedIssue));
-    if (labelled.length >= 100 || byObserver.length >= 100) return "unknown";
+    // First the issues labelled now; then every issue the observer opened, so one whose label was removed still counts:
+    // those with the observer's title are demotion issues outright, and the rest need their history read. Each list is
+    // paginated up to MAX_DEMOTION_PAGES, and at most MAX_HISTORY_READS other observer issues get their history read;
+    // only a list or history that can't be read (or is past those caps) makes the state unknown.
+    const labelled = await paged(gh, `/repos/${repo}/issues?state=all&labels=${encodeURIComponent(DEMOTED_LABEL)}`, DemotedIssue, MAX_DEMOTION_PAGES);
+    const byObserver = await paged(gh, `/repos/${repo}/issues?state=all&creator=${encodeURIComponent(OBSERVER_LOGIN)}`, DemotedIssue, MAX_DEMOTION_PAGES);
+    if (!labelled.complete || !byObserver.complete) return "unknown";
     const seen = new Map<number, z.infer<typeof DemotedIssue>>();
-    for (const i of [...labelled, ...byObserver]) if (i.pull_request === undefined) seen.set(i.number, i);
+    for (const i of [...labelled.items, ...byObserver.items]) if (i.pull_request === undefined) seen.set(i.number, i);
     const issues: DemotionIssue[] = [];
     let complete = true;
+    let historyReads = 0;
     for (const i of seen.values()) {
       const labels = i.labels.map((l) => l.name);
       let everDemotion = labels.includes(DEMOTED_LABEL) || i.title === DEMOTION_ISSUE_TITLE;
       let closedBy: DemotionIssue["closedBy"] = null;
       // Open and labelled demotes without more reads; anything else needs the issue's history.
       if (i.state === "closed" || !everDemotion) {
+        if (!everDemotion && ++historyReads > MAX_HISTORY_READS) return "unknown";
         const ev = await paged(gh, `/repos/${repo}/issues/${i.number}/events`, IssueEvent, MAX_EVENT_PAGES);
         if (!ev.complete) complete = false;
         if (ev.items.some((e) => e.event === "labeled" && e.label?.name === DEMOTED_LABEL)) everDemotion = true;
@@ -233,11 +245,14 @@ export async function readDemotion(gh: GitHubClient, repo: string, ownerIds: rea
 async function latestRecord(gh: GitHubClient, cfg: DecisionConfig, sha: string) {
   const runs = await gh.request(
     "GET",
-    `/repos/${cfg.repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(MERGE_DECISION_CHECK)}&filter=latest&per_page=20`,
+    `/repos/${cfg.repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(MERGE_DECISION_CHECK)}&filter=all&per_page=100`,
     undefined,
     DecisionRuns,
   );
-  const own = runs.check_runs.filter((r) => r.app?.slug === cfg.mergeAppSlug).sort((a, b) => b.id - a.id)[0];
+  // The newest decision record; intent and ship records (not decisions) are skipped.
+  const own = runs.check_runs
+    .filter((r) => r.app?.slug === cfg.mergeAppSlug && parseDecisionExternalId(r.external_id ?? null) !== null)
+    .sort((a, b) => b.id - a.id)[0];
   const parsed = own ? parseDecisionExternalId(own.external_id ?? null) : null;
   return parsed && own ? { ...parsed, externalId: own.external_id! } : null;
 }
@@ -381,7 +396,12 @@ async function decideAndAct(gh: GitHubClient, cfg: DecisionConfig, ctx: Decision
       },
       prTitle: pull.title ?? "",
       prBody: pull.body ?? "",
+      ...(ctx.deadline !== undefined ? { timeoutMs: Math.max(0, ctx.deadline - (ctx.now ?? Date.now)()) } : {}),
     });
+    if (!fd.ok && fd.timedOut) {
+      ctx.log(`merge-policy: #${n} at ${sha.slice(0, 12)}: the run's time budget ran out reading the final diff; decided on a later run`);
+      return { pr: n, sha, outcome: "deferred" };
+    }
     if (fd.ok) {
       policy = fd.policy;
       d = decideAutonomousMerge({ ...base, reviewPerPrUsd: policy?.reviewPerPrUsd ?? null, headPatchId: fd.patchId, scanHits: fd.scanHits, guardrails: fd.guardrails });
@@ -436,6 +456,21 @@ async function act(
     await postRecord(gh, cfg, sha, decisionExternalId(w, false, sha), renderDecision(w, sha, level, [], false));
     return { outcome: "recorded" };
   }
+  // The intent first: if the merge goes through and the acted record below can't be posted, the release observer still
+  // tells this merge from an owner's ship (which posts its own ship record before merging). No intent, no merge.
+  await gh.request(
+    "POST",
+    `/repos/${cfg.repo}/check-runs`,
+    {
+      name: MERGE_DECISION_CHECK,
+      head_sha: sha,
+      external_id: intentExternalId(sha),
+      status: "completed",
+      conclusion: "neutral",
+      output: { title: "Merging this head (L3)", summary: `The merge policy is merging head \`${sha}\` on its own decision (ADR-0034).` },
+    },
+    CheckRun,
+  );
   const created = await gh.request(
     "POST",
     `/repos/${cfg.repo}/check-runs`,
@@ -538,7 +573,7 @@ export function ledgerReader(env: Env, opts: { token?: AccessToken; fetchImpl?: 
 
 export interface FinalDiffDeps {
   token: string;
-  runEval: (input: EvalInput) => Promise<ChildResult>;
+  runEval: (input: EvalInput, opts?: { timeoutMs?: number }) => Promise<ChildResult>;
   cloneBundle?: (cloneUrl: string, req: ReviewBundleRequest, token?: string) => Promise<ReviewBundle>;
 }
 
@@ -550,8 +585,17 @@ export interface FinalDiffDeps {
 export function finalDiffFromGit(deps: FinalDiffDeps): DecisionDeps["finalDiff"] {
   return async (req) => {
     let bundle: ReviewBundle | undefined;
+    const started = Date.now();
+    const left = () => (req.timeoutMs === undefined ? undefined : req.timeoutMs - (Date.now() - started));
+    if (req.timeoutMs !== undefined && req.timeoutMs <= 0) return { ok: false, timedOut: true };
+    const signal = req.timeoutMs === undefined ? undefined : AbortSignal.timeout(req.timeoutMs);
     try {
-      bundle = await (deps.cloneBundle ?? createReviewBundle)(`https://github.com/${req.repo}.git`, { baseBranch: req.defaultBranch, pr: req.pr, headSha: req.headSha }, deps.token);
+      bundle = await (deps.cloneBundle ?? createReviewBundle)(
+        `https://github.com/${req.repo}.git`,
+        { baseBranch: req.defaultBranch, pr: req.pr, headSha: req.headSha, ...(signal ? { signal } : {}) },
+        deps.token,
+      );
+      if (signal?.aborted) return { ok: false, timedOut: true };
       const diff = await readDiff(bundle.bareDir, bundle.mergeBaseSha, req.headSha);
       const hits = scanDiff({
         addedLines: diff.addedLines,
@@ -572,13 +616,18 @@ export function finalDiffFromGit(deps: FinalDiffDeps): DecisionDeps["finalDiff"]
         ownerIds: [...req.ownerIds],
         approval: req.approval,
       };
-      const parsed = parseEvalResult(await deps.runEval(input), { ...req.approval, headSha: req.headSha, workflowOwnerIds: req.ownerIds });
+      const remaining = left();
+      if (remaining !== undefined && remaining <= 0) return { ok: false, timedOut: true };
+      const result = await deps.runEval(input, remaining === undefined ? {} : { timeoutMs: remaining });
+      // The child killed because the run's budget ran out isn't a guardrails failure: decide later.
+      if (result.kind === "failed" && result.code === "timeout" && remaining !== undefined && (left() ?? 1) <= 0) return { ok: false, timedOut: true };
+      const parsed = parseEvalResult(result, { ...req.approval, headSha: req.headSha, workflowOwnerIds: req.ownerIds });
       const guardrails: GuardrailsResult = parsed.ok
         ? { ok: true, verdict: parsed.report.verdict, open: parsed.report.entries.filter((e) => e.verdict !== "pass" && !e.approval?.cleared).map((e) => e.id) }
         : { ok: false };
       return { ok: true, patchId: diff.patchId, scanHits, guardrails, policy: parsed.ok ? parsed.policy : null };
     } catch {
-      return { ok: false };
+      return signal?.aborted ? { ok: false, timedOut: true } : { ok: false };
     } finally {
       if (bundle) await removeTemp(join(bundle.bareDir, ".."));
     }
