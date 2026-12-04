@@ -23,7 +23,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fenceUntrusted } from "@globalhost/sanitize";
 import { ghostRoleDefinition } from "@globalhost/roles";
 import { readSkillFiles, type GhostAgentsApi, type GhostEvent, type MessageBlock } from "./agents.js";
-import { infoOf, isImage, type Attachments, type LoadedAttachment } from "./attachments.js";
+import { infoOf, isImage, MAX_PDF_PAGES, pdfPages, type Attachments, type LoadedAttachment } from "./attachments.js";
 import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import { scrubItem, seedText, titleOf, type Conversations, type Item, type Summary, type Transcript } from "./conversations.js";
@@ -37,7 +37,7 @@ export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "tool"; call: string; name: string; phase: "start" }
   | { type: "tool_result"; call: string; name: string; text: string; isError: boolean }
-  | { type: "confirm"; action: string; tool: WriteTool; summary: string; args: Record<string, unknown> }
+  | { type: "confirm"; action: string; tool: WriteTool; summary: string; args: Record<string, unknown>; warning?: string }
   | { type: "memory"; id: string; repo: string; before: string[]; after: string[] }
   | { type: "notice"; code: string; text: string }
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
@@ -74,9 +74,14 @@ interface Conversation {
   turns: number;
   toolCalls: number;
   lastActive: number;
+  /** The conversation's totals, across resumes. */
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+  /** The totals when this session opened: the session's own usage is measured from here. */
+  base: { usd: number; inputTokens: number; outputTokens: number };
+  /** Every attachment bound to this conversation (deleted with it, even if its items were trimmed). */
+  attachmentIds: string[];
   counted: boolean;
   /** What this conversation's hold in the day's ledger allows now (its id is the conversation's id). */
   grantUsd: number;
@@ -122,10 +127,11 @@ const PDF_PAGE_TOKENS = 3_000;
 export function attachmentTokens(a: LoadedAttachment): number {
   if (isImage(a.meta.type)) return IMAGE_TOKENS;
   if (a.meta.type === "application/pdf") {
-    const latin = Buffer.from(a.bytes).toString("latin1");
-    const pages = latin.match(/\/Type\s*\/Page(?![a-zA-Z])/g)?.length ?? 0;
-    // Page objects inside compressed object streams can't be counted: assume one page per 50 KB, at least one.
-    return Math.max(pages, Math.ceil(a.bytes.byteLength / 50_000), 1) * PDF_PAGE_TOKENS;
+    // Uploads refuse PDFs whose pages can't be counted; one that still can't be is priced past any budget.
+    const pages = pdfPages(a.bytes);
+    if (pages === null || pages > MAX_PDF_PAGES) return Number.MAX_SAFE_INTEGER;
+    // Never fewer pages than one per 5 KB: a page object can stand for more than one rendered page.
+    return Math.max(pages, Math.ceil(a.bytes.byteLength / 5_000), 1) * PDF_PAGE_TOKENS;
   }
   return Math.ceil(Math.min(a.bytes.byteLength, TEXT_ATTACHMENT_CHARS * 4) / 3);
 }
@@ -244,6 +250,12 @@ export class Harness {
           this.opening.delete(conversationId);
           return sink({ type: "error", code: "conversation_gone" });
         }
+        // The conversation's caps carry across resumes.
+        const u = resume.usage;
+        if (u.turns >= L.sessionMaxTurns || u.inputTokens + u.outputTokens >= L.sessionMaxTokens) {
+          this.opening.delete(conversationId);
+          return sink({ type: "error", code: u.turns >= L.sessionMaxTurns ? "turn_cap" : "token_cap" });
+        }
       } else {
         if (conv.busy) return sink({ type: "error", code: "busy" });
         if (conv.pending) return sink({ type: "error", code: "awaiting_confirmation" });
@@ -282,7 +294,7 @@ export class Harness {
       } else {
         // The session's server-side cap becomes exactly what was reserved. If it can't be set, nothing runs.
         try {
-          await this.d.api.setBudget(conv.sessionId, conv.costUsd + grant);
+          await this.d.api.setBudget(conv.sessionId, sessionUsd(conv) + grant);
         } catch {
           await this.d.budget.release(holdId).catch(() => undefined);
           return sink({ type: "error", code: "upstream" });
@@ -293,16 +305,27 @@ export class Harness {
         await this.d.budget.release(holdId).catch(() => undefined);
         return sink({ type: "error", code: "attachment_unavailable" });
       }
+      for (const a of atts) if (!conv.attachmentIds.includes(a.meta.id)) conv.attachmentIds.push(a.meta.id);
       conv.grantUsd = grant;
       conv.turns++;
       conv.toolCalls = 0;
       conv.lastActive = this.d.now();
+      // Only the owner's own typed text can name a public repo for a write after attachments.
+      conv.taint.noteOwnerText(text);
+      if (atts.length) conv.taint.noteAttachments();
       if (!conv.items.some((i) => i.type === "owner")) conv.title = titleOf(text);
       conv.items.push(scrubItem({ type: "owner", text, attachments: atts.map((a) => infoOf(a.meta)), at: new Date(this.d.now()).toISOString() }));
       const c = conv;
       const blocks = messageBlocks(text, atts, seed);
-      await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), this.recording(c, sink), true);
-      await this.persist(c);
+      try {
+        await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), this.recording(c, sink), true);
+      } catch (e) {
+        c.items.push({ type: "error", code: "upstream" });
+        throw e;
+      } finally {
+        // Kept even when the turn broke off, so history and the taint set never lag what happened.
+        await this.persist(c);
+      }
     } finally {
       if (resume && conversationId !== undefined) this.opening.delete(conversationId);
       if (conv) {
@@ -325,7 +348,7 @@ export class Harness {
       const grant = await this.reserve(conv.id, conv, sink);
       if (grant === null) return;
       try {
-        await this.d.api.setBudget(conv.sessionId, conv.costUsd + grant);
+        await this.d.api.setBudget(conv.sessionId, sessionUsd(conv) + grant);
       } catch {
         return sink({ type: "error", code: "upstream" });
       }
@@ -333,8 +356,14 @@ export class Harness {
       conv.pending = undefined;
       conv.lastActive = this.d.now();
       for (const i of conv.items) if (i.type === "confirm" && i.action === p.action) i.state = approve ? "approved" : "declined";
-      await this.answer(conv, p, approve, this.recording(conv, sink));
-      await this.persist(conv);
+      try {
+        await this.answer(conv, p, approve, this.recording(conv, sink));
+      } catch (e) {
+        conv.items.push({ type: "error", code: "upstream" });
+        throw e;
+      } finally {
+        await this.persist(conv);
+      }
     } finally {
       conv.busy = false;
       conv.lastActive = this.d.now();
@@ -415,6 +444,7 @@ export class Harness {
     if (live) await this.close(live);
     const t = await this.d.conversations.delete(conversationId);
     const ids = new Set<string>();
+    for (const a of [...(t?.attachmentIds ?? []), ...(live?.attachmentIds ?? [])]) ids.add(a);
     for (const i of [...(t?.items ?? []), ...(live?.items ?? [])]) if (i.type === "owner") for (const a of i.attachments) ids.add(a.id);
     for (const a of ids) await this.d.attachments.remove(a, conversationId).catch(() => this.d.log("WARNING", "attachment", { step: "delete", outcome: "error" }));
     return "deleted";
@@ -456,17 +486,23 @@ export class Harness {
       const sessionId = await this.d.api.createSession({ agent, environmentId, budgetUsd, title: "G.Host chat", metadata: { globalhost_ghost: "1" } });
       const taint = new Taint(this.dir);
       // Resuming restores what the conversation had read, so a new session can't launder a private read.
-      if (resume) taint.restore(resume.taint);
+      if (resume) {
+        taint.restore(resume.taint);
+        for (const i of resume.items) if (i.type === "owner") taint.noteOwnerText(i.text);
+      }
+      const u = resume?.usage ?? { usd: 0, turns: 0, inputTokens: 0, outputTokens: 0 };
       const conv: Conversation = {
         id: convId,
         sessionId,
         taint,
-        turns: 0,
+        turns: u.turns,
         toolCalls: 0,
         lastActive: this.d.now(),
-        costUsd: 0,
-        inputTokens: 0,
-        outputTokens: 0,
+        costUsd: u.usd,
+        inputTokens: u.inputTokens,
+        outputTokens: u.outputTokens,
+        base: { usd: u.usd, inputTokens: u.inputTokens, outputTokens: u.outputTokens },
+        attachmentIds: [...(resume?.attachmentIds ?? [])],
         counted: false,
         grantUsd: budgetUsd,
         unsettled: undefined,
@@ -513,7 +549,12 @@ export class Harness {
   /** Writes the transcript. A failure is logged; the turn itself already happened. */
   private async persist(conv: Conversation): Promise<void> {
     try {
-      await this.d.conversations.save({ version: 1, id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: "", taint: conv.taint.list(), items: conv.items });
+      await this.d.conversations.save({ version: 1, id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: "",
+        taint: conv.taint.saved(),
+        usage: { usd: conv.costUsd, turns: conv.turns, inputTokens: conv.inputTokens, outputTokens: conv.outputTokens },
+        attachmentIds: conv.attachmentIds,
+        items: conv.items,
+      });
     } catch {
       this.d.log("ERROR", "transcript", { step: "save", outcome: "error" });
     }
@@ -702,7 +743,9 @@ export class Harness {
     }
     if (!write) return false;
     conv.pending = write;
-    sink({ type: "confirm", action: write.action, tool: write.tool, summary: describeWrite(write.tool, write.args), args: write.args });
+    const warning = conv.taint.warningFor(String(write.args.repo));
+    const summary = describeWrite(write.tool, write.args);
+    sink({ type: "confirm", action: write.action, tool: write.tool, summary: warning ? `${summary}. ${warning}` : summary, args: write.args, ...(warning ? { warning } : {}) });
     return true;
   }
 
@@ -733,11 +776,13 @@ export class Harness {
     let deltaOut = 0;
     try {
       const u = await this.d.api.retrieve(conv.sessionId);
-      delta = Math.max(0, u.costUsd - conv.costUsd);
-      deltaIn = Math.max(0, u.inputTokens - conv.inputTokens);
-      deltaOut = Math.max(0, u.outputTokens - conv.outputTokens);
-      conv.inputTokens = Math.max(conv.inputTokens, u.inputTokens);
-      conv.outputTokens = Math.max(conv.outputTokens, u.outputTokens);
+      // The session counts from zero; the conversation's totals carry what earlier sessions spent (base).
+      const b = conv.base;
+      delta = Math.max(0, u.costUsd - sessionUsd(conv));
+      deltaIn = Math.max(0, u.inputTokens - (conv.inputTokens - b.inputTokens));
+      deltaOut = Math.max(0, u.outputTokens - (conv.outputTokens - b.outputTokens));
+      conv.inputTokens = Math.max(conv.inputTokens, b.inputTokens + u.inputTokens);
+      conv.outputTokens = Math.max(conv.outputTokens, b.outputTokens + u.outputTokens);
     } catch {
       // The session can't be read: count the whole reservation as spent, so the budget errs toward refusing.
       delta = conv.grantUsd;
@@ -753,6 +798,11 @@ export class Harness {
     this.d.log("INFO", "turn", { stop, owner: ownerTurn });
     sink({ type: "done", stop, sessionUsd: conv.costUsd, todayUsd, limitUsd: this.d.budget.limit });
   }
+}
+
+/** What this session (not the conversation) has spent: its server-side budget is in these terms. */
+function sessionUsd(conv: Conversation): number {
+  return conv.costUsd - conv.base.usd;
 }
 
 /** The history item for a chat event; null for events history doesn't keep (ids, memory diffs, done). */

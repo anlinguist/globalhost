@@ -111,7 +111,23 @@ export const AttachmentMetaSchema = z.strictObject({
 });
 export type AttachmentMeta = z.infer<typeof AttachmentMetaSchema>;
 
-export type UploadResult = { ok: true; info: AttachmentInfo } | { ok: false; status: 400 | 413 | 415; error: "bad_request" | "too_large" | "unsupported_type" };
+export type UploadResult =
+  | { ok: true; info: AttachmentInfo }
+  | { ok: false; status: 400 | 413 | 415 | 422; error: "bad_request" | "too_large" | "unsupported_type" | "pdf_pages_unknown" | "pdf_too_many_pages" };
+
+/** Pages a PDF attachment may have. */
+export const MAX_PDF_PAGES = 30;
+
+/**
+ * A PDF's page count when it can be read reliably from its bytes: every page object in plain view, none hidden in a
+ * compressed object stream or an encrypted file. null otherwise (the upload is refused: its cost can't be bounded).
+ */
+export function pdfPages(b: Uint8Array): number | null {
+  const s = Buffer.from(b).toString("latin1");
+  if (/\/ObjStm\b/.test(s) || /\/Encrypt\b/.test(s)) return null;
+  const pages = s.match(/\/Type\s*\/Page(?![A-Za-z])/g)?.length ?? 0;
+  return pages > 0 ? pages : null;
+}
 
 const metaName = (id: string) => `${ATTACHMENTS_PREFIX}${id}/meta.json`;
 const dataName = (id: string) => `${ATTACHMENTS_PREFIX}${id}/data`;
@@ -143,6 +159,11 @@ export class Attachments {
       } catch {
         return { ok: false, status: 415, error: "unsupported_type" };
       }
+    }
+    if (type === "application/pdf") {
+      const pages = pdfPages(bytes);
+      if (pages === null) return { ok: false, status: 422, error: "pdf_pages_unknown" };
+      if (pages > MAX_PDF_PAGES) return { ok: false, status: 422, error: "pdf_too_many_pages" };
     }
     const meta: AttachmentMeta = { version: 1, id: randomBytes(18).toString("base64url"), name: sanitizeFilename(filename), type, size: bytes.byteLength, createdAt: this.now() };
     if ((await this.store.putBlob(dataName(meta.id), bytes, type)) !== "ok") throw new Error("attachment id collision");

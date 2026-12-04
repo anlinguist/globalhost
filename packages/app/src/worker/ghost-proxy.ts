@@ -115,6 +115,8 @@ export async function proxyGhost(req: Request, url: URL, env: GhostEnv, fetchImp
   if (type && RESPONSE_TYPE.test(type)) out.set("content-type", type);
   const disposition = upstream.headers.get("content-disposition");
   if (disposition && DISPOSITION.test(disposition)) out.set("content-disposition", disposition);
+  // An attachment is never served without one: anything the check refuses becomes a plain download.
+  else if (req.method === "GET" && ATTACHMENT_GET.test(url.pathname)) out.set("content-disposition", 'attachment; filename="file"');
   const setCookie = upstream.headers.get("set-cookie");
   if (setCookie && setCookie.startsWith(`${GHOST_FLOW_COOKIE}=`) && !setCookie.includes(",")) out.set("set-cookie", setCookie);
   const location = upstream.headers.get("location");

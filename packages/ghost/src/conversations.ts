@@ -34,17 +34,23 @@ export const SEED_MAX_CHARS = 60_000;
 const text = z.string().max(ITEM_TEXT_MAX + 200);
 const AttachmentRef = z.strictObject({ id: z.string().regex(ID_RE), name: z.string().min(1).max(100), type: z.enum(ALLOWED_TYPES), size: z.number().int().nonnegative() });
 
+/** Tool names as kept: a model can call a tool by any name, so anything else becomes "unknown_tool". */
+export const TOOL_NAME = /^[a-z_]{1,40}$/;
+const toolName = z.string().regex(TOOL_NAME);
+const safeTool = (n: string) => (TOOL_NAME.test(n) ? n : "unknown_tool");
+
 export const ItemSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("owner"), text: z.string().max(9000), attachments: z.array(AttachmentRef).max(5), at: z.string() }),
   z.strictObject({ type: z.literal("text"), text }),
-  z.strictObject({ type: z.literal("tool"), call: z.string().max(100), name: z.string().max(40), phase: z.literal("start") }),
-  z.strictObject({ type: z.literal("tool_result"), call: z.string().max(100), name: z.string().max(40), text, isError: z.boolean() }),
+  z.strictObject({ type: z.literal("tool"), call: z.string().max(100), name: toolName, phase: z.literal("start") }),
+  z.strictObject({ type: z.literal("tool_result"), call: z.string().max(100), name: toolName, text, isError: z.boolean() }),
   z.strictObject({
     type: z.literal("confirm"),
     action: z.string().max(40),
     tool: z.string().max(40),
     summary: z.string().max(500),
     args: z.record(z.string(), z.unknown()),
+    warning: z.string().max(200).optional(),
     state: z.enum(["pending", "approved", "declined", "expired"]),
   }),
   z.strictObject({ type: z.literal("notice"), code: z.string().max(40), text: z.string().max(500) }),
@@ -60,9 +66,16 @@ export const TranscriptSchema = z.strictObject({
   updatedAt: z.string(),
   /** The products whose private data the conversation has read (policy.ts Taint), restored on resume. */
   taint: z.array(z.string().max(200)).max(100),
+  /** The conversation's totals across sessions, so its caps carry across resumes. */
+  usage: z
+    .strictObject({ usd: z.number().nonnegative(), turns: z.number().int().nonnegative(), inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() })
+    .default({ usd: 0, turns: 0, inputTokens: 0, outputTokens: 0 }),
+  /** Every attachment bound to the conversation, deleted with it even when trimming dropped its items. */
+  attachmentIds: z.array(z.string().regex(ID_RE)).max(1000).default([]),
   items: z.array(ItemSchema).max(ITEMS_MAX),
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
+export type TranscriptInput = z.input<typeof TranscriptSchema>;
 
 const IndexEntry = z.strictObject({ id: z.string().regex(ID_RE), title: z.string().max(TITLE_MAX + 1), updatedAt: z.string(), preview: z.string().max(PREVIEW_MAX + 1) });
 const IndexSchema = z.strictObject({ version: z.literal(1), conversations: z.array(IndexEntry).max(INDEX_MAX) });
@@ -70,9 +83,12 @@ export type Summary = z.infer<typeof IndexEntry>;
 
 export const transcriptObject = (id: string) => `${CONVERSATIONS_PREFIX}${id}/transcript.json`;
 
-/** Secret-shaped strings masked, length capped. */
+/** Email-shaped strings: a guest's address goes only into the share tools' arguments, never into history (ADR-0026). */
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+/g;
+
+/** Secret-shaped strings and email addresses masked, length capped. */
 export const scrub = (s: string, max = ITEM_TEXT_MAX): string => {
-  const masked = maskSecrets(s).text;
+  const masked = maskSecrets(s).text.replace(EMAIL, "[email]");
   return masked.length > max ? `${masked.slice(0, max)}\n[TRUNCATED]` : masked;
 };
 
@@ -90,13 +106,16 @@ export function scrubItem(i: Item): Item {
     case "owner":
       return { ...i, text: scrub(i.text, 9000) };
     case "text":
-    case "tool_result":
       return { ...i, text: scrub(i.text) };
+    case "tool_result":
+      return { ...i, name: safeTool(i.name), text: scrub(i.text) };
+    case "tool":
+      return { ...i, name: safeTool(i.name) };
     case "confirm": {
       // A guest's email goes only into the share tools' arguments, never into history (ADR-0026).
       const args = scrubArgs(i.args) as Record<string, unknown>;
       if (typeof args.email === "string") args.email = "[guest email]";
-      return { ...i, args };
+      return { ...i, summary: scrub(i.summary, 500), args };
     }
     case "notice":
       return { ...i, text: scrub(i.text, 500) };
@@ -239,9 +258,9 @@ function renderItem(i: Item): string | null {
     case "text":
       return `G.Host:\n${fenceUntrusted({ source: "ghost-earlier-reply", text: i.text }, { maxLength: ITEM_TEXT_MAX })}`;
     case "tool":
-      return `Tool call: ${i.name}`;
+      return `Tool call: ${safeTool(i.name)}`;
     case "tool_result":
-      return `Tool result (${i.name}${i.isError ? ", error" : ""}):\n${fenceUntrusted({ source: `mcp:${i.name}`, text: i.text }, { maxLength: ITEM_TEXT_MAX })}`;
+      return `Tool result (${safeTool(i.name)}${i.isError ? ", error" : ""}):\n${fenceUntrusted({ source: `mcp:${safeTool(i.name)}`, text: i.text }, { maxLength: ITEM_TEXT_MAX })}`;
     case "confirm": {
       const state = i.state === "pending" ? "expired" : i.state;
       return `Proposed write: ${JSON.stringify(i.summary)}: ${state === "approved" ? "the owner confirmed it" : state === "declined" ? "the owner declined it" : "expired, not done"}.`;

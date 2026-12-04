@@ -98,10 +98,10 @@ describe("attachment bytes", () => {
     expect(r.headers.get("set-cookie")).toBeNull();
   });
 
-  it("drops a type or disposition outside the allowlist", async () => {
+  it("drops a type outside the allowlist and replaces a bad disposition with a plain download", async () => {
     const { h } = await withBackend(() => new Response("<script>1</script>", { headers: { "content-type": "text/html", "content-disposition": "inline; filename=\"x.html\"; x=1" } }));
     const r = await h.fetch(`/api/ghost/attachments/${ID}`);
     expect(r.headers.get("content-type") ?? "").not.toMatch(/html/);
-    expect(r.headers.get("content-disposition")).toBeNull();
+    expect(r.headers.get("content-disposition")).toBe('attachment; filename="file"');
   });
 });

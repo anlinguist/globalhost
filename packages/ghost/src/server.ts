@@ -94,14 +94,32 @@ async function readRaw(req: IncomingMessage, max: number): Promise<Uint8Array | 
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+/** The encoded filename is at most this long (the app Worker's check allows 400). */
+const MAX_ENCODED_NAME = 380;
+
+/**
+ * `inline` for images, `attachment` otherwise, with an ASCII fallback name and an RFC 5987 one. A long non-ASCII name
+ * is cut, a whole character at a time, until its encoding fits: the header is never dropped.
+ */
+export function contentDisposition(type: string, name: string): string {
+  const ascii = (name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_").slice(0, 100) || "file").trim() || "file";
+  let chars = [...name];
+  let encoded = encodeURIComponent(name);
+  while (encoded.length > MAX_ENCODED_NAME && chars.length > 1) {
+    chars = chars.slice(0, -1);
+    encoded = encodeURIComponent(chars.join(""));
+  }
+  if (encoded.length > MAX_ENCODED_NAME || encoded === "") encoded = "file";
+  return `${isImage(type) ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
 /** Headers for an attachment's bytes: never rendered as a page, never sniffed, sandboxed if opened directly. */
 function attachmentHeaders(type: string, name: string, size: number): Record<string, string | number> {
-  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return {
     ...SECURITY_HEADERS,
     "content-type": isText(type) ? `${type}; charset=utf-8` : type,
     "content-length": size,
-    "content-disposition": `${isImage(type) ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "content-disposition": contentDisposition(type, name),
     "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
     "cross-origin-resource-policy": "same-origin",
   };
