@@ -37,7 +37,8 @@ describe("validation", () => {
   });
 
   it("accepts a branch, pr:<n> or a SHA, and refuses weird refs", () => {
-    for (const r of ["main", "factory/issue-58", "pr:58", "3f9c2a1", "a".repeat(40)]) expect(validRef(r), r).toBe(true);
+    // A hex string is only ever a branch name: the MCP server looks it up in the repo's own branches, never as a SHA.
+    for (const r of ["main", "factory/issue-58", "pr:58", "v1.2"]) expect(validRef(r), r).toBe(true);
     for (const r of ["", "a..b", "../main", "-x", ".x", "a/.b", "x/", "a//b", "x.lock", "a b", "HEAD~1", "x^", "@{0}", "pr:0", "pr:abc", "refs/../x", "x".repeat(201), "main?x"]) {
       expect(validRef(r), r).toBe(false);
       expect(parseArgs("read_file", { repo: "owner/pub-app", path: "a", ref: r }).ok, r).toBe(false);
@@ -45,8 +46,11 @@ describe("validation", () => {
   });
 
   it("refuses a search that would leave the repo, bad line ranges and extra arguments", () => {
-    for (const q of ["x repo:evil/y", "x Repo : evil/y", "org:evil x", "user:evil", "is:public x", ""]) expect(validQuery(q), q).toBe(false);
-    expect(parseArgs("search_code", { repo: "owner/pub-app", query: "path:src language:ts handle" }).ok).toBe(true);
+    for (const q of ["x repo:evil/y", "x Repo : evil/y", "org:evil x", "user:evil", "is:public x", "path:src x", 'x "', 'x" OR "y', "x or y", "a AND b", "NOT x", "(x", "x)", "a\\b", ""]) {
+      expect(validQuery(q), q).toBe(false);
+      expect(parseArgs("search_code", { repo: "owner/pub-app", query: q }).ok, q).toBe(false);
+    }
+    expect(parseArgs("search_code", { repo: "owner/pub-app", query: "handle notify" }).ok).toBe(true);
     expect(parseArgs("read_file", { repo: "owner/pub-app", path: "a", start_line: 9, end_line: 3 }).ok).toBe(false);
     expect(parseArgs("read_file", { repo: "owner/pub-app", path: "a", start_line: 0 }).ok).toBe(false);
     expect(parseArgs("list_files", { repo: "owner/pub-app", structured: true }).ok).toBe(false);

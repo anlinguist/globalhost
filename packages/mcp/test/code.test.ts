@@ -8,6 +8,7 @@ import { githubRoutes, INJECTION, REPO } from "./fixtures/github.js";
 import type { Env } from "../src/config.js";
 
 const PR_HEAD = "c".repeat(40);
+const BRANCH_HEAD = "e".repeat(40);
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString("base64");
 const file = (content: string | Uint8Array, size = typeof content === "string" ? Buffer.byteLength(content) : content.byteLength) => ({
   type: "file",
@@ -24,7 +25,10 @@ const codeRoutes: Route = (url) => {
   const p = url.pathname;
   const ref = url.searchParams.get("ref");
   const base = `/repos/${REPO}/contents`;
-  if (p === `/repos/${REPO}/pulls/58`) return jsonResp({ number: 58, title: "t", state: "open", draft: false, html_url: `https://github.com/${REPO}/pull/58`, user: null, head: { ref: "factory/issue-7", sha: PR_HEAD, repo: { full_name: REPO } }, base: { ref: "main" } });
+  if (p === `/repos/${REPO}/pulls/58`) return jsonResp({ number: 58, title: "t", state: "open", draft: false, html_url: `https://github.com/${REPO}/pull/58`, user: null, head: { ref: "factory/issue-7", sha: PR_HEAD, repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } } });
+  if (p === `/repos/${REPO}/pulls/59`) return jsonResp({ number: 59, title: "t", state: "open", draft: false, html_url: "https://github.com/x/y/pull/59", user: null, head: { ref: "x", sha: "d".repeat(40), repo: { full_name: "stranger/fork" } }, base: { ref: "main", repo: { full_name: "stranger/elsewhere" } } });
+  if (p === `/repos/${REPO}/git/ref/heads/factory/issue-7`) return jsonResp({ ref: "refs/heads/factory/issue-7", object: { sha: BRANCH_HEAD, type: "commit" } });
+  if (p.startsWith(`/repos/${REPO}/git/ref/heads/`)) return jsonResp({ message: "Not Found" }, 404);
   if (p === `${base}/src/app.ts`) return jsonResp(file(ref === PR_HEAD ? "export const v = 'pr';\n" : `// ${INJECTION}\nexport const v = 1;\n`));
   if (p === `${base}/big.ts`) return jsonResp(file(BIG));
   if (p === `${base}/logo.png`) return jsonResp(file(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 1])));
@@ -32,7 +36,13 @@ const codeRoutes: Route = (url) => {
   if (p === `${base}/src`) return jsonResp([{ name: "app.ts", path: "src/app.ts", type: "file", size: 40 }, { name: INJECTION.slice(0, 30), path: "src/x", type: "file", size: 1 }, { name: "lib", path: "src/lib", type: "dir" }]);
   if (p === base || p === `${base}/`) return jsonResp([{ name: "README.md", path: "README.md", type: "file", size: 10 }]);
   if (p === "/search/code") {
-    return jsonResp({ total_count: 1, items: [{ path: "src/app.ts", text_matches: [{ fragment: `// ${INJECTION}` }] }] });
+    return jsonResp({
+      total_count: 2,
+      items: [
+        { path: "src/app.ts", repository: { full_name: REPO.toUpperCase() }, text_matches: [{ fragment: `// ${INJECTION}` }] },
+        { path: "leaked/secret.ts", repository: { full_name: "someone/else" }, text_matches: [{ fragment: "FOREIGN" }] },
+      ],
+    });
   }
   return undefined;
 };
@@ -65,8 +75,13 @@ describe("argument validation", () => {
   });
 
   it("refuses queries that widen the search past the repo", () => {
-    for (const q of ["foo repo:other/x", "foo REPO: other/x", "foo org:x", "user:x foo", "is:fork foo", "", "  ", "a\u0000b", "x".repeat(201)]) expect(validQuery(q), q).toBe(false);
-    for (const q of ["handleMcp", "path:src language:typescript fenceUntrusted", "filename:package.json zod"]) expect(validQuery(q), q).toBe(true);
+    for (const q of [
+      "foo repo:other/x", "foo REPO: other/x", "foo org:x", "user:x foo", "is:fork foo", "path:src x",
+      'x "', '"x', 'x" OR "y', "x OR y", "x or y", "x AND y", "NOT x", "x\tnot", "(x", "x)", "a\\b", "x || y:z",
+      "", "  ", "a\u0000b", "x".repeat(201),
+    ])
+      expect(validQuery(q), q).toBe(false);
+    for (const q of ["handleMcp", "fenceUntrusted sanitize", "notify", "order", "android", "x.y_z-1"]) expect(validQuery(q), q).toBe(true);
   });
 
   it("refuses bad arguments before calling GitHub", async () => {
@@ -81,7 +96,7 @@ describe("argument validation", () => {
       const r = await callTool(env, world, access, "read_file", args);
       expect(r).toEqual({ text: "Invalid arguments for read_file.", isError: true });
     }
-    expect((await callTool(env, world, access, "search_code", { repo: REPO, query: "x repo:evil/x" })).isError).toBe(true);
+    for (const query of ["x repo:evil/x", 'x "', "x OR y", "(x", "NOT x"]) expect((await callTool(env, world, access, "search_code", { repo: REPO, query })).isError, query).toBe(true);
     expect(ghCalls().length).toBe(before);
   });
 });
@@ -104,6 +119,19 @@ describe("read_file", () => {
     expect(text).toContain(`PR #58's head ${PR_HEAD.slice(0, 12)}`);
     expect(text).toContain("export const v = 'pr';");
     expect(world.calls.some((c) => c.url.endsWith(`/contents/src/app.ts?ref=${PR_HEAD}`))).toBe(true);
+  });
+
+  it("reads a branch by its head in this repo, and refuses raw SHAs, unknown branches and PRs into another repo", async () => {
+    const b = await callTool(env, world, access, "read_file", { repo: REPO, path: "src/app.ts", ref: "factory/issue-7" });
+    expect(b.isError).toBe(false);
+    expect(world.calls.some((c) => c.url.endsWith(`/contents/src/app.ts?ref=${BRANCH_HEAD}`))).toBe(true);
+    for (const ref of ["a".repeat(40), "abc1234", "nope"]) {
+      const r = await callTool(env, world, access, "read_file", { repo: REPO, path: "src/app.ts", ref });
+      expect(r, ref).toEqual({ text: `${REPO} has no branch named ${ref}.`, isError: true });
+    }
+    expect(world.calls.some((c) => c.url.includes("ref=abc1234") || c.url.includes(`ref=${"a".repeat(40)}`))).toBe(false);
+    expect(await callTool(env, world, access, "read_file", { repo: REPO, path: "src/app.ts", ref: "pr:59" })).toEqual({ text: `PR #59 isn't a pull request into ${REPO}.`, isError: true });
+    expect(world.calls.some((c) => c.url.includes("d".repeat(40)))).toBe(false);
   });
 
   it("truncates at 1,500 lines with a note, and reads a range", async () => {
@@ -144,9 +172,13 @@ describe("list_files and search_code", () => {
   });
 
   it("searches only the named repo and fences fragments", async () => {
-    const { text } = await callTool(env, world, access, "search_code", { repo: REPO, query: "path:src v" });
+    const { text } = await callTool(env, world, access, "search_code", { repo: REPO, query: "src v" });
     const call = world.calls.find((c) => c.url.includes("/search/code"))!;
-    expect(new URL(call.url).searchParams.get("q")).toBe(`path:src v repo:${REPO}`);
+    // repo: first; a hit from another repo (whatever GitHub returned) is dropped.
+    expect(new URL(call.url).searchParams.get("q")).toBe(`repo:${REPO} src v`);
+    expect(text).not.toContain("leaked/secret.ts");
+    expect(text).not.toContain("FOREIGN");
+    expect(text).toContain("1 of 2 files");
     expect(text).toContain("default branch only");
     const fence = /<untrusted source="code-search:[^"]+">\n([\s\S]*?)\n<\/untrusted>/.exec(text)!;
     expect(fence[1]).toContain("src/app.ts");

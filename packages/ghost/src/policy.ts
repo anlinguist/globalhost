@@ -29,22 +29,21 @@ export function validPath(p: string): boolean {
   if (p.length === 0 || p.length > MAX_PATH || !PATH_CHARS.test(p) || p.startsWith("/") || p.endsWith("/")) return false;
   return p.split("/").every((s) => s.length > 0 && s.length <= 255 && s !== "." && s !== ".." && s.trim() === s);
 }
-/** A branch name (a safe subset of git's rules), `pr:<n>` (that PR's head), or a commit SHA. */
+/** A branch name (a safe subset of the ref-name rules) or `pr:<n>` (that PR's head). No raw SHAs (fork network). */
 export function validRef(r: string): boolean {
-  if (/^pr:[1-9][0-9]{0,9}$/.test(r) || /^[0-9a-f]{7,40}$/.test(r)) return true;
+  if (/^pr:[1-9][0-9]{0,9}$/.test(r)) return true;
   if (!/^[A-Za-z0-9._/-]{1,200}$/.test(r)) return false;
   if (r.startsWith("/") || r.startsWith("-") || r.startsWith(".") || r.endsWith("/") || r.endsWith(".") || r.endsWith(".lock")) return false;
   return !r.includes("..") && !r.includes("//") && !r.includes("/.");
 }
-/** A code search that stays in its repo: only qualifiers that narrow (repo:, org:, user: and the rest are refused). */
-const NARROWING = new Set(["path", "language", "filename", "extension", "in", "size"]);
+/** A code search that stays in its repo: plain terms, no `:` qualifiers, quotes, backslashes, parentheses or OR/AND/NOT. */
 export function validQuery(q: string): boolean {
   if (q.trim().length === 0 || q.length > 200 || [...q].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return false;
-  for (const m of q.matchAll(/([A-Za-z_-]+)\s*:/g)) if (!NARROWING.has(m[1]!.toLowerCase())) return false;
-  return true;
+  if (/["\\():]/.test(q)) return false;
+  return !/(^|[^A-Za-z0-9_])(or|and|not)([^A-Za-z0-9_]|$)/i.test(q);
 }
 const pathArg = z.string().refine(validPath, "not a repository path");
-const refArg = z.string().refine(validRef, "not a branch, pr:<n> or commit SHA");
+const refArg = z.string().refine(validRef, "not a branch or pr:<n>");
 const lineArg = z.number().int().min(1).max(1_000_000);
 const emailArg = z.email().max(254);
 
@@ -111,7 +110,7 @@ export interface ToolDef {
 const R = { type: "string", pattern: REPO.source, description: "owner/name of a product repo" };
 const N = { type: "integer", minimum: 1 };
 const P = { type: "string", maxLength: MAX_PATH, description: "repo-relative path, no leading / and no .." };
-const REF = { type: "string", maxLength: 200, description: "branch, pr:<n> or commit SHA; default: the default branch" };
+const REF = { type: "string", maxLength: 200, description: "a branch of the repo, or pr:<n>; default: the default branch" };
 const obj = (properties: Record<string, unknown>, required: string[] = []): ToolDef["input_schema"] => ({
   type: "object",
   properties,
@@ -132,7 +131,7 @@ export function toolDefinitions(connectors: Connectors): ToolDef[] {
       type: "custom",
       name: "read_file",
       description:
-        "Read one text file of a product repo, with line numbers. ref: a branch, pr:<n> (that PR's head) or a commit SHA; default the default branch. At most 1,500 lines or about 120 KB per call: use start_line/end_line for a range. Binary files are refused.",
+        "Read one text file of a product repo, with line numbers. ref: a branch of the repo or pr:<n> (that PR's head); default the default branch. At most 1,500 lines or about 120 KB per call: use start_line/end_line for a range. Binary files are refused.",
       input_schema: obj({ repo: R, path: P, ref: REF, start_line: { type: "integer", minimum: 1 }, end_line: { type: "integer", minimum: 1 } }, ["repo", "path"]),
     },
     { type: "custom", name: "list_files", description: "List one directory of a product repo (name, type, size). Omit path for the root.", input_schema: obj({ repo: R, path: P, ref: REF }, ["repo"]) },
@@ -140,7 +139,7 @@ export function toolDefinitions(connectors: Connectors): ToolDef[] {
       type: "custom",
       name: "search_code",
       description:
-        "GitHub code search in one product repo: up to 20 files with matching fragments. It covers the default branch only, not other branches or PRs (use read_file with a ref for those). Qualifiers allowed: path:, language:, filename:, extension:, in:.",
+        "GitHub code search in one product repo: up to 20 files with matching fragments. It covers the default branch only, not other branches or PRs (use read_file with a ref for those). Plain terms only: no qualifiers, quotes, parentheses or OR/AND/NOT.",
       input_schema: obj({ repo: R, query: { type: "string", minLength: 1, maxLength: 200 } }, ["repo", "query"]),
     },
     { type: "custom", name: "memory_read", description: "This product's remembered summary: open work, recent decisions, the owner's confirmed preferences.", input_schema: obj({ repo: R }, ["repo"]) },

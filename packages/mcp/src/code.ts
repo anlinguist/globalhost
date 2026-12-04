@@ -4,8 +4,10 @@
 // untrusted: a file in a repo can be written by anyone whose PR merged, and a PR head by anyone at all.
 //
 // Arguments are checked before any call: repo names as elsewhere, paths without `..`, `.`, empty or leading-slash
-// segments, refs as a branch name, `pr:<n>` (the PR's head commit) or a commit SHA. Search queries can't carry a
-// qualifier that widens the search past the one repo.
+// segments, refs as a branch of the repo (checked against its refs) or `pr:<n>` (the head commit of a PR whose base
+// is the repo). No raw commit SHAs: GitHub resolves those across the fork network, so a SHA could name a stranger's
+// commit. Search queries carry no qualifiers, quotes, parentheses or boolean words; `repo:` goes first and every hit
+// from another repo is dropped.
 import { fenceUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
 import { GitHubReader, PullSchema } from "./github.js";
@@ -28,30 +30,28 @@ export function validPath(p: string): boolean {
 }
 
 const PR_REF = /^pr:([1-9][0-9]{0,9})$/;
-const SHA_REF = /^[0-9a-f]{7,40}$/;
 const BRANCH_CHARS = /^[A-Za-z0-9._/-]{1,200}$/;
 
-/** A branch name (git's ref rules, a safe subset), `pr:<n>`, or a commit SHA (7-40 lowercase hex). */
+/** A branch name (a safe subset of the ref-name rules) or `pr:<n>`. Never a raw SHA (see above). */
 export function validRef(r: string): boolean {
-  if (PR_REF.test(r) || SHA_REF.test(r)) return true;
+  if (PR_REF.test(r)) return true;
   if (!BRANCH_CHARS.test(r)) return false;
   if (r.startsWith("/") || r.startsWith("-") || r.startsWith(".") || r.endsWith("/") || r.endsWith(".") || r.endsWith(".lock")) return false;
   return !r.includes("..") && !r.includes("//") && !r.includes("/.");
 }
 
 const pathArg = z.string().refine(validPath, "not a repository path");
-const refArg = z.string().refine(validRef, "not a branch, pr:<n> or commit SHA");
+const refArg = z.string().refine(validRef, "not a branch or pr:<n>");
 const lineArg = z.number().int().min(1).max(1_000_000);
 
 /**
- * Search qualifiers that only narrow a search within the repo. Any other `word:` (repo:, org:, user:, is:, fork:...)
- * is refused: GitHub ORs repeated repo: qualifiers, so one in the query would widen the search past the repo.
+ * Plain search terms only. No `:` (no qualifier of any kind: a `repo:` would be ORed with ours), no quotes, backslashes
+ * or parentheses (an unbalanced one could swallow our `repo:`), and no OR/AND/NOT.
  */
-const NARROWING = new Set(["path", "language", "filename", "extension", "in", "size"]);
 export function validQuery(q: string): boolean {
   if (q.trim().length === 0 || q.length > 200 || [...q].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return false;
-  for (const m of q.matchAll(/([A-Za-z_-]+)\s*:/g)) if (!NARROWING.has(m[1]!.toLowerCase())) return false;
-  return true;
+  if (/["\\():]/.test(q)) return false;
+  return !/(^|[^A-Za-z0-9_])(or|and|not)([^A-Za-z0-9_]|$)/i.test(q);
 }
 
 export const CODE_ARGS = {
@@ -66,7 +66,7 @@ export const isCodeTool = (n: string): n is CodeTool => Object.hasOwn(CODE_ARGS,
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
 const REPO_PROP = { type: "string", pattern: REPO.source, description: "owner/name" };
-const REF_PROP = { type: "string", maxLength: 200, description: "A branch, pr:<n> (that PR's head commit) or a commit SHA. Default: the repo's default branch." };
+const REF_PROP = { type: "string", maxLength: 200, description: "A branch of the repo, or pr:<n> (that PR's head commit). Default: the repo's default branch." };
 
 export const CODE_TOOLS = [
   {
@@ -103,7 +103,7 @@ export const CODE_TOOLS = [
     name: "search_code",
     title: "Search code",
     description:
-      "GitHub code search within one repo: up to 20 files with matching fragments. It covers the repo's default branch only (not other branches or PRs). The query may use path:, language:, filename:, extension: and in: qualifiers.",
+      "GitHub code search within one repo: up to 20 files with matching fragments. It covers the repo's default branch only (not other branches or PRs). Plain terms only: no qualifiers, quotes, parentheses or OR/AND/NOT.",
     inputSchema: {
       type: "object",
       properties: { repo: REPO_PROP, query: { type: "string", maxLength: 200 } },
@@ -128,16 +128,29 @@ const result = (header: string, source: string, body: string, note?: string): To
 });
 const refusal = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-/** The ref GitHub is asked for: a PR becomes its head commit (one extra read). */
+const SHA40 = /^[0-9a-f]{40}$/;
+
+export class RefRefused extends Error {
+  override name = "RefRefused";
+}
+
+/**
+ * The commit GitHub is asked for, always one that belongs to the repo (one extra read): a branch's head from the repo's
+ * own refs (`git/ref/heads/<name>`: exact match, no tags or SHAs), or the head of a PR whose base is the repo.
+ */
 async function resolveRef(gh: GitHubReader, repo: string, ref: string | undefined): Promise<{ query: string; shown: string }> {
   if (ref === undefined) return { query: "", shown: "the default branch" };
   const pr = PR_REF.exec(ref);
   if (pr) {
     const p = await gh.get(`/repos/${repo}/pulls/${pr[1]}`, PullSchema);
-    if (!/^[0-9a-f]{40}$/.test(p.head.sha)) throw new z.ZodError([]);
+    if (p.base.repo?.full_name.toLowerCase() !== repo.toLowerCase()) throw new RefRefused(`PR #${pr[1]} isn't a pull request into ${repo}.`);
+    if (!SHA40.test(p.head.sha)) throw new z.ZodError([]);
     return { query: `?ref=${p.head.sha}`, shown: `PR #${pr[1]}'s head ${p.head.sha.slice(0, 12)}` };
   }
-  return { query: `?ref=${encodeURIComponent(ref)}`, shown: ref };
+  // validRef's character set needs no encoding; slashes stay path separators, as the refs API expects.
+  const b = await gh.getOptional(`/repos/${repo}/git/ref/heads/${ref}`, z.object({ ref: z.string(), object: z.object({ sha: z.string(), type: z.string() }) }));
+  if (!b || b.ref !== `refs/heads/${ref}` || b.object.type !== "commit" || !SHA40.test(b.object.sha)) throw new RefRefused(`${repo} has no branch named ${ref}.`);
+  return { query: `?ref=${b.object.sha}`, shown: `branch ${ref} (${b.object.sha.slice(0, 12)})` };
 }
 
 const FileSchema = z.object({
@@ -182,16 +195,23 @@ export function numberLines(text: string, start = 1, end?: number): { body: stri
 export async function runCodeTool(gh: GitHubReader, tool: CodeTool, raw: Record<string, unknown>): Promise<ToolResult> {
   if (tool === "search_code") {
     const a = raw as z.infer<(typeof CODE_ARGS)["search_code"]>;
-    const q = encodeURIComponent(`${a.query} repo:${a.repo}`);
+    // Ours first; the query is plain terms (validQuery). Hits from any other repo are dropped all the same.
+    const q = encodeURIComponent(`repo:${a.repo} ${a.query}`);
     const r = await gh.get(
       `/search/code?q=${q}&per_page=${MAX_HITS}`,
       z.object({
         total_count: z.number().int().nonnegative(),
-        items: z.array(z.object({ path: z.string(), text_matches: z.array(z.object({ fragment: z.string() })).optional() })),
+        items: z.array(
+          z.object({
+            path: z.string(),
+            repository: z.object({ full_name: z.string() }),
+            text_matches: z.array(z.object({ fragment: z.string() })).optional(),
+          }),
+        ),
       }),
       "application/vnd.github.text-match+json",
     );
-    const hits = r.items.slice(0, MAX_HITS);
+    const hits = r.items.filter((h) => h.repository.full_name.toLowerCase() === a.repo.toLowerCase()).slice(0, MAX_HITS);
     if (hits.length === 0) return { content: [{ type: "text", text: `No matches in ${a.repo}'s default branch.` }] };
     const body = hits
       .map((h) => [`${h.path}`, ...(h.text_matches ?? []).slice(0, 3).map((m) => m.fragment.slice(0, 400).replace(/^/gm, "    "))].join("\n"))
@@ -200,7 +220,13 @@ export async function runCodeTool(gh: GitHubReader, tool: CodeTool, raw: Record<
   }
 
   const a = raw as { repo: string; path?: string; ref?: string; start_line?: number; end_line?: number };
-  const ref = await resolveRef(gh, a.repo, a.ref);
+  let ref: { query: string; shown: string };
+  try {
+    ref = await resolveRef(gh, a.repo, a.ref);
+  } catch (err) {
+    if (err instanceof RefRefused) return refusal(err.message);
+    throw err;
+  }
   const path = a.path ?? "";
   const data = await gh.get(`/repos/${a.repo}/contents/${enc(path)}${ref.query}`, z.union([z.array(EntrySchema), FileSchema]));
 
