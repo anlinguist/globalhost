@@ -94,3 +94,30 @@ export function sdkSessionSweepApi(client: Anthropic): SessionSweepApi {
     },
   };
 }
+
+/**
+ * What `globalhost kill` needs (ADR-0032): list the workspace's sessions and interrupt one. It never deletes: an
+ * interrupted session keeps its events and cost for the ledger and the Console.
+ */
+export interface SessionKillApi {
+  list: SessionSweepApi["list"];
+  /** Sends `user.interrupt`. "gone": the session no longer exists, which counts as stopped. */
+  interrupt(id: string): Promise<"interrupted" | "gone">;
+}
+
+export function sdkSessionKillApi(client: Anthropic): SessionKillApi {
+  const sweep = sdkSessionSweepApi(client);
+  return {
+    list: (limit) => sweep.list(limit),
+    async interrupt(id) {
+      if (!SESSION_ID.test(id)) throw new SessionSweepError("interrupting a Managed Agents session", undefined);
+      try {
+        await client.beta.sessions.events.send(id, { events: [{ type: "user.interrupt" }] });
+      } catch (e) {
+        if (statusOf(e) === 404) return "gone";
+        throw new SessionSweepError("interrupting a Managed Agents session", statusOf(e));
+      }
+      return "interrupted";
+    },
+  };
+}

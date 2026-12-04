@@ -443,6 +443,46 @@ describe("reviewStep: budgets", () => {
     expect([...s.cloud.labels.get(PR)!]).toEqual(["needs:owner-approval"]);
   });
 
+  it("doesn't run when the factory's day is spent across repos (ADR-0032); escalates as over budget", async () => {
+    const run = stubRun(output());
+    const s = setup({ start: run.fn });
+    const day = new Date().toISOString().slice(0, 10);
+    const entries = [{ runId: "elsewhere", repo: "anlinguist/numu-know", kind: "dispatch", heldUsd: 59, at: new Date().toISOString() }];
+    s.cloud.objects.set(`${CONTROL_BUCKET}/budget/days/${day}.json`, { body: JSON.stringify({ version: 1, entries }), generation: 1 });
+    const out = await reviewStep(s.deps);
+    if (out.outcome !== "reviewed") throw new Error(out.outcome);
+    expect(run.calls).toEqual([]);
+    expect(out.record).toMatchObject({ status: "budget_exhausted", overall: "escalate", costUsd: 0 });
+    expect(s.logs).toContain("review: not run (global-budget)");
+    expect(daily(s).reservations).toEqual([]);
+  });
+
+  it("holds and settles a review on the global ledger, and hands startReview the kill switch", async () => {
+    let stop: (() => Promise<boolean>) | undefined;
+    const run = stubRun(output());
+    const s = setup({
+      start: async (spec, deps) => {
+        stop = deps.shouldStop;
+        return run.fn(spec, deps);
+      },
+    });
+    const out = await reviewStep(s.deps);
+    expect(out.outcome).toBe("reviewed");
+    const day = new Date().toISOString().slice(0, 10);
+    const global = JSON.parse(s.cloud.objects.get(`${CONTROL_BUCKET}/budget/days/${day}.json`)!.body) as { entries: unknown[] };
+    expect(global.entries).toEqual([expect.objectContaining({ kind: "review", heldUsd: 2, settledUsd: 1.25 })]);
+    expect(await stop!()).toBe(false);
+    s.cloud.objects.set(`${CONTROL_BUCKET}/state.json`, { body: '{"paused":true}', generation: 5 });
+    expect(await stop!()).toBe(true);
+  });
+
+  it("fails closed before claiming on corrupt global limits", async () => {
+    const s = setup();
+    s.cloud.objects.set(`${CONTROL_BUCKET}/budget/limits.json`, { body: '{"version":1,"dailyUsd":-5}', generation: 1 });
+    await expect(reviewStep(s.deps)).rejects.toThrow("budget/limits.json is not valid");
+    expect(claim(s)).toBeUndefined();
+  });
+
   it("refuses a job timeout over limits.perRunMinutes before claiming anything", async () => {
     const s = setup({ env: { GLOBALHOST_JOB_TIMEOUT_MINUTES: "120" } });
     await expect(reviewStep(s.deps)).rejects.toThrow(/perRunMinutes/);

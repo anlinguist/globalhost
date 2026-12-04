@@ -1,7 +1,8 @@
 // `globalhost pause` / `resume`: the public mirror first, then state.json; a failed mirror write leaves
 // state.json alone, and a failed resume puts the mirror back to paused (ADR-0021 §7).
 import { describe, expect, it } from "vitest";
-import { pauseCommand } from "../src/pause-command.js";
+import type { SessionKillApi, SweepSession } from "@globalhost/runner";
+import { pauseCommand, sessionKillFromEnv } from "../src/pause-command.js";
 
 interface Call {
   method: string;
@@ -88,5 +89,90 @@ describe("globalhost pause / resume", () => {
 
   it("takes no arguments", async () => {
     expect((await run(["pause", "now"], fakeGcs())).code).toBe(2);
+    expect((await run(["kill", "now"], fakeGcs())).code).toBe(2);
+  });
+});
+
+describe("globalhost kill (ADR-0032)", () => {
+  const session = (id: string, status: SweepSession["status"], metadata: Record<string, string> = { globalhost_repo: "anlinguist/demo" }): SweepSession => ({
+    id,
+    status,
+    updatedAt: "2026-12-03T12:00:00Z",
+    metadata,
+  });
+
+  function fakeSessions(sessions: SweepSession[], opts: { failInterrupt?: string; failList?: boolean; truncated?: boolean } = {}) {
+    const interrupted: string[] = [];
+    const api: SessionKillApi = {
+      list: async () => {
+        if (opts.failList) throw new Error("listing Managed Agents sessions: HTTP 403");
+        return { sessions, malformed: 0, truncated: opts.truncated ?? false };
+      },
+      interrupt: async (id) => {
+        if (id === opts.failInterrupt) throw new Error("HTTP 500");
+        interrupted.push(id);
+        return "interrupted";
+      },
+    };
+    return { api, interrupted };
+  }
+
+  async function kill(gcs: ReturnType<typeof fakeGcs>, sessions: SessionKillApi | null) {
+    let out = "";
+    let err = "";
+    const code = await pauseCommand(["kill"], { out: (t) => (out += t), err: (t) => (err += t), token: async () => "owner-token", fetchImpl: gcs.fetchImpl, sleep: async () => undefined, sessions });
+    return { code, out, err };
+  }
+
+  it("pauses first, then interrupts only the factory's running sessions", async () => {
+    const gcs = fakeGcs();
+    const s = fakeSessions([
+      session("sesn_run", "running"),
+      session("sesn_resch", "rescheduling"),
+      session("sesn_idle", "idle"),
+      session("sesn_done", "terminated"),
+      session("sesn_other", "running", { owner: "someone-else" }),
+    ]);
+    const r = await kill(gcs, s.api);
+    expect(r.code).toBe(0);
+    expect(gcs.state().paused).toBe(true);
+    expect(s.interrupted).toEqual(["sesn_run", "sesn_resch"]);
+    expect(r.out).toContain("Interrupted 2 running factory session(s)");
+  });
+
+  it("interrupts nothing when the pause itself fails", async () => {
+    const s = fakeSessions([session("sesn_run", "running")]);
+    const r = await kill(fakeGcs({ mirrorStatus: 403 }), s.api);
+    expect(r.code).toBe(1);
+    expect(s.interrupted).toEqual([]);
+  });
+
+  it("stays paused and says so when sessions can't be listed or interrupted", async () => {
+    const gcs = fakeGcs();
+    const listing = await kill(gcs, fakeSessions([], { failList: true }).api);
+    expect(listing.code).toBe(1);
+    expect(listing.err).toContain("The factory is paused");
+    const s = fakeSessions([session("a", "running"), session("b", "running")], { failInterrupt: "a" });
+    const partial = await kill(gcs, s.api);
+    expect(partial.code).toBe(1);
+    expect(s.interrupted).toEqual(["b"]);
+    expect(partial.out).toContain("1 couldn't be");
+    expect(gcs.state().paused).toBe(true);
+  });
+
+  it("fails when the listing was cut short, so the owner runs it again", async () => {
+    const r = await kill(fakeGcs(), fakeSessions([session("a", "running")], { truncated: true }).api);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("Run it again");
+  });
+
+  it("without the local-run variables, pauses and explains what it couldn't do", async () => {
+    const gcs = fakeGcs();
+    const r = await kill(gcs, null);
+    expect(r.code).toBe(0);
+    expect(gcs.state().paused).toBe(true);
+    expect(r.out).toContain("GLOBALHOST_LOCAL_SA");
+    expect(sessionKillFromEnv({})).toBeNull();
+    expect(sessionKillFromEnv({ GLOBALHOST_LOCAL_SA: "globalhost-local@p.iam.gserviceaccount.com" })).toBeNull(); // no federation IDs
   });
 });

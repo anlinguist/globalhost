@@ -28,7 +28,10 @@ Commands:
   metrics          Aggregate factory metrics and run the budget watcher (nightly.yml; env-configured)
   cleanup          Sweep what closed PRs left behind (cleanup.yml; dry run unless CLEANUP_APPLY=true)
                    Exit codes: 0 all clear, 1 watcher findings or a failure
-  pause, resume    Stop or restart the factory: the public pause mirror first, then state.json (your gcloud login)
+  pause, resume    Stop or restart the factory: the public pause mirror first, then state.json (your gcloud login).
+                   Running jobs interrupt their own sessions within about 30 s of a pause
+  kill             Pause, then interrupt every running factory session (also needs the local-run variables)
+  budget           Spend against the factory's and each repo's daily limits; set-global <usd> sets the factory's
 
 Options:
   --json         validate: print {"ok": bool, "errors": [{path, code, message}]}

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -236,7 +236,7 @@ describe("a session's hold", () => {
     const cloud = new FakeCloud();
     const lines: string[] = [];
     const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
-      if (String(input).includes("/upload/") && spend(cloud)) return new Response("", { status: 503 });
+      if (String(input).includes("/upload/") && String(input).includes("name=spend") && spend(cloud)) return new Response("", { status: 503 });
       return cloud.fetch(input, init);
     }) as typeof fetch;
     const err = await dispatchStep({ ...deps(cloud, env), api: dyingApi(), fetchImpl, log: (l) => lines.push(l) }).catch((e: unknown) => e);
@@ -589,5 +589,151 @@ describe("githubIdEnv", () => {
   });
   it.each(["", "0", "012", "-5", "1e10", " 41580326667", "41580326667\n", "12345678901234567", "9007199254740993"])("rejects %j", (raw) => {
     expect(() => githubIdEnv({ GITHUB_RUN_ID: raw }, "GITHUB_RUN_ID")).toThrow(/GITHUB_RUN_ID/);
+  });
+});
+
+describe("cost controls in the dispatch step (ADR-0032)", () => {
+  const env = { GLOBALHOST_ACTION: "start", GLOBALHOST_ROLE: "builder", GLOBALHOST_ISSUE: "12", GLOBALHOST_APP_SLUG: "globalhost-ai", GITHUB_RUN_ID: "1", RUNNER_TEMP: tmpdir() };
+  const today = () => new Date().toISOString().slice(0, 10);
+  const SPEND = () => `globalhost-control/spend/${today()}/anlinguist__demo.json`;
+  const GLOBAL = () => `globalhost-control/budget/days/${today()}.json`;
+  const read = (cloud: FakeCloud, name: string) => {
+    const o = cloud.objects.get(name);
+    return o ? (JSON.parse(o.body) as Record<string, unknown>) : undefined;
+  };
+  /** Fails the test if a session is touched. */
+  const untouchable = () =>
+    new Proxy({}, {
+      get: () => () => {
+        throw new Error("a session must not start");
+      },
+    }) as NonNullable<DispatchDeps["api"]>;
+  const dyingApi = () =>
+    new Proxy({}, {
+      get: () => () => {
+        throw new Error("the session died");
+      },
+    }) as NonNullable<DispatchDeps["api"]>;
+
+  it("refuses when the repo already has maxConcurrentRuns planner and builder sessions, and adds no hold", async () => {
+    const cloud = new FakeCloud();
+    const at = new Date().toISOString();
+    const holds = [1, 2, 3, 4].map((i) => ({ runId: `live-${i}`, usd: 0.01, at, kind: "dispatch" }));
+    cloud.objects.set(SPEND(), { body: JSON.stringify({ usd: 0, runs: [], reservations: holds }), generation: 1 });
+    expect(await dispatchStep({ ...deps(cloud, env), api: untouchable() })).toBeUndefined();
+    expect(cloud.comments.at(-1)?.body).toContain("limits.maxConcurrentRuns");
+    expect((read(cloud, SPEND())!.reservations as unknown[]).length).toBe(4);
+    expect(read(cloud, GLOBAL())).toBeUndefined();
+  });
+
+  it("refuses when the factory's day is spent across repos, and gives the repo hold back", async () => {
+    const cloud = new FakeCloud();
+    const entries = [{ runId: "elsewhere", repo: "anlinguist/numu-know", kind: "dispatch", heldUsd: 59, settledUsd: 59, at: new Date().toISOString() }];
+    cloud.objects.set(GLOBAL(), { body: JSON.stringify({ version: 1, entries }), generation: 1 });
+    expect(await dispatchStep({ ...deps(cloud, env), api: untouchable() })).toBeUndefined();
+    expect(cloud.comments.at(-1)?.body).toContain("across all repos, is used up ($59.00 of $60)");
+    expect(read(cloud, SPEND())).toMatchObject({ reservations: [] });
+    expect(read(cloud, GLOBAL())).toEqual({ version: 1, entries });
+  });
+
+  it("uses the owner's global limit when one is set", async () => {
+    const cloud = new FakeCloud();
+    cloud.objects.set("globalhost-control/budget/limits.json", { body: JSON.stringify({ version: 1, dailyUsd: 1 }), generation: 1 });
+    expect(await dispatchStep({ ...deps(cloud, env), api: untouchable() })).toBeUndefined();
+    expect(cloud.comments.at(-1)?.body).toContain("($0.00 of $1)");
+  });
+
+  it("fails closed, before any hold, on corrupt global limits", async () => {
+    const cloud = new FakeCloud();
+    cloud.objects.set("globalhost-control/budget/limits.json", { body: "{corrupt", generation: 1 });
+    await expect(dispatchStep({ ...deps(cloud, env), api: untouchable() })).rejects.toThrow("budget/limits.json is not valid");
+    expect(read(cloud, SPEND())).toBeUndefined();
+  });
+
+  it("fails closed on a corrupt global ledger, and gives the repo hold back", async () => {
+    const cloud = new FakeCloud();
+    cloud.objects.set(GLOBAL(), { body: "{corrupt", generation: 1 });
+    await expect(dispatchStep({ ...deps(cloud, env), api: untouchable() })).rejects.toThrow("not a valid global ledger");
+    expect(read(cloud, SPEND())).toMatchObject({ reservations: [] });
+  });
+
+  it("stays inert while the job can't read the global limits (not granted yet), and logs why", async () => {
+    const cloud = new FakeCloud();
+    cloud.failing.set("GET storage.googleapis.com/storage/v1/b/globalhost-control/o/budget%2Flimits.json", 403);
+    const lines: string[] = [];
+    await expect(dispatchStep({ ...deps(cloud, env), api: dyingApi(), log: (l) => lines.push(l) })).rejects.toThrow();
+    expect(lines.some((l) => l.startsWith("global budget: not enforced"))).toBe(true);
+    expect(read(cloud, GLOBAL())).toBeUndefined();
+  });
+
+  it("gives the global hold back too when no session could exist", async () => {
+    const cloud = new FakeCloud();
+    let heldGlobally = false;
+    const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+      heldGlobally ||= ((read(cloud, GLOBAL())?.entries as unknown[] | undefined)?.length ?? 0) > 0;
+      return cloud.fetch(input, init);
+    }) as typeof fetch;
+    await expect(dispatchStep({ ...deps(cloud, env), api: dyingApi(), fetchImpl })).rejects.toThrow();
+    expect(heldGlobally).toBe(true);
+    expect(read(cloud, GLOBAL())).toEqual({ version: 1, entries: [] });
+  });
+
+  it("stops a running session when the factory is paused mid-run: interrupts it, settles its cost, publishes nothing", async () => {
+    const cloud = new FakeCloud();
+    cloud.routes.set(`GET /repos/${REPO}`, { default_branch: "main", full_name: REPO, clone_url: `https://github.com/${REPO}.git`, private: false, owner: { login: "anlinguist", id: OWNER.id } });
+    cloud.routes.set(`GET /repos/${REPO}/issues/comments/556`, { id: 556, body: "Revise the plan", user: OWNER });
+    cloud.comments.push({ issue: 12, body: marker({ role: "planner", session: "sesn_plan", run: "r1", costUsd: 0.5 }) });
+    const session = { status: "idle" as "idle" | "running", costCents: 50, events: [{ type: "user.message" }, { type: "session.status_idle", stopReason: "end_turn" }] as { type: string; stopReason?: string }[] };
+    const calls: string[] = [];
+    const api = {
+      retrieveSession: async () => ({
+        id: "sesn_plan",
+        status: session.status,
+        costCents: session.costCents,
+        activeSeconds: 1,
+        agent: { id: "a", version: 1 },
+        environmentId: "e",
+        metadata: { globalhost_role: "planner", globalhost_repo: REPO, globalhost_issue: "12", globalhost_base: "2".repeat(40), globalhost_run: "r1", globalhost_model: "m" },
+      }),
+      setBudget: async () => undefined,
+      listEvents: async function* () {
+        yield* session.events;
+      },
+      sendMessage: async () => {
+        calls.push("send");
+        session.status = "running";
+        session.events.push({ type: "user.message" });
+        // The owner pauses the factory while the agent works.
+        cloud.objects.set("globalhost-control/state.json", { body: '{"paused":true}', generation: 99 });
+      },
+      streamEvents: async () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) }),
+      interrupt: async () => {
+        calls.push("interrupt");
+        session.status = "idle";
+        session.costCents = 80;
+        session.events.push({ type: "session.status_idle", stopReason: "end_turn" });
+      },
+      listOutputFiles: async () => [{ id: "f1", filename: "report.json", sizeBytes: 10, createdAt: new Date().toISOString() }],
+      downloadFile: async () => Buffer.from(JSON.stringify({ outcome: "done", summary: "half a plan", acceptanceTests: [], checks: [], questions: [] })),
+    } as unknown as NonNullable<DispatchDeps["api"]>;
+    const cloneRepo = async () => {
+      const dir = mkdtempSync(join(tmpdir(), "kill-clone-"));
+      mkdirSync(join(dir, "repo.git"));
+      return { bareDir: join(dir, "repo.git"), bundlePath: join(dir, "repo.bundle"), baseSha: "2".repeat(40) };
+    };
+    const record = await dispatchStep({
+      ...deps(cloud, { ...env, GLOBALHOST_ACTION: "resume", GLOBALHOST_ROLE: "planner", GLOBALHOST_COMMENT: "556" }),
+      api,
+      cloneRepo,
+      stopPollMs: 5,
+    });
+    expect(record).toBeUndefined();
+    expect(calls).toEqual(["send", "interrupt"]);
+    expect(cloud.comments.at(-1)).toEqual({ issue: 12, body: expect.stringContaining("paused while this run was going") });
+    // The turn's cost ($0.80 - $0.50 before it) is settled on the repo record and the global ledger; no hold is left.
+    expect(read(cloud, SPEND())).toMatchObject({ usd: 0.3, reservations: [] });
+    expect(read(cloud, GLOBAL())).toMatchObject({ entries: [{ kind: "dispatch", heldUsd: 2, settledUsd: 0.3 }] });
+    // Nothing was published: no push, no PR, no label.
+    expect(cloud.calls.filter((c) => c.method !== "GET" && !c.path.includes("/comments"))).toEqual([]);
   });
 });

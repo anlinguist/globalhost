@@ -58,6 +58,15 @@ describe("validateFactoryConfig", () => {
     ]);
   });
 
+  it("refuses maxConcurrentRuns below maxConcurrentBuilders, and leaves it unset by default (ADR-0032)", () => {
+    const low = validateFactoryConfig(base({ a: { path: "a", profile: "fake-ext" } }, { limits: { maxConcurrentBuilders: 3, maxConcurrentRuns: 2 } }), fakeRegistry);
+    expect(low.ok ? [] : low.errors.map((e) => `${e.path} ${e.code}`)).toEqual(["limits.maxConcurrentRuns limits_inconsistent"]);
+    const unset = validateFactoryConfig(base({ a: { path: "a", profile: "fake-ext" } }), fakeRegistry);
+    expect(unset.ok && unset.config.limits.maxConcurrentRuns).toBeUndefined();
+    const set = validateFactoryConfig(base({ a: { path: "a", profile: "fake-ext" } }, { limits: { maxConcurrentRuns: 2 } }), fakeRegistry);
+    expect(set.ok && set.config.limits.maxConcurrentRuns).toBe(2);
+  });
+
   it("validates with an empty registry, failing any part with unknown_profile", () => {
     const result = validateFactoryConfig(base({ app: { path: ".", profile: "fake-ext" } }), createRegistry([], []));
     expect(result).toMatchObject({ ok: false, errors: [{ path: "parts.app.profile", code: "unknown_profile" }] });

@@ -44,6 +44,8 @@ export interface FactoryConfig {
   parts: Record<string, PartConfig>;
   limits: {
     maxConcurrentBuilders: number;
+    /** Unset: DEFAULT_MAX_CONCURRENT_RUNS (effectiveMaxConcurrentRuns). */
+    maxConcurrentRuns?: number | undefined;
     perRunUsd: number;
     perRunMinutes: number;
     dailyUsd: number;
@@ -377,6 +379,13 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
     push(["autoMerge"], "automerge_requires_l3", `autoMerge must be empty unless autonomy is L3 (it is ${s.autonomy})`);
   }
 
+  if (s.limits.maxConcurrentRuns !== undefined && s.limits.maxConcurrentRuns < s.limits.maxConcurrentBuilders) {
+    push(
+      ["limits", "maxConcurrentRuns"],
+      "limits_inconsistent",
+      `maxConcurrentRuns ${s.limits.maxConcurrentRuns} is below maxConcurrentBuilders ${s.limits.maxConcurrentBuilders}`,
+    );
+  }
   if (s.limits.perRunUsd > s.limits.dailyUsd) {
     push(["limits", "perRunUsd"], "limits_inconsistent", `perRunUsd ${s.limits.perRunUsd} exceeds dailyUsd ${s.limits.dailyUsd}`);
   }

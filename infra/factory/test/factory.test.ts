@@ -255,6 +255,7 @@ describe("factory infra", () => {
     expect(live.map((r) => r.condition)).toEqual([
       { age: 400, withState: "LIVE", matchesPrefixes: ["metrics/"] },
       { age: 400, withState: "LIVE", matchesPrefixes: ["spend/"] },
+      { age: 400, withState: "LIVE", matchesPrefixes: ["budget/days/"] },
     ]);
     expect(rules.some((r) => r.condition.daysSinceNoncurrentTime === 30)).toBe(true);
   });
@@ -846,6 +847,8 @@ describe("reviewer identity (P2-01, ADR-0018)", () => {
     const grants = resources.filter((r) => r.inputs.member === GH_REVIEW);
     expect(grants.map((r) => `${r.type} ${String(r.inputs.bucket)} ${String(r.inputs.role)}`).sort()).toEqual([
       `gcp:storage/bucketIAMMember:BucketIAMMember ${CONTROL_BUCKET} roles/storage.objectUser`,
+      `gcp:storage/bucketIAMMember:BucketIAMMember ${CONTROL_BUCKET} roles/storage.objectUser`,
+      `gcp:storage/bucketIAMMember:BucketIAMMember ${CONTROL_BUCKET} roles/storage.objectViewer`,
       `gcp:storage/bucketIAMMember:BucketIAMMember ${CONTROL_BUCKET} roles/storage.objectViewer`,
       `gcp:storage/bucketIAMMember:BucketIAMMember ${RUNS_BUCKET} roles/storage.objectCreator`,
     ]);
@@ -855,6 +858,9 @@ describe("reviewer identity (P2-01, ADR-0018)", () => {
         `(resource.name.startsWith("projects/_/buckets/${CONTROL_BUCKET}/objects/spend/") && resource.name.endsWith("/anlinguist__numu-know.json"))`,
     );
     expect(expr("gh-review-control-state")).toBe(`resource.name == "projects/_/buckets/${CONTROL_BUCKET}/objects/state.json"`);
+    // The global budget (ADR-0032): read the owner's limits, compare-and-swap the shared day ledger.
+    expect(expr("gh-review-global-limits")).toBe(`resource.name == "projects/_/buckets/${CONTROL_BUCKET}/objects/budget/limits.json"`);
+    expect(expr("gh-review-global-days")).toBe(`resource.name.startsWith("projects/_/buckets/${CONTROL_BUCKET}/objects/budget/days/")`);
     expect(expr("gh-review-runs-create")).toBe(`resource.name.startsWith("projects/_/buckets/${RUNS_BUCKET}/objects/anlinguist/numu-know/reviews/")`);
     // Nothing project-level, no other kind of grant.
     const elsewhere = resources.filter(

@@ -39,7 +39,7 @@ import {
   type ReviewRun,
 } from "@globalhost/runner";
 import { githubIdEnv, loadConfig, type DispatchDeps, type Env } from "./dispatch.js";
-import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, reviewArchivePrefix, reviewRecordPath, type ReviewHead } from "./gcp.js";
+import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, reviewArchivePrefix, reviewRecordPath, type GlobalBudget, type ReviewHead } from "./gcp.js";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken } from "./github.js";
 import { notifyOwner, reviewNotification } from "./notify.js";
@@ -239,6 +239,9 @@ export async function reviewStep(deps: ReviewDeps): Promise<ReviewStepResult> {
       log("review: the factory is paused; nothing ran");
       return { outcome: "paused" };
     }
+    // Read before claiming, so corrupt global limits fail here instead of stranding a claim (ADR-0032).
+    const globalBudget = await control.globalBudget();
+    if (!globalBudget.enforced) log(`review: global budget not enforced (${globalBudget.why})`);
     // Mint the write token now: an unreadable App key or an App not installed on the repo fails here, before a
     // claim, reservation or session exists, instead of after a paid review that can't be posted.
     await writer();
@@ -249,7 +252,7 @@ export async function reviewStep(deps: ReviewDeps): Promise<ReviewStepResult> {
       return { outcome: "not-claimed", reason: claim.reason };
     }
     log(`review: PR #${target.pr} at ${target.sha.slice(0, 12)}, attempt ${claim.claim.attempt} (${runId})`);
-    return await runClaimed({ deps, api, reader, writer, control, config, ownerIds, botLogin, target, head, runId, jobDeadlineMs: jobStartMs + jobTimeout * 60_000, now });
+    return await runClaimed({ deps, api, reader, writer, control, config, ownerIds, botLogin, target, head, runId, jobDeadlineMs: jobStartMs + jobTimeout * 60_000, now, globalBudget });
   } finally {
     if (target.viaLabel) await unlabel(target.pr);
   }
@@ -270,6 +273,7 @@ interface ClaimedContext {
   /** When the Actions job will be killed (epoch ms). */
   jobDeadlineMs: number;
   now: () => number;
+  globalBudget: GlobalBudget;
 }
 
 /**
@@ -356,7 +360,13 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   let spec: ReviewSpecInputs = { steering: [], steeringIncomplete: false, editedOut: [] };
 
   try {
-    const reserved = await control.reserveReview(head, runId, { perRun: limits.reviewPerRunUsd, perPr: limits.reviewPerPrUsd, dailyUsd: limits.dailyUsd });
+    const reserved = await control.reserveReview(head, runId, {
+      perRun: limits.reviewPerRunUsd,
+      perPr: limits.reviewPerPrUsd,
+      dailyUsd: limits.dailyUsd,
+      ...(c.globalBudget.enforced ? { globalDailyUsd: c.globalBudget.dailyUsd } : {}),
+    });
+    if (!reserved.reserved) log(`review: not run (${reserved.reason})`);
     if (!reserved.reserved && reserved.reason === "already-recorded") {
       settle = false;
       return { outcome: "already-recorded" };
@@ -452,6 +462,9 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
             },
             // The bundle the diff was read from: the reviewer sees exactly what was scanned.
             cloneReview: async () => prepared,
+            // The kill switch stops a running review too (ADR-0032); it settles and records as failed.
+            shouldStop: () => control.paused(),
+            ...(deps.stopPollMs === undefined ? {} : { stopPollMs: deps.stopPollMs }),
           },
         );
       } catch (err) {

@@ -5,7 +5,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { DispatchRepo, FactoryConfig } from "./config.js";
-import { createRepoBucketGrants } from "./principals.js";
+import { createGlobalBudgetGrants, createRepoBucketGrants } from "./principals.js";
 
 export const REVIEW_WORKFLOW = ".github/workflows/globalhost-review.yml";
 export const REVIEW_PROVIDER_ID = "globalhost-review";
@@ -157,6 +157,7 @@ export function createReviewer({ config, pool, control, runs, controlStateObject
         expression: pulumi.interpolate`resource.name == "projects/_/buckets/${control.name}/objects/${controlStateObject}"`,
       },
     });
+    createGlobalBudgetGrants("gh-review", member, control);
     new gcp.storage.BucketIAMMember("gh-review-runs-create", {
       bucket: runs.name,
       role: "roles/storage.objectCreator", // create-only archive; no read, overwrite or delete

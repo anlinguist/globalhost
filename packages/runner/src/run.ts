@@ -28,6 +28,7 @@ import {
   ensureAgent,
   ensureEnvironment,
   waitForTurn,
+  KILLED_STOP_REASON,
   type AgentRef,
   type EnvironmentSpec,
   type ManagedAgentsApi,
@@ -93,6 +94,13 @@ export interface RunDeps {
   settleMs?: number;
   /** Test seam for bundling a PR for review; defaults to createReviewBundle. */
   cloneReview?: typeof createReviewBundle;
+  /**
+   * The kill switch (ADR-0032), polled while a turn runs (WaitOptions.shouldStop). True interrupts the session and
+   * ends the turn with stopReason "killed", so the caller settles its cost and publishes nothing new.
+   */
+  shouldStop?: () => Promise<boolean>;
+  /** How often shouldStop is asked (default 30 s). */
+  stopPollMs?: number;
 }
 
 /**
@@ -935,16 +943,22 @@ async function runTurn(
     now,
     // With a hard deadline, check it more often than the default minute of quiet.
     ...(t.hardDeadline === undefined ? {} : { quietMs: 30_000 }),
+    ...(deps.shouldStop ? { shouldStop: deps.shouldStop, ...(deps.stopPollMs === undefined ? {} : { stopPollMs: deps.stopPollMs }) } : {}),
   });
   if (wait.reconnects > 0) deps.log(`event stream reconnected ${wait.reconnects} time(s)`);
-  if (wait.stopReason === "timeout") {
-    deps.log(`timed out after ${Math.round((now() - sentAt) / 60_000)} min; interrupting`);
+  if (wait.stopReason === "timeout" || wait.stopReason === KILLED_STOP_REASON) {
+    const why = wait.stopReason;
+    deps.log(
+      why === KILLED_STOP_REASON
+        ? "the factory was paused (kill switch); interrupting"
+        : `timed out after ${Math.round((now() - sentAt) / 60_000)} min; interrupting`,
+    );
     await deps.api.interrupt(t.sessionId).catch(() => undefined);
     // Give the interrupt a moment to land so outputs and cost are final; the status stays "timeout".
     // At least MIN_INTERRUPT_WAIT_MS even past the interrupt deadline: the settle margin has room for it.
     const until = Math.max(now() + MIN_INTERRUPT_WAIT_MS, Math.min(now() + 120_000, t.interruptDeadline ?? Number.POSITIVE_INFINITY));
     await waitForTurn(deps.api, t.sessionId, { priorMessages: t.priorMessages, deadline: until, now, ...(t.interruptDeadline === undefined ? {} : { quietMs: 10_000 }) });
-    wait = { ...wait, stopReason: "timeout" };
+    wait = { ...wait, stopReason: why };
   }
 
   let session = await deps.api.retrieveSession(t.sessionId);
