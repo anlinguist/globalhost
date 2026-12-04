@@ -24,6 +24,7 @@ import {
   SHIP_LABEL,
   shipChallenge,
   summarizeChecks,
+  type ChecksSummary,
   type ShipAttestation,
 } from "@globalhost/core";
 import { verifyAuthenticationResponse } from "@simplewebauthn/server";
@@ -94,6 +95,38 @@ const refuse = (reason: string, text: string): never => {
   throw new WriteRefused(reason, `${text} Nothing was changed.`);
 };
 
+/** The head's checks as the ship step judges them, or why this server can't judge them. */
+export type HeadChecks = (ChecksSummary & { passed: number }) | { state: "unknown"; reason: "ci_checks_unset" | "too_many_checks" };
+
+/**
+ * The head's checks, judged exactly as the ship action does (core summarizeChecks): every check run and status on the
+ * head (the merge App's own checks and the report-only SHIP_IGNORED_CHECKS left out unless a rule requires them), the
+ * rules' required contexts on `branch` from the App a rule names, and the repo's factory CI checks (SHIP_CI_CHECKS).
+ * `ship` refuses on anything but success; `item` reports it as `shipGate` so the app offers Ship on the same answer.
+ * `runs`, when the caller already read the head's check runs.
+ */
+export async function headChecks(ctx: Ctx, gh: GitHubReader, repo: string, sha: string, branch: string, runs?: z.infer<typeof CheckRunsSchema>): Promise<HeadChecks> {
+  const ciChecks = ctx.cfg.shipCiChecks.get(repo.toLowerCase());
+  if (!ciChecks) return { state: "unknown", reason: "ci_checks_unset" };
+  const read = runs ?? (await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema));
+  if (read.check_runs.length >= 100) return { state: "unknown", reason: "too_many_checks" };
+  const statuses = await gh.get(`/repos/${repo}/commits/${sha}/status?per_page=100`, CombinedStatusSchema);
+  const rules = await gh.get(`/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`, Rules);
+  const required = rules
+    .filter((r) => r.type === "required_status_checks")
+    .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
+    .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
+  const summary = summarizeChecks({
+    checkRuns: read.check_runs.map((r, i) => ({ id: r.id ?? i, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null })),
+    statuses: statuses.statuses,
+    required,
+    ciChecks,
+    mergeAppSlug: ctx.cfg.mergeAppSlug,
+  });
+  const passed = read.check_runs.filter((r) => r.status === "completed").length + statuses.statuses.filter((s) => s.state === "success").length;
+  return { ...summary, passed };
+}
+
 /**
  * The ADR-0021 §6 conditions, read fresh: an open factory PR into the default branch, opened by the factory bot from a
  * same-repo `factory/issue-<n>` branch, for an issue the owner opened or started; no conflict; every check on the head
@@ -145,23 +178,10 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
 
   // Every check on the head passed (the merge App's own check excluded), the ruleset's required contexts are there
   // (from the App a rule names), and each of the repo's factory CI checks (SHIP_CI_CHECKS) succeeded.
-  const ciChecks = ctx.cfg.shipCiChecks.get(repo.toLowerCase());
-  if (!ciChecks) refuse("ci_checks_unset", `${repo} has no factory CI checks configured for ship on this server (SHIP_CI_CHECKS).`);
-  const runs = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
-  if (runs.check_runs.length >= 100) refuse("too_many_checks", `${repo}#${pr} has more check runs than this tool reads.`);
-  const statuses = await gh.get(`/repos/${repo}/commits/${sha}/status?per_page=100`, CombinedStatusSchema);
-  const rules = await gh.get(`/repos/${repo}/rules/branches/${encodeURIComponent(defaultBranch)}`, Rules);
-  const required = rules
-    .filter((r) => r.type === "required_status_checks")
-    .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
-    .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
-  const checks = summarizeChecks({
-    checkRuns: runs.check_runs.map((r, i) => ({ id: r.id ?? i, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null })),
-    statuses: statuses.statuses,
-    required,
-    ciChecks: ciChecks!,
-    mergeAppSlug: ctx.cfg.mergeAppSlug,
-  });
+  const checks = await headChecks(ctx, gh, repo, sha, defaultBranch);
+  if (checks.state === "unknown") {
+    return refuse(checks.reason, checks.reason === "ci_checks_unset" ? `${repo} has no factory CI checks configured for ship on this server (SHIP_CI_CHECKS).` : `${repo}#${pr} has more check runs than this tool reads.`);
+  }
   if (checks.state === "pending") refuse("checks_pending", `Checks on ${repo}#${pr} are still running. Try again once they pass.`);
   if (checks.state === "failure") refuse("checks_failed", `A check on ${repo}#${pr} didn't pass.`);
   if (checks.state === "none") refuse("no_checks", `No checks ran on ${repo}#${pr}'s head.`);
@@ -171,7 +191,7 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
   if (!review || review.sha !== sha) refuse("verdict_missing", `${repo}#${pr} has no factory review on its current head.`);
   if (review!.verdict === "escalate" || review!.escalations) refuse("verdict_escalated", `The factory review of ${repo}#${pr} escalated to the owner: review it on GitHub.`);
 
-  const passed = runs.check_runs.filter((r) => r.status === "completed").length + statuses.statuses.filter((s) => s.state === "success").length;
+  const passed = checks.passed;
   return {
     repo,
     pr,

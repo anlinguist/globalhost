@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateMergePolicy,
   GUARDRAILS_CHECK,
+  SHIP_IGNORED_CHECKS,
+  TESTS_FIRST_CHECK,
   headPushTime,
   issueOrigin,
   MERGE_POLICY_CHECK,
@@ -331,6 +333,74 @@ describe("summarizeChecks", () => {
     it("refuses a rule that requires it without pinning its App: any workflow could post it", () => {
       const forged = summarizeChecks({ ...base, checkRuns: [run(1, GUARDRAILS_CHECK, "completed", "success")], required: [{ context: GUARDRAILS_CHECK }] });
       expect(forged).toEqual({ state: "failure", failing: [GUARDRAILS_CHECK], pending: [] });
+    });
+  });
+
+  describe("the tests-first check (report-only, ADR-0029)", () => {
+    const base = { ciChecks: [], mergeAppSlug: "m" };
+    const ci = run(1, "ci", "completed", "success");
+    it("doesn't block a ship: a legacy failing commit status or run of that name, from anyone, counts for nothing (numu-know #58)", () => {
+      for (const st of ["failure", "error", "pending"]) {
+        const checks = summarizeChecks({ ...base, checkRuns: [ci], statuses: [{ context: TESTS_FIRST_CHECK, state: st }], required: [{ context: "ci" }] });
+        expect(checks).toEqual({ state: "success", failing: [], pending: [] });
+        expect(evaluateMergePolicy(input({ checks })).action).toBe("merge");
+      }
+      for (const t of [run(2, TESTS_FIRST_CHECK, "completed", "failure"), run(2, TESTS_FIRST_CHECK, "in_progress", null), run(2, TESTS_FIRST_CHECK, "completed", "neutral", "impostor", 999)]) {
+        expect(summarizeChecks({ ...base, checkRuns: [ci, t], statuses: [], required: [] })).toEqual({ state: "success", failing: [], pending: [] });
+      }
+      // On its own it isn't a check at all: nothing ran.
+      expect(summarizeChecks({ ...base, checkRuns: [run(2, TESTS_FIRST_CHECK, "completed", "success")], statuses: [], required: [] }).state).toBe("none");
+      expect(SHIP_IGNORED_CHECKS).toEqual([GUARDRAILS_CHECK, TESTS_FIRST_CHECK]);
+    });
+
+    it("a spoofed passing run or status doesn't satisfy a rule that requires it from another App", () => {
+      const pinned = [{ context: TESTS_FIRST_CHECK, appId: 4242 }];
+      const spoofed = summarizeChecks({ ...base, checkRuns: [ci, run(2, TESTS_FIRST_CHECK, "completed", "success", "impostor", 999)], statuses: [{ context: TESTS_FIRST_CHECK, state: "success" }], required: pinned });
+      expect(spoofed).toEqual({ state: "pending", failing: [], pending: [TESTS_FIRST_CHECK] });
+      expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, TESTS_FIRST_CHECK, "completed", "success", "globalhost-ai", 4242)], statuses: [], required: pinned }).state).toBe("success");
+    });
+
+    it("once a rule requires it, normal rules apply: a failure from anyone blocks, and an unpinned rule is refused", () => {
+      const pinned = [{ context: TESTS_FIRST_CHECK, appId: 4242 }];
+      expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, TESTS_FIRST_CHECK, "completed", "failure", "globalhost-ai", 4242)], statuses: [], required: pinned }).state).toBe("failure");
+      const withStatus = summarizeChecks({ ...base, checkRuns: [ci, run(3, TESTS_FIRST_CHECK, "completed", "success", "globalhost-ai", 4242)], statuses: [{ context: TESTS_FIRST_CHECK, state: "failure" }], required: pinned });
+      expect(withStatus.failing).toEqual([TESTS_FIRST_CHECK]);
+      const unpinned = summarizeChecks({ ...base, checkRuns: [ci, run(2, TESTS_FIRST_CHECK, "completed", "success")], statuses: [], required: [{ context: TESTS_FIRST_CHECK }] });
+      expect(unpinned).toEqual({ state: "failure", failing: [TESTS_FIRST_CHECK], pending: [] });
+    });
+
+    it("only the exact name is ignored: lookalikes (case, padding, homoglyphs, prefix, suffix) still count and still block", () => {
+      const lookalikes = [
+        "Globalhost/Tests-First",
+        "GLOBALHOST/TESTS-FIRST",
+        " globalhost/tests-first",
+        "globalhost/tests-first ",
+        "globalhost/tests-first\t",
+        "globalhost/tеsts-first", // Cyrillic е
+        "globalhost/tests‐first", // U+2010 hyphen
+        "globalhost／tests-first", // fullwidth solidus
+        "globalhost/tests-first​", // zero-width space
+        "ci/globalhost/tests-first",
+        "globalhost/tests-first-required",
+        "globalhost/tests",
+        "globalhost/guardrails ",
+        "Globalhost/Guardrails",
+      ];
+      for (const name of lookalikes) {
+        expect(SHIP_IGNORED_CHECKS, name).not.toContain(name);
+        expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, name, "completed", "failure")], statuses: [], required: [] }), name).toEqual({ state: "failure", failing: [name], pending: [] });
+        expect(summarizeChecks({ ...base, checkRuns: [ci], statuses: [{ context: name, state: "failure" }], required: [] }).state, name).toBe("failure");
+        expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, name, "in_progress", null)], statuses: [], required: [] }).state, name).toBe("pending");
+      }
+    });
+
+    it("a rule requiring guardrails doesn't make tests-first count, and the other way round", () => {
+      const g = [{ context: GUARDRAILS_CHECK, appId: 4242 }];
+      const s = summarizeChecks({ ...base, checkRuns: [ci, run(2, GUARDRAILS_CHECK, "completed", "success", "globalhost-ai", 4242)], statuses: [{ context: TESTS_FIRST_CHECK, state: "failure" }], required: g });
+      expect(s.state).toBe("success");
+      const t = [{ context: TESTS_FIRST_CHECK, appId: 4242 }];
+      const s2 = summarizeChecks({ ...base, checkRuns: [ci, run(2, TESTS_FIRST_CHECK, "completed", "success", "globalhost-ai", 4242), run(3, GUARDRAILS_CHECK, "completed", "failure")], statuses: [], required: t });
+      expect(s2.state).toBe("success");
     });
   });
 
