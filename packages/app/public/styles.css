@@ -331,6 +331,9 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .sheet-back { margin-left: -10px; }
 .sheet-done { justify-self: end; font-weight: 600; margin-right: -6px; }
+/* Keyboard focus on the bar's text buttons: a soft rounded ring, not a square box. The sheet itself takes focus on open. */
+.sheet-back:focus-visible, .sheet-done:focus-visible { border-radius: 10px; outline-offset: 0; }
+dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 .panel-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
 .panel-frame { grid-template-columns: minmax(0, 1fr); }
 .panel-body > .panel + .group-title, .panel-body > .group-title:first-child { margin-top: 8px; }

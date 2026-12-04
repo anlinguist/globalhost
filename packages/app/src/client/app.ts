@@ -828,6 +828,11 @@ interface TrustedTypesFactory {
 }
 
 /** Registers the offline shell. Under Trusted Types, `register` takes a TrustedScriptURL: the policy allows "/sw.js" only. */
+/** sessionStorage key: the chat to reopen after a reload for a new build. */
+const REOPEN_KEY = "ghost-reopen";
+/** A new build arriving this soon after the app opened reloads at once: the owner hasn't started reading. */
+const JUST_OPENED_MS = 8_000;
+
 function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator)) return;
   const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesFactory }).trustedTypes;
@@ -841,7 +846,49 @@ function registerServiceWorker(): void {
         })
         .createScriptURL(SW_URL)
     : SW_URL;
-  void navigator.serviceWorker.register(url as string, { scope: "/" }).catch(() => undefined);
+  let hadController = navigator.serviceWorker.controller !== null;
+  void navigator.serviceWorker
+    .register(url as string, { scope: "/" })
+    .then((reg) => {
+      // A home-screen app can stay open for days: look for a new build whenever it comes back to the foreground.
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void reg.update().catch(() => undefined);
+      });
+    })
+    .catch(() => undefined);
+  // The shell is served from the build's cache, so a new build only takes over after a reload. When a new build's worker
+  // takes control (not on the very first install), reload once, when nothing would be lost: right after the app opened
+  // (the owner hasn't started reading yet), else the next time it comes back to the foreground. The open chat survives
+  // it: its id goes to sessionStorage and the reloaded app reopens it.
+  let reloaded = false;
+  const safeToReload = (): boolean => {
+    if (isBusy()) return false;
+    for (const t of document.querySelectorAll<HTMLTextAreaElement>("textarea")) if (t.value.trim() !== "") return false;
+    return document.querySelector("li.att, dialog[open]") === null;
+  };
+  const reload = (): void => {
+    reloaded = true;
+    const id = currentConversation();
+    try {
+      if (id) sessionStorage.setItem(REOPEN_KEY, id);
+    } catch {
+      // Storage unavailable: the reload opens a new chat; the old one is still in Chats.
+    }
+    location.reload();
+  };
+  const onForeground = (): void => {
+    if (document.visibilityState !== "visible" || reloaded) return;
+    if (safeToReload()) reload();
+  };
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (reloaded) return;
+    if (performance.now() < JUST_OPENED_MS && safeToReload()) return reload();
+    document.addEventListener("visibilitychange", onForeground);
+  });
   // The service worker says when a push arrived (sw.ts), so the count is fresh before the owner opens the inbox.
   navigator.serviceWorker.addEventListener("message", (e: MessageEvent) => {
     const d: unknown = e.data;
@@ -878,7 +925,16 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("focus", () => void refreshBadge());
 registerServiceWorker();
 wireHeader();
-void renderChat(main);
+void renderChat(main).then(() => {
+  let id: string | null = null;
+  try {
+    id = sessionStorage.getItem(REOPEN_KEY);
+    sessionStorage.removeItem(REOPEN_KEY);
+  } catch {
+    // Storage unavailable: nothing to reopen.
+  }
+  if (id && /^[A-Za-z0-9_-]{1,64}$/.test(id)) void openConversation(id);
+});
 void refreshStatus();
 void refreshBadge(true);
 route();
