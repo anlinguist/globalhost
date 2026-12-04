@@ -602,6 +602,10 @@ export function upstreamErrorFields(e: unknown): Record<string, string | number>
   if (typeof t === "string") o.type = t.slice(0, 80);
   const id = r.request_id ?? r.requestID;
   if (typeof id === "string") o.requestId = id.slice(0, 80);
-  o.detail = e.message.replace(/\s+/g, " ").slice(0, 300);
+  o.detail = e.message
+    .replace(/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, "[REDACTED:jwt]")
+    .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, "[REDACTED]")
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
   return o;
 }

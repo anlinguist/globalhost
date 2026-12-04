@@ -14,6 +14,13 @@ describe("upstreamErrorFields", () => {
     expect(String(f.detail).length).toBeLessThanOrEqual(300);
     expect(String(f.detail)).not.toContain("\n");
   });
+  it("redacts JWTs and long base64 strings before slicing", () => {
+    const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJlLXZhbHVlLWhlcmU";
+    const f = upstreamErrorFields(new Error(`invalid assertion ${jwt} key ${"A".repeat(64)}`));
+    expect(String(f.detail)).not.toContain("eyJ");
+    expect(String(f.detail)).not.toContain("A".repeat(40));
+    expect(String(f.detail)).toContain("[REDACTED:jwt]");
+  });
   it("handles non-errors", () => {
     expect(upstreamErrorFields("boom")).toEqual({ error: "string" });
   });
