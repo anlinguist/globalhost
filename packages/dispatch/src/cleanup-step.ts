@@ -209,7 +209,7 @@ interface PlannedReview {
   repo: string;
   release: { runId: string; usd: number }[];
   purge: boolean;
-  /** The purge deletes a ledger that records reviews, because its retention ran out (ADR-0032). */
+  /** The purge deletes a ledger that records reviews, because its retention ran out (ADR-0034). */
   expired: boolean;
 }
 

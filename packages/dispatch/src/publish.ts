@@ -257,7 +257,7 @@ export function pullRequestBody(issue: number): string {
     "",
     "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR.",
     "",
-    "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0032); below L3 it only records what it would have done.",
+    "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0034); below L3 it only records what it would have done.",
   ].join("\n");
 }
 

@@ -15,7 +15,7 @@
 #                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
 #                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
 #                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
-#                  First it records the merge policy's own decision on each open factory PR (`merge-policy`, ADR-0032:
+#                  First it records the merge policy's own decision on each open factory PR (`merge-policy`, ADR-0034:
 #                  shadow by default; acting merges only at an effective L3), reading verdicts from the review ledger in
 #                  GCS (after an optional google-github-actions/auth step) and running the guardrails engine itself.
 #   guardrails     globalhost-guardrails.yml (P2-03, ADR-0028): runs the guardrails engine on a factory PR's head in a
@@ -91,7 +91,7 @@ inputs:
     required: false
     default: ""
   merge-policy:
-    description: "ship: the merge policy's own decision (ADR-0032). shadow: record it on every factory PR as the neutral check globalhost/merge-decision, never merge. acting: also merge a head the policy approves, only at an effective L3. off: don't compute it. Written in the workflow file"
+    description: "ship: the merge policy's own decision (ADR-0034). shadow: record it on every factory PR as the neutral check globalhost/merge-decision, never merge. acting: also merge a head the policy approves, only at an effective L3. off: don't compute it. Written in the workflow file"
     required: false
     default: "shadow"
   require-verdict:

@@ -80,7 +80,7 @@ export interface ShipDeps {
   mintToken?: () => Promise<string>;
   /** The CLI's entry script: the merge policy runs the guardrails engine as `node <entry> dispatch guardrails-eval`. */
   childEntry?: string;
-  /** Test seams for the merge policy's own decision (ADR-0032). */
+  /** Test seams for the merge policy's own decision (ADR-0034). */
   runEval?: (input: EvalInput) => Promise<ChildResult>;
   decisionDeps?: Partial<DecisionDeps>;
 }
@@ -108,7 +108,7 @@ interface ShipConfig {
   alwaysRequireAttestation: boolean;
   /** The factory CI's check-run names, written in the workflow file: each must have succeeded on the head. */
   ciChecks: string[];
-  /** The merge policy's own decision (ADR-0032): off, shadow (default) or acting, written in the workflow file. */
+  /** The merge policy's own decision (ADR-0034): off, shadow (default) or acting, written in the workflow file. */
   policyMode: "off" | "shadow" | "acting";
 }
 
@@ -449,7 +449,7 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
 
   const outcomes: ShipOutcome[] = [];
   const first = await eventPr(env);
-  // The merge policy's own decision first (ADR-0032), so it is recorded on a PR before an owner's ship merges it.
+  // The merge policy's own decision first (ADR-0034), so it is recorded on a PR before an owner's ship merges it.
   if (cfg.policyMode !== "off") {
     const runEval = deps.runEval ?? (deps.childEntry ? spawnGuardrailsEval(deps.childEntry) : undefined);
     const decisionDeps: DecisionDeps = {

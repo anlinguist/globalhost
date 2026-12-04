@@ -115,7 +115,7 @@ jobs:
       contents: read
       issues: write # comment on and close the factory issue
       pull-requests: write # comment on the merged PR and list a commit's PRs
-      checks: read # the merge App's decision record on a merged head: did the merge policy merge it by itself (ADR-0032)
+      checks: read # the merge App's decision record on a merged head: did the merge policy merge it by itself (ADR-0034)
     steps:
       - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
         with:

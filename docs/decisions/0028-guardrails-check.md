@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-03
-- Amended by: ADR-0032 §4 (the merge policy re-runs the engine itself in the ship job, so §2 needs no new App)
+- Amended by: ADR-0034 §4 (the merge policy re-runs the engine itself in the ship job, so §2 needs no new App)
 - Builds: ADR-0015 §8–10 (triggers, `approved:*` semantics), PLAN P2-03 slice 1 (the pure engine)
 
 ## Context

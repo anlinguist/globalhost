@@ -1,4 +1,4 @@
-// Demotion (ADR-0015 §12, ADR-0032): on an incident caused by an agent merge, trusted code opens a `factory:demoted`
+// Demotion (ADR-0015 §12, ADR-0034): on an incident caused by an agent merge, trusted code opens a `factory:demoted`
 // issue. While it's open (or until an owner closes it directly) the merge policy can't act: the effective level is L2.
 // The issue is the flag; there is no second copy.
 //
@@ -90,7 +90,7 @@ export async function openDemotionIssue(gh: GitHubClient, repo: string, triggers
         "The merge policy merged a PR by itself and then:",
         ...lines,
         "",
-        "While this issue is open the repo's effective autonomy level is L2: the merge policy records what it would do and never merges (ADR-0015 §12, ADR-0032). Only an owner closing this issue directly, on GitHub, restores the level; closing it through an App (the MCP server) or by anyone else doesn't.",
+        "While this issue is open the repo's effective autonomy level is L2: the merge policy records what it would do and never merges (ADR-0015 §12, ADR-0034). Only an owner closing this issue directly, on GitHub, restores the level; closing it through an App (the MCP server) or by anyone else doesn't.",
       ].join("\n"),
     },
     z.object({ number: z.number().int().positive() }),

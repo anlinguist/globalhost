@@ -151,7 +151,7 @@ class Fake {
       return Response.json({ content: Buffer.from(this.factoryYaml).toString("base64"), encoding: "base64" });
     }
     if (p === `/repos/${REPO}/commits/${SHA}/pulls`) return Response.json(this.pulls);
-    // Demotion (ADR-0032): merged PRs are the owner's, with no merge-policy decision record.
+    // Demotion (ADR-0034): merged PRs are the owner's, with no merge-policy decision record.
     if ((m = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p))) {
       return Response.json({ number: Number(m[1]), merged_at: "2026-11-01T00:00:00Z", merged_by: { login: "anlinguist", type: "User" }, head: { ref: "factory/issue-7", sha: SHA } });
     }

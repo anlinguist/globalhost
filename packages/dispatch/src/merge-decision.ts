@@ -1,4 +1,4 @@
-// The merge policy's own decision, in the ship step (PLAN P2-01c, ADR-0015 §6–12, ADR-0032). The ship action calls
+// The merge policy's own decision, in the ship step (PLAN P2-01c, ADR-0015 §6–12, ADR-0034). The ship action calls
 // this before it handles owners' ships. For each open factory PR (the event's first, then the oldest) it reads every
 // input fresh, with the merge App's token, decides with core `decideAutonomousMerge`, and records the decision as the
 // `globalhost/merge-decision` check on the head (always `neutral`; nothing requires it). It acts on a merge decision
@@ -237,8 +237,8 @@ export function renderDecision(
   lines.push(
     "",
     acted
-      ? "The policy merged this exact head itself (ADR-0015 §6, ADR-0032)."
-      : "Shadow record: this check never passes or blocks anything. It is what the merge policy would do here; the owner's `factory:ship` is unaffected (ADR-0032).",
+      ? "The policy merged this exact head itself (ADR-0015 §6, ADR-0034)."
+      : "Shadow record: this check never passes or blocks anything. It is what the merge policy would do here; the owner's `factory:ship` is unaffected (ADR-0034).",
   );
   return { title: TITLE[d.action][acted ? 1 : 0], summary: lines.join("\n") };
 }
@@ -409,7 +409,7 @@ async function act(
       head_sha: sha,
       status: "completed",
       conclusion: "success",
-      output: { title: "The merge policy's own decision (L3)", summary: `Head \`${sha}\`: review, guardrails, provenance and CI all allow it (ADR-0015 §6, ADR-0032).` },
+      output: { title: "The merge policy's own decision (L3)", summary: `Head \`${sha}\`: review, guardrails, provenance and CI all allow it (ADR-0015 §6, ADR-0034).` },
     },
     CheckRun,
   );

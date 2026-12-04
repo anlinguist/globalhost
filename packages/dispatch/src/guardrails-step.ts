@@ -185,7 +185,7 @@ const OutputSchema = z.discriminatedUnion("ok", [
     ok: z.literal(true),
     report: z.strictObject({ verdict: z.enum(["pass", "needsApproval", "fail"]), entries: z.array(EntrySchema).min(1).max(500) }),
     ownerIds: z.array(z.number().int().positive()).max(50),
-    // Read by the merge policy only (ADR-0032); optional so an older child's answer still parses (no policy = can't act).
+    // Read by the merge policy only (ADR-0034); optional so an older child's answer still parses (no policy = can't act).
     policy: z
       .strictObject({ autonomy: z.enum(["L0", "L1", "L2", "L3"]), releaseSafe: z.boolean(), reviewPerPrUsd: z.number().positive().max(50) })
       .optional(),

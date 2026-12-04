@@ -1,4 +1,4 @@
-// The merge policy's own decision (P2-01c, ADR-0015 §6–12, ADR-0032): fail closed, SHA-bound, provenance and taint,
+// The merge policy's own decision (P2-01c, ADR-0015 §6–12, ADR-0034): fail closed, SHA-bound, provenance and taint,
 // the trigger constant, and the level, demotion and promotion rules. Adversarial cases are named as such.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";

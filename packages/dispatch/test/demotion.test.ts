@@ -1,4 +1,4 @@
-// Demotion (ADR-0015 §12, ADR-0032): an incident caused by a merge the policy made by itself opens factory:demoted.
+// Demotion (ADR-0015 §12, ADR-0034): an incident caused by a merge the policy made by itself opens factory:demoted.
 import { describe, expect, it } from "vitest";
 import { demotionTriggers, mergedByPolicy, openDemotionIssue } from "../src/demotion.js";
 import { GitHubClient } from "../src/github.js";

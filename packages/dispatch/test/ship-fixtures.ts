@@ -95,7 +95,7 @@ export interface Scenario {
   mergeStatus: number;
   /** What the last look before merging sees, if different from `labels`. */
   labelsAtMerge?: string[];
-  /** The merge policy's own reads (ADR-0032): comments on the factory issue (#7), issues labelled factory:demoted. */
+  /** The merge policy's own reads (ADR-0034): comments on the factory issue (#7), issues labelled factory:demoted. */
   issueComments?: unknown[];
   demoted?: unknown[];
   /** Events of a demotion issue, by number. */

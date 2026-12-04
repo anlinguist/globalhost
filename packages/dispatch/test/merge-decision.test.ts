@@ -1,4 +1,4 @@
-// The merge policy's own decision in the ship step (P2-01c, ADR-0032): shadow by default, acting only at an effective
+// The merge policy's own decision in the ship step (P2-01c, ADR-0034): shadow by default, acting only at an effective
 // L3, SHA-bound and fail-closed. GitHub is the ship step's fake; the ledger and the final diff are seams here, and
 // `finalDiffFromGit` is tested below against real git repos with the real guardrails engine.
 import { createRegistry, DECISION_REASONS, ReviewLedgerSchema, ShadowEntrySchema, z, type DeployAdapter, type ShadowEntry } from "@globalhost/core";

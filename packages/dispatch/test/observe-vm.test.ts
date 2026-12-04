@@ -74,7 +74,7 @@ class Fake {
         },
       ]);
     }
-    // Demotion (ADR-0032): the merged PR is the owner's, with no merge-policy decision record.
+    // Demotion (ADR-0034): the merged PR is the owner's, with no merge-policy decision record.
     if ((m = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p))) {
       return Response.json({ number: Number(m[1]), merged_at: "2026-12-01T00:00:00Z", merged_by: { login: "anlinguist", type: "User" }, head: { ref: "factory/issue-12", sha: SHA } });
     }

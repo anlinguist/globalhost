@@ -1,11 +1,11 @@
-# ADR-0032: The merge policy's own decision (shadow at L2, acting at L3)
+# ADR-0034: The merge policy's own decision (shadow at L2, acting at L3)
 
 - Status: proposed
 - Date: 2026-12-03
 - Builds: PLAN P2-01c, ADR-0015 §6–10 and §12
 - Amends: ADR-0015 §6 (decisions are recorded on GitHub, not as a GCS run record), ADR-0020 (sets the retention of per-PR review ledgers), ADR-0025 (the ship job also records, and at L3 acts on, the policy's own decision), ADR-0028 §2 (the policy re-runs the guardrails engine itself; no new App)
 - Relates to: ADR-0022 §2 (the token broker), ADR-0027 (review rounds), CLAUDE.md #3 and #6
-- Numbering: written in parallel with other tracks; renumber on merge if 0032 is taken.
+- Numbering: written in parallel with other tracks; renumber on merge if 0034 is taken.
 
 ## Context
 

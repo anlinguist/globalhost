@@ -31,7 +31,7 @@ describe("globalhost-ship.yml template", () => {
     expect(workflow).toContain("environment: globalhost-merge");
     expect(workflow).toMatch(/permissions:\n {6}id-token: write #/);
     expect(workflow).not.toMatch(/actions\/checkout/);
-    // The only other step: GCP for the ledger read, pinned, and skipped until the owner sets its variable (ADR-0032).
+    // The only other step: GCP for the ledger read, pinned, and skipped until the owner sets its variable (ADR-0034).
     const uses = [...workflow.matchAll(/uses: ([^\s]+)/g)].map((m) => m[1]!.split("@")[0]);
     expect(uses).toEqual(["google-github-actions/auth", "anlinguist/globalhost/packages/action"]);
     expect(workflow).toMatch(/- if: vars\.GLOBALHOST_MERGE_POLICY_WIF_PROVIDER != ''\n {8}uses: google-github-actions\/auth@[0-9a-f]{40} #/);
@@ -57,7 +57,7 @@ describe("globalhost-ship.yml template", () => {
       expect(workflow).toMatch(new RegExp(`\\n {10}${input}: `));
     }
     expect(workflow).toContain('require-attestation: "true"');
-    // Shadow by default, in the file and the action (ADR-0032): the policy never merges until the owner writes acting.
+    // Shadow by default, in the file and the action (ADR-0034): the policy never merges until the owner writes acting.
     expect(workflow).toMatch(/\n {10}merge-policy: shadow\n/);
     expect(action).toMatch(/merge-policy:\n(?: {4}.*\n)* {4}default: "shadow"/);
     // The ship page's RP ID (ADR-0025 §4), written in the file and the action's default; never the MCP Worker's.

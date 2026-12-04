@@ -963,7 +963,7 @@ export class ControlPlane {
    * delete fails. "deleted" says only that nothing that should go is left.
    */
   /**
-   * `deleteRecordedLedger`: also delete a ledger that records reviews (its retention ran out, ADR-0032). Without it only
+   * `deleteRecordedLedger`: also delete a ledger that records reviews (its retention ran out, ADR-0034). Without it only
    * an empty ledger goes. A ledger with an open reservation, or a corrupt one, is never deleted.
    */
   async deleteReviewState(pr: ReviewPr, claimShas: readonly string[], opts: { deleteRecordedLedger?: boolean } = {}): Promise<"deleted" | "held" | "corrupt" | "conflict"> {

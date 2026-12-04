@@ -318,7 +318,7 @@ describe("review state policy", () => {
     expect(planReviewPr(closed(days), null, NOW_MS)).toEqual({ release: [], deleteClaims: purge, deleteLedger: false }); // claims with no ledger
   });
 
-  it(`keeps a ledger with a review in it until ${REVIEW_LEDGER_RETENTION_DAYS} days after closing (ADR-0032), and deletes the claims after a week`, () => {
+  it(`keeps a ledger with a review in it until ${REVIEW_LEDGER_RETENTION_DAYS} days after closing (ADR-0034), and deletes the claims after a week`, () => {
     const withRun = { ...ledger(), reviewSpendUsd: 3, runs: [shadowEntry("r1", 3)] };
     expect(planReviewPr(closed(REVIEW_LEDGER_RETENTION_DAYS - 0.01), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: false });
     expect(planReviewPr(closed(REVIEW_LEDGER_RETENTION_DAYS), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: true, expired: true });
@@ -670,7 +670,7 @@ describe("cleanupStep", () => {
       expect([...c.objects.keys()].sort()).toEqual([LEDGER(REPO, 6), CLAIM(REPO, 6, SHA_A), `globalhost-control/reviews/${REPO}/pr-5/notes.txt`, "globalhost-control/state.json"].sort());
     });
 
-    it(`deletes a recorded ledger ${REVIEW_LEDGER_RETENTION_DAYS} days after closing, ${MAX_LEDGER_EXPIRIES_PER_RUN} a night at most (ADR-0032)`, async () => {
+    it(`deletes a recorded ledger ${REVIEW_LEDGER_RETENTION_DAYS} days after closing, ${MAX_LEDGER_EXPIRIES_PER_RUN} a night at most (ADR-0034)`, async () => {
       const c = new Live();
       const prs = Array.from({ length: MAX_LEDGER_EXPIRIES_PER_RUN + 2 }, (_, i) => i + 10);
       for (const pr of prs) {

@@ -1,4 +1,4 @@
-// The merge policy's own decision (PLAN P2-01c, ADR-0015 §6–12, ADR-0032). Pure: the ship step
+// The merge policy's own decision (PLAN P2-01c, ADR-0015 §6–12, ADR-0034). Pure: the ship step
 // (packages/dispatch merge-decision.ts) reads every input fresh, with the merge App's token, from GitHub, git objects
 // and the review ledger in GCS, and does the I/O.
 //
@@ -356,7 +356,7 @@ export function actingBlocks(input: LevelInput): ActingBlock[] {
 
 /**
  * The decision's machine record: the check run's `external_id` (GitHub keeps check runs, so this is what the L3
- * promotion count reads; ADR-0032). `v1:<action>:<acted|shadow>:<head sha>:<reasons fingerprint>`. Fixed alphabet.
+ * promotion count reads; ADR-0034). `v1:<action>:<acted|shadow>:<head sha>:<reasons fingerprint>`. Fixed alphabet.
  * The fingerprint (FNV-1a of the reason codes) only tells one record from the next; nothing reads reasons from it.
  */
 export function decisionExternalId(d: Pick<AutonomousMergeDecision, "action"> & { reasons?: readonly DecisionReason[] }, acted: boolean, headSha: string): string {

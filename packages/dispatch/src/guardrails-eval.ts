@@ -84,7 +84,7 @@ export type EvalInput = z.infer<typeof EvalInputSchema>;
 export type EvalOutput = { ok: true; report: GuardrailReport; ownerIds: number[]; policy: EvalPolicy } | { ok: false; code: EvalFailureCode };
 
 /**
- * What the merge policy (ADR-0032) reads from factory.yaml on the default branch, which this process already
+ * What the merge policy (ADR-0034) reads from factory.yaml on the default branch, which this process already
  * validates: the autonomy level, whether every prod part's adapters declare ADR-0015 §9's release safety, and the
  * PR review budget. The parent treats these as hints that can only lower what it does: a level below L3 or an unsafe
  * release keeps it from acting, and a lower budget escalates sooner.

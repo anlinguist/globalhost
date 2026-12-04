@@ -3,7 +3,7 @@
 // Everything here fails toward keeping. A preview tag or authorized domain is an orphan only if GitHub says, right
 // now, that its PR closed over an hour ago. Claims go only for a PR closed for a week with no open hold, and a ledger
 // goes with them only if it's empty; one that records a review goes once its PR has been closed for
-// REVIEW_LEDGER_RETENTION_DAYS (ADR-0032), a few per night.
+// REVIEW_LEDGER_RETENTION_DAYS (ADR-0034), a few per night.
 // Names match exactly or not at all, and anything that doesn't is left alone.
 import { addUsd, type ReviewLedger } from "@globalhost/core";
 import { SESSION_METADATA } from "@globalhost/runner";
@@ -13,7 +13,7 @@ export const ORPHAN_MIN_CLOSED_MS = 60 * 60_000;
 /** How long a closed PR keeps its claims, and its ledger if that's empty. */
 export const REVIEW_STATE_RETENTION_DAYS = 7;
 /**
- * How long a closed PR keeps a ledger that records reviews (ADR-0032). The merge policy reads ledgers only for open
+ * How long a closed PR keeps a ledger that records reviews (ADR-0034). The merge policy reads ledgers only for open
  * PRs, and the L3 promotion count reads GitHub's own records (the merge App's `globalhost/merge-decision` checks and
  * the PRs' merges), not ledgers. The archived review records a ledger points to age out of the runs bucket after 30
  * days, so a ledger older than that indexes nothing. A PR reopened after this starts a fresh review budget.
@@ -97,7 +97,7 @@ export function trafficWithout<T extends TrafficEntry>(traffic: readonly T[], ta
 /**
  * A ledger holding nothing but open reservations. One with any review in it stays until REVIEW_LEDGER_RETENTION_DAYS
  * after its PR closed: its `runs` are the shadow index, and its total is the PR's budget if the PR reopens (ADR-0020,
- * ADR-0032).
+ * ADR-0034).
  */
 export function isEmptyLedger(ledger: Pick<ReviewLedger, "runs" | "reviewSpendUsd">): boolean {
   return ledger.runs.length === 0 && ledger.reviewSpendUsd === 0;
@@ -108,7 +108,7 @@ export interface ReviewPlan {
   release: string[];
   deleteClaims: boolean;
   deleteLedger: boolean;
-  /** The ledger records reviews and goes only because its retention ran out (ADR-0032). */
+  /** The ledger records reviews and goes only because its retention ran out (ADR-0034). */
   expired?: true;
   /** Why it's kept, when that needs saying. An open PR, or a recently closed one, is just normal. */
   kept?: string;

@@ -538,7 +538,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
     }
   }
 
-  // Demotion (ADR-0015 §12, ADR-0032): a failed release or a revert of a PR the merge policy merged by itself opens
+  // Demotion (ADR-0015 §12, ADR-0034): a failed release or a revert of a PR the merge policy merged by itself opens
   // the factory:demoted issue. Only the merged PRs' heads and GitHub's revert branches are looked at, so this costs a
   // read or two per merged PR on a failed release or a revert, and nothing otherwise.
   const mergeAppSlug = (env.GLOBALHOST_MERGE_APP_SLUG ?? "").trim() || "globalhost-merge";

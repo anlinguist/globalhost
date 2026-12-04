@@ -293,7 +293,7 @@ export const MarkerSchema = z.object({
   tainted: z.literal(true).optional(),
   /**
    * Present (true) when the run's provenance was recorded and clean. A marker with neither flag (written before this
-   * field, or by a run with no provenance) counts as tainted for the merge policy (ADR-0032).
+   * field, or by a run with no provenance) counts as tainted for the merge policy (ADR-0034).
    */
   clean: z.literal(true).optional(),
 });
@@ -318,7 +318,7 @@ export function latestMarker(comments: readonly Comment[], botLogin: string, rol
   return undefined;
 }
 
-/** Every run marker the factory bot wrote in these comments, oldest first: the run chain's provenance (ADR-0032). */
+/** Every run marker the factory bot wrote in these comments, oldest first: the run chain's provenance (ADR-0034). */
 export function runMarkers(comments: readonly Pick<Comment, "user" | "body">[], botLogin: string): Marker[] {
   const out: Marker[] = [];
   for (const c of comments) {
