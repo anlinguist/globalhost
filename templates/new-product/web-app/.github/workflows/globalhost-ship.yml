@@ -4,11 +4,19 @@
 # to that head and every check passed. A push after the label invalidates it. A label made through the MCP server
 # (`performed_via_github_app`) counts only with the owner's passkey attestation for that head, made on the static ship
 # page (https://ship.globalhost.ai) and checked against the public key written below.
+# It also runs the merge policy's own decision on every open factory PR (PLAN P2-01c, ADR-0032) and records it as the
+# neutral check `globalhost/merge-decision`: `merge-policy: shadow` (below) records only and never merges. Only
+# `acting`, at an effective L3 (factory.yaml autonomy L3, no open factory:demoted issue, not the factory repo, every
+# prod adapter release-safe), lets the policy merge a head itself, pinned to that SHA.
 # Runs from the default branch only. No job checks out or runs product-repo code: the factory action is pinned by SHA.
-# Its GitHub token is the globalhost-merge App's, from the token broker for this job (job `merge`, environment
-# `globalhost-merge`). Until the repo variable GLOBALHOST_TOKEN_BROKER_URL is set the step does nothing.
-# Repo variables (identifiers, not secrets): GLOBALHOST_TOKEN_BROKER_URL. Everything the policy trusts is written in
-# this file (Apps can't edit workflows), never read from repo variables or factory.yaml.
+# The merge policy fetches git objects into a bare repo (never checked out) and runs the guardrails engine in a child
+# process with no token. Its GitHub token is the globalhost-merge App's, from the token broker for this job (job
+# `merge`, environment `globalhost-merge`). Until the repo variable GLOBALHOST_TOKEN_BROKER_URL is set the step does
+# nothing.
+# Repo variables (identifiers, not secrets): GLOBALHOST_TOKEN_BROKER_URL. Optional: GLOBALHOST_MERGE_POLICY_WIF_PROVIDER
+# (read-only access to this repo's review ledgers in GCS, ADR-0032; unset, every policy decision escalates for want of
+# a verdict). Everything the policy trusts is written in this file (Apps can't edit workflows), never read from repo
+# variables or factory.yaml; factory.yaml on the default branch can only lower what the policy does.
 name: globalhost-ship
 
 on:
@@ -16,9 +24,10 @@ on:
   # reads every fact fresh from the API with the merge App's token.
   pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [labeled, synchronize]
-  # CI finishing on a factory PR: re-run the policy for PRs that already carry `factory:ship`.
+  # CI finishing on a factory PR: re-run the policy for PRs that already carry `factory:ship`. A review finishing: decide
+  # again on the open factory PRs (the merge policy reads its verdict from the ledger, never from the posted review).
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [globalhost-ci]
+    workflows: [globalhost-ci, globalhost-review]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -47,14 +56,21 @@ jobs:
           || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
               && github.event.workflow_run.head_repository.full_name == github.repository
               && startsWith(github.event.workflow_run.head_branch, 'factory/issue-'))
+          || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'globalhost-review')
           || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # wait-minutes (20) of polling for up to 10 PRs' checks, plus setup.
     timeout-minutes: 45
     environment: globalhost-merge
     permissions:
-      id-token: write # the token broker: the merge App's token for this job only. The job's own GITHUB_TOKEN is unused.
+      id-token: write # the token broker: the merge App's token for this job only; GCP for the ledger read. The job's own GITHUB_TOKEN is unused.
     steps:
+      # Read-only access to this repo's review ledgers (ADR-0032). Skipped until the owner sets the variable; without it
+      # the merge policy has no verdicts and every decision escalates, which is safe.
+      - if: vars.GLOBALHOST_MERGE_POLICY_WIF_PROVIDER != ''
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GLOBALHOST_MERGE_POLICY_WIF_PROVIDER }}
       - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
         with:
           step: ship
@@ -75,5 +91,8 @@ jobs:
           # shown GitHub records performed_via_github_app (PLAN P25-03). Opting out lets an owner's label on GitHub
           # approve whatever the head is when it's applied.
           require-attestation: "true"
+          # The merge policy's own decision (ADR-0032): "shadow" records what it would do on every factory PR and never
+          # merges. "acting" lets it merge a head itself, and only at an effective L3. "off" doesn't compute it.
+          merge-policy: shadow
         env:
           GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}

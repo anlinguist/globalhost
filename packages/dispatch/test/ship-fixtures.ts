@@ -95,6 +95,13 @@ export interface Scenario {
   mergeStatus: number;
   /** What the last look before merging sees, if different from `labels`. */
   labelsAtMerge?: string[];
+  /** The merge policy's own reads (ADR-0032): comments on the factory issue (#7), issues labelled factory:demoted. */
+  issueComments?: unknown[];
+  demoted?: unknown[];
+  /** Events of a demotion issue, by number. */
+  demotedEvents?: Record<number, unknown[]>;
+  /** The head as a second read sees it (a push mid-decision). */
+  headShaOnReread?: string;
 }
 
 export function scenario(over: Partial<Scenario> = {}): Scenario {
@@ -165,8 +172,26 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === "/users/globalhost-ai[bot]" || url.pathname === "/users/globalhost-ai%5Bbot%5D") return json({ id: BOT.id, type: "Bot" });
       if (url.pathname === "/users/globalhost-merge[bot]" || url.pathname === "/users/globalhost-merge%5Bbot%5D") return json({ id: MERGE_BOT.id, type: "Bot" });
       if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:ship") return json(s.labelled.map((x) => ({ number: x, pull_request: { url: "x" } })));
+      const pullReads = calls.filter((c) => c.method === "GET" && c.path === `${r}/pulls/${n}`).length;
+      if (url.pathname === `${r}/pulls`)
+        return json([
+          {
+            number: n,
+            state: s.state,
+            user: s.author,
+            labels: s.labels.map((name) => ({ name })),
+            head: { ref: s.headRef, sha: s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
+            base: { ref: "main", repo: { full_name: REPO } },
+          },
+        ]);
+      if (url.pathname === `${r}/issues/7/comments`) return json(paged(s.issueComments ?? []));
+      if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:demoted") return json(s.demoted ?? []);
+      const demotedEvents = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(url.pathname);
+      if (demotedEvents && s.demotedEvents?.[Number(demotedEvents[1])]) return json(paged(s.demotedEvents[Number(demotedEvents[1])]!));
       if (url.pathname === `${r}/pulls/${n}`)
         return json({
+          title: "Add a thing",
+          body: "Refs #7.",
           number: n,
           state: s.state,
           merged: s.merged,
@@ -175,7 +200,7 @@ export function fakeGitHub(s: Scenario) {
           mergeable_state: s.mergeableState,
           user: s.author,
           labels: s.labels.map((name) => ({ name })),
-          head: { ref: s.headRef, sha: s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
+          head: { ref: s.headRef, sha: pullReads > 1 && s.headShaOnReread ? s.headShaOnReread : s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
           base: { ref: "main", repo: { full_name: REPO } },
         });
       if (url.pathname === `${r}/activity`) return json(s.activity);

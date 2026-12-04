@@ -38,7 +38,7 @@ import { createReviewBundle, removeTemp, type ReviewBundle, type ReviewBundleReq
 import { z } from "zod";
 import type { Env } from "./dispatch.js";
 import { GitHubClient, GitHubError } from "./github.js";
-import { EVAL_FAILURE_CODES, type EvalFailureCode, type EvalInput } from "./guardrails-eval.js";
+import { EVAL_FAILURE_CODES, type EvalFailureCode, type EvalInput, type EvalPolicy } from "./guardrails-eval.js";
 import { parseOwnerIds } from "./verify-owner-merge.js";
 
 export { GUARDRAILS_CHECK };
@@ -156,7 +156,7 @@ export function runChild(
 }
 
 /** The child, as the CLI runs it: a heap limit, a hard kill, and an environment with no token in it. */
-function spawnEval(entry: string): (input: EvalInput) => Promise<ChildResult> {
+export function spawnGuardrailsEval(entry: string): (input: EvalInput) => Promise<ChildResult> {
   return (input) =>
     runChild(process.execPath, [`--max-old-space-size=${CHILD_HEAP_MB}`, entry, "dispatch", "guardrails-eval"], JSON.stringify(input), {
       timeoutMs: CHILD_TIMEOUT_MS,
@@ -185,11 +185,15 @@ const OutputSchema = z.discriminatedUnion("ok", [
     ok: z.literal(true),
     report: z.strictObject({ verdict: z.enum(["pass", "needsApproval", "fail"]), entries: z.array(EntrySchema).min(1).max(500) }),
     ownerIds: z.array(z.number().int().positive()).max(50),
+    // Read by the merge policy only (ADR-0032); optional so an older child's answer still parses (no policy = can't act).
+    policy: z
+      .strictObject({ autonomy: z.enum(["L0", "L1", "L2", "L3"]), releaseSafe: z.boolean(), reviewPerPrUsd: z.number().positive().max(50) })
+      .optional(),
   }),
   z.strictObject({ ok: z.literal(false), code: z.enum(Object.keys(EVAL_FAILURE_CODES) as [EvalFailureCode, ...EvalFailureCode[]]) }),
 ]);
 
-export type ParsedEval = { ok: true; report: GuardrailReport } | { ok: false; code: EvalFailureCode | ChildFailureCode };
+export type ParsedEval = { ok: true; report: GuardrailReport; policy: EvalPolicy | null } | { ok: false; code: EvalFailureCode | ChildFailureCode };
 
 /** The label evidence the parent holds itself, and the owner IDs written in the workflow file. */
 export type ParentEvidence = Omit<ApprovalEvidence, "ownerIds"> & { workflowOwnerIds: readonly number[] };
@@ -219,7 +223,7 @@ export function parseEvalResult(result: ChildResult, evidence: ParentEvidence): 
         ? evaluateApproval({ class: e.class, approvalLabel: e.approvalLabel }, ev)
         : null,
   }));
-  return { ok: true, report: { verdict: verdictOf(entries), entries } };
+  return { ok: true, report: { verdict: verdictOf(entries), entries }, policy: parsed.policy ?? null };
 }
 
 export function verdictOf(entries: readonly GuardrailEntry[]): EntryVerdict {
@@ -478,7 +482,7 @@ export async function guardrailsStep(deps: GuardrailsDeps): Promise<GuardrailsOu
       ownerIds: cfg.ownerIds,
       approval,
     };
-    const runEval = deps.runEval ?? (deps.childEntry ? spawnEval(deps.childEntry) : undefined);
+    const runEval = deps.runEval ?? (deps.childEntry ? spawnGuardrailsEval(deps.childEntry) : undefined);
     if (!runEval) throw new Error("guardrails: no child entry to run the engine in");
     const result = parseEvalResult(await runEval(input), { ...approval, headSha: sha, workflowOwnerIds: cfg.ownerIds });
     if (!result.ok) return await fail(result.code);

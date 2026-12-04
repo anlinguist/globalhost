@@ -41,6 +41,8 @@ function env(over: Record<string, string> = {}): Record<string, string> {
     GLOBALHOST_SHIP_CI_CHECKS: "globalhost-ci",
     // Most cases here exercise direct labels; the default (on) is tested on its own below.
     GLOBALHOST_REQUIRE_ATTESTATION: "false",
+    // The owner's ship on its own; the merge policy's own decision (default shadow) is merge-decision.test.ts.
+    GLOBALHOST_MERGE_POLICY: "off",
     ...over,
   };
 }

@@ -34,6 +34,9 @@ import { z } from "zod";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import type { Env } from "./dispatch.js";
 import { GitHubClient, GitHubError } from "./github.js";
+import type { EvalInput } from "./guardrails-eval.js";
+import { spawnGuardrailsEval, type ChildResult } from "./guardrails-step.js";
+import { finalDiffFromGit, ledgerReader, readPolicyMode, runMergeDecisions, type DecisionDeps, type DecisionOutcome } from "./merge-decision.js";
 import { parseReviewMarker } from "./review-post.js";
 import { attestationStatus, parseOwnerPasskeys, type OwnerPasskey } from "./ship-attestation.js";
 import { parseOwnerIds } from "./verify-owner-merge.js";
@@ -75,12 +78,18 @@ export interface ShipDeps {
   now?: () => number;
   /** Test seam for the broker token. */
   mintToken?: () => Promise<string>;
+  /** The CLI's entry script: the merge policy runs the guardrails engine as `node <entry> dispatch guardrails-eval`. */
+  childEntry?: string;
+  /** Test seams for the merge policy's own decision (ADR-0032). */
+  runEval?: (input: EvalInput) => Promise<ChildResult>;
+  decisionDeps?: Partial<DecisionDeps>;
 }
 
 export interface ShipOutcome {
   pr: number;
   sha: string | null;
-  action: MergePolicyDecision["action"] | "skipped" | "merged" | "merge-failed";
+  /** `decision`: the merge policy's own decision was recorded (or left unchanged); `code` is `decision:<action>`. */
+  action: MergePolicyDecision["action"] | "skipped" | "merged" | "merge-failed" | "decision";
   code: string;
 }
 
@@ -99,6 +108,8 @@ interface ShipConfig {
   alwaysRequireAttestation: boolean;
   /** The factory CI's check-run names, written in the workflow file: each must have succeeded on the head. */
   ciChecks: string[];
+  /** The merge policy's own decision (ADR-0032): off, shadow (default) or acting, written in the workflow file. */
+  policyMode: "off" | "shadow" | "acting";
 }
 
 function readConfig(env: Env): ShipConfig {
@@ -142,6 +153,7 @@ function readConfig(env: Env): ShipConfig {
     // label events made through the owner App. "false" is an explicit opt-out in the workflow file.
     alwaysRequireAttestation: bool("GLOBALHOST_REQUIRE_ATTESTATION", true),
     ciChecks,
+    policyMode: readPolicyMode(env),
   };
 }
 
@@ -210,7 +222,7 @@ async function shipEvents(gh: GitHubClient, repo: string, n: number): Promise<{ 
   return { events: out, complete };
 }
 
-async function originOf(gh: GitHubClient, cfg: ShipConfig, pull: PullT): Promise<MergePolicyInput["origin"]> {
+async function originOf(gh: GitHubClient, cfg: ShipConfig, pull: Pick<PullT, "head">, trustDirectLabels = !cfg.alwaysRequireAttestation): Promise<MergePolicyInput["origin"]> {
   const m = pull.head.repo?.full_name.toLowerCase() === cfg.repo.toLowerCase() ? FACTORY_BRANCH.exec(pull.head.ref) : null;
   if (!m) return "unknown";
   const n = Number(m[1]);
@@ -221,7 +233,7 @@ async function originOf(gh: GitHubClient, cfg: ShipConfig, pull: PullT): Promise
     const labelEvents = events
       .filter((e) => e.event === "labeled" && e.label !== undefined)
       .map((e) => ({ label: e.label!.name, actor: e.actor, viaApp: viaApp(e) }));
-    return issueOrigin({ issueAuthor: issue.user, labelEvents, eventsComplete: complete }, cfg.ownerIds, cfg.factoryBotLogin, !cfg.alwaysRequireAttestation);
+    return issueOrigin({ issueAuthor: issue.user, labelEvents, eventsComplete: complete }, cfg.ownerIds, cfg.factoryBotLogin, trustDirectLabels);
   } catch {
     return "unknown";
   }
@@ -435,13 +447,35 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
     appActorIds.push((await gh.request("GET", `/users/${encodeURIComponent(`${slug}[bot]`)}`, undefined, BotUser)).id);
   }
 
-  const queue: number[] = [];
+  const outcomes: ShipOutcome[] = [];
   const first = await eventPr(env);
+  // The merge policy's own decision first (ADR-0032), so it is recorded on a PR before an owner's ship merges it.
+  if (cfg.policyMode !== "off") {
+    const runEval = deps.runEval ?? (deps.childEntry ? spawnGuardrailsEval(deps.childEntry) : undefined);
+    const decisionDeps: DecisionDeps = {
+      readLedger: deps.decisionDeps?.readLedger ?? ledgerReader(env, { fetchImpl }),
+      finalDiff: deps.decisionDeps?.finalDiff ?? (runEval ? finalDiffFromGit({ token, runEval }) : async () => ({ ok: false })),
+    };
+    const reads = {
+      checks: (sha: string, base: string) => checksOn(gh, cfg, sha, base),
+      paused: () => pauseState(fetchImpl, cfg.pauseUrl),
+      // Provenance for the policy's own merge: only the owner's own issue counts, never a start label (ADR-0015 §7).
+      origin: (pull: Pick<PullT, "head">) => originOf(gh, cfg, pull, false),
+    };
+    const decided = await runMergeDecisions(
+      gh,
+      { repo: cfg.repo, ownerIds: cfg.ownerIds, factoryBotLogin: cfg.factoryBotLogin, mergeAppSlug: cfg.mergeAppSlug, mode: cfg.policyMode, mergeMethod: cfg.mergeMethod },
+      { defaultBranch, appActorIds, reads, deps: decisionDeps, log },
+      first,
+    );
+    outcomes.push(...decided.map(fromDecision));
+  }
+
+  const queue: number[] = [];
   if (first !== undefined) queue.push(first);
   const labelled = await gh.request("GET", `/repos/${cfg.repo}/issues?state=open&labels=${encodeURIComponent(SHIP_LABEL)}&sort=created&direction=asc&per_page=50`, undefined, z.array(LabelledIssue));
   for (const i of labelled) if (i.pull_request !== undefined && !queue.includes(i.number)) queue.push(i.number);
 
-  const outcomes: ShipOutcome[] = [];
   const deadline = now() + cfg.waitMs;
   for (const n of queue.slice(0, MAX_PRS_PER_RUN)) {
     try {
@@ -454,6 +488,12 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
     }
   }
   return outcomes;
+}
+
+function fromDecision(o: DecisionOutcome): ShipOutcome {
+  const action: ShipOutcome["action"] =
+    o.outcome === "merged" ? "merged" : o.outcome === "merge-failed" ? "merge-failed" : o.outcome === "update-branch" ? "update-branch" : o.outcome === "error" ? "refuse" : "decision";
+  return { pr: o.pr, sha: o.sha, action, code: o.outcome === "error" ? "error" : `decision:${o.action ?? o.outcome}` };
 }
 
 interface OneCtx {

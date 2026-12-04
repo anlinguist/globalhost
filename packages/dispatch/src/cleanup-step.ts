@@ -12,6 +12,7 @@ import {
   capSessionDeletions,
   dispatchHoldReleasable,
   isRemovableTagEntry,
+  MAX_LEDGER_EXPIRIES_PER_RUN,
   MAX_SESSIONS_LISTED,
   overCap,
   planReviewPr,
@@ -208,6 +209,8 @@ interface PlannedReview {
   repo: string;
   release: { runId: string; usd: number }[];
   purge: boolean;
+  /** The purge deletes a ledger that records reviews, because its retention ran out (ADR-0032). */
+  expired: boolean;
 }
 
 export interface CleanupDeps {
@@ -374,7 +377,7 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
         if (truth.kind === "closed" && (purge || plan.release.length > 0)) {
           const reservations = ledger !== null && ledger !== "corrupt" ? ledger.reservations : [];
           const release = plan.release.map((runId) => ({ runId, usd: reservations.find((r) => r.runId === runId)?.reservedUsd ?? 0 }));
-          plannedReviews.push({ entry, repo: truth.repo, release, purge });
+          plannedReviews.push({ entry, repo: truth.repo, release, purge, expired: plan.expired === true });
         }
       }),
     );
@@ -426,6 +429,15 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
         else if (verdict.kind === "keep") keepSession(verdict.why);
       }
     });
+  }
+  // Expired ledgers drain a few a night (MAX_LEDGER_EXPIRIES_PER_RUN), lowest PR numbers first; the rest wait.
+  let expiries = 0;
+  for (const r of [...plannedReviews].sort((a, b) => a.entry.repo.localeCompare(b.entry.repo) || a.entry.pr - b.entry.pr)) {
+    if (!r.expired) continue;
+    if (++expiries <= MAX_LEDGER_EXPIRIES_PER_RUN) continue;
+    r.purge = r.entry.shas.length > 0 ? r.purge : false;
+    r.expired = false;
+    kept.push({ what: "review state", pr: r.entry.pr, why: "its ledger's retention ran out; deleted on a later night (a few a night)" });
   }
   const { take: plannedSessions, over: sessionsOverCap } = capSessionDeletions(dueSessions);
   if (sessionsOverCap > 0) keepSession("over session cap", sessionsOverCap);
@@ -499,7 +511,7 @@ export async function cleanupStep(deps: CleanupDeps): Promise<CleanupResult> {
       }
       if (!review.purge) continue;
       await attempt("deleting review state", async () => {
-        const outcome = await control.deleteReviewState(pr, review.entry.shas);
+        const outcome = await control.deleteReviewState(pr, review.entry.shas, { deleteRecordedLedger: review.expired });
         if (outcome === "deleted") report.reviewState.push(pr.pr);
         else kept.push({ what: "review state", pr: pr.pr, why: outcome === "held" ? "it has an open reservation" : outcome === "corrupt" ? "its ledger is corrupt" : "it changed during this run" });
       });

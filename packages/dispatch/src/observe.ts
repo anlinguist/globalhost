@@ -52,6 +52,7 @@ import { z } from "zod";
 import { loadConfig, type Env } from "./dispatch.js";
 import { gcloudAccessToken, type AccessToken } from "./gcp.js";
 import { GitHubClient, GitHubError, listComments } from "./github.js";
+import { demotionTriggers, openDemotionIssue } from "./demotion.js";
 import { notifyOwner, releaseNotifications } from "./notify.js";
 import { LABELS, removeLabel } from "./publish.js";
 
@@ -535,6 +536,17 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
       await removeLabel(gh, repo, issue, LABELS.inReview);
       ev("closed", { issue });
     }
+  }
+
+  // Demotion (ADR-0015 §12, ADR-0032): a failed release or a revert of a PR the merge policy merged by itself opens
+  // the factory:demoted issue. Only the merged PRs' heads and GitHub's revert branches are looked at, so this costs a
+  // read or two per merged PR on a failed release or a revert, and nothing otherwise.
+  const mergeAppSlug = (env.GLOBALHOST_MERGE_APP_SLUG ?? "").trim() || "globalhost-merge";
+  if (!AppSlug.test(mergeAppSlug)) throw new Error("GLOBALHOST_MERGE_APP_SLUG is not a GitHub App slug");
+  const triggers = await demotionTriggers(gh, repo, pulls, failed, mergeAppSlug);
+  if (triggers.length > 0) {
+    const issue = await openDemotionIssue(gh, repo, triggers);
+    ev("demoted", { issue, prs: triggers.map((t) => t.pr), reasons: triggers.map((t) => t.reason) });
   }
 
   const outcome = succeeded ? "succeeded" : failed ? "failed" : pending ? "pending" : "unverified";

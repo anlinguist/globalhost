@@ -459,8 +459,11 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
   };
 }
 
-/** The ADR-0015 §9 guarantees an adapter doesn't declare for `config`. A missing or throwing declaration lacks all three. */
-function missingReleaseSafety(adapter: AdapterDescriptor, config: unknown): string[] {
+/**
+ * The ADR-0015 §9 guarantees an adapter doesn't declare for `config`. A missing or throwing declaration lacks all three.
+ * Also the merge policy's release-safety check (merge-policy.ts releaseSafeFor).
+ */
+export function missingReleaseSafety(adapter: Pick<AdapterDescriptor, "releaseSafety">, config: unknown): string[] {
   let declared: unknown;
   try {
     declared = config === undefined ? undefined : adapter.releaseSafety?.(config);

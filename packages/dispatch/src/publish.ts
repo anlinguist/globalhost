@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { evaluatePathPolicy, pathPolicyAllows, type FactoryConfig } from "@globalhost/core";
+import { evaluatePathPolicy, pathPolicyAllows, type FactoryConfig, type RunProvenance } from "@globalhost/core";
 import { inspectResultBundle, type RepoBundle, type RunRecord } from "@globalhost/runner";
 import { z } from "zod";
 import { UnsafeCommitError, neutralizeClosingKeywords, rewriteClosingKeywords } from "./closing-keywords.js";
@@ -90,9 +90,18 @@ export function runReport(record: RunRecord, extra: string[] = []): string {
   lines.push(
     "",
     `<sub>Steer the builder by commenting on its PR. Start a comment with \`>\` or include \`[no-factory]\` to leave it alone. Session \`${record.sessionId}\`.</sub>`,
-    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd, ...(record.provenance?.viaOwnerApp ? { tainted: true as const } : {}) }),
+    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd, ...provenanceFlag(record.provenance) }),
   );
   return lines.join("\n");
+}
+
+/**
+ * The run's provenance as its marker records it: `tainted` or `clean`, never both. A run with no recorded provenance
+ * gets neither, and the merge policy reads that as tainted (ADR-0015 §7, core merge-policy.ts).
+ */
+export function provenanceFlag(p: RunProvenance | undefined): { tainted: true } | { clean: true } | Record<string, never> {
+  if (p === undefined) return {};
+  return p.viaOwnerApp || p.sources.length > 0 ? { tainted: true } : { clean: true };
 }
 
 export interface PublishContext {
@@ -246,7 +255,9 @@ export function pullRequestBody(issue: number): string {
   return [
     `Refs #${issue}. The factory closes the issue once this merge deploys.`,
     "",
-    "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR. The owner merges.",
+    "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR.",
+    "",
+    "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0032); below L3 it only records what it would have done.",
   ].join("\n");
 }
 

@@ -2,7 +2,8 @@
 //
 // Everything here fails toward keeping. A preview tag or authorized domain is an orphan only if GitHub says, right
 // now, that its PR closed over an hour ago. Claims go only for a PR closed for a week with no open hold, and a ledger
-// goes only if it's empty too: one that records a review is the shadow index and the PR's budget.
+// goes with them only if it's empty; one that records a review goes once its PR has been closed for
+// REVIEW_LEDGER_RETENTION_DAYS (ADR-0032), a few per night.
 // Names match exactly or not at all, and anything that doesn't is left alone.
 import { addUsd, type ReviewLedger } from "@globalhost/core";
 import { SESSION_METADATA } from "@globalhost/runner";
@@ -11,6 +12,18 @@ import { SESSION_METADATA } from "@globalhost/runner";
 export const ORPHAN_MIN_CLOSED_MS = 60 * 60_000;
 /** How long a closed PR keeps its claims, and its ledger if that's empty. */
 export const REVIEW_STATE_RETENTION_DAYS = 7;
+/**
+ * How long a closed PR keeps a ledger that records reviews (ADR-0032). The merge policy reads ledgers only for open
+ * PRs, and the L3 promotion count reads GitHub's own records (the merge App's `globalhost/merge-decision` checks and
+ * the PRs' merges), not ledgers. The archived review records a ledger points to age out of the runs bucket after 30
+ * days, so a ledger older than that indexes nothing. A PR reopened after this starts a fresh review budget.
+ */
+export const REVIEW_LEDGER_RETENTION_DAYS = 30;
+/**
+ * Recorded ledgers deleted per run at most, so a backlog (the first applied run after this landed) drains over a few
+ * nights instead of tripping MAX_CHANGES_PER_RUN, which would stop all cleanup.
+ */
+export const MAX_LEDGER_EXPIRIES_PER_RUN = 5;
 /** A review reservation this old, on a closed PR, is a crashed run: far longer than any job. */
 export const RELEASE_RESERVATION_AFTER_HOURS = 24;
 /** A dead session's dispatch hold. Past the watcher's 24 hours, so it's red for a night before it's released. */
@@ -82,8 +95,9 @@ export function trafficWithout<T extends TrafficEntry>(traffic: readonly T[], ta
 }
 
 /**
- * A ledger holding nothing but open reservations. One with any review in it stays until P2-01c sets its retention:
- * its `runs` are the shadow index, and its total is the PR's budget if the PR reopens (ADR-0020).
+ * A ledger holding nothing but open reservations. One with any review in it stays until REVIEW_LEDGER_RETENTION_DAYS
+ * after its PR closed: its `runs` are the shadow index, and its total is the PR's budget if the PR reopens (ADR-0020,
+ * ADR-0032).
  */
 export function isEmptyLedger(ledger: Pick<ReviewLedger, "runs" | "reviewSpendUsd">): boolean {
   return ledger.runs.length === 0 && ledger.reviewSpendUsd === 0;
@@ -94,6 +108,8 @@ export interface ReviewPlan {
   release: string[];
   deleteClaims: boolean;
   deleteLedger: boolean;
+  /** The ledger records reviews and goes only because its retention ran out (ADR-0032). */
+  expired?: true;
   /** Why it's kept, when that needs saying. An open PR, or a recently closed one, is just normal. */
   kept?: string;
 }
@@ -110,6 +126,9 @@ export function planReviewPr(truth: PrTruth, ledger: ReviewLedger | null | "corr
   const open = reservations.length - release.length;
   if (nowMs - truth.closedAtMs < REVIEW_STATE_RETENTION_DAYS * DAY_MS) return { ...none, release };
   if (open > 0) return { ...none, release, kept: "an open reservation is under 24 hours old" };
+  if (ledger !== null && !isEmptyLedger(ledger) && nowMs - truth.closedAtMs >= REVIEW_LEDGER_RETENTION_DAYS * DAY_MS) {
+    return { release, deleteClaims: true, deleteLedger: true, expired: true };
+  }
   return { release, deleteClaims: true, deleteLedger: ledger !== null && isEmptyLedger(ledger) };
 }
 

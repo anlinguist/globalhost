@@ -21,6 +21,8 @@ export * from "./review-post.js";
 export * from "./zip.js";
 export * from "./verify-owner-merge.js";
 export * from "./ship-attestation.js";
+export * from "./demotion.js";
+export * from "./merge-decision.js";
 export * from "./ship-step.js";
 export * from "./tests-first-step.js";
 export * from "./vm-release.js";

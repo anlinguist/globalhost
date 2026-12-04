@@ -85,7 +85,7 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
     }
     if (argv[1] === "ship" && argv.length === 2) {
       // P2-04: refusals are posted as the merge-policy check; the job fails only on harness errors.
-      const out = await shipStep({ env, log });
+      const out = await shipStep({ env, log, childEntry: CLI_ENTRY });
       log(`ship: ${out.length} PR(s) handled, ${out.filter((o) => o.action === "merged").length} merged`);
       return out.some((o) => o.code === "error") ? 1 : 0;
     }
