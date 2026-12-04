@@ -99,7 +99,8 @@ describe("the inbox", () => {
   });
 
   it("never calls a PR ready to ship on a review of an older head, or while it's a draft", () => {
-    const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, review: null };
+    const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, review: null, reviewChecked: true };
+    expect(classify({ ...base, reviewChecked: false })).toMatchObject({ group: "progress", chip: { label: "Not checked" } });
     expect(classify({ ...base, review: { verdict: "pass", onHead: false, escalations: false } }).chip.label).not.toBe("Ready to ship");
     expect(classify({ ...base, draft: true, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).not.toBe("Ready to ship");
     expect(classify({ ...base, review: { verdict: "pass", onHead: true, escalations: true } }).chip.label).toBe("Review escalated");
@@ -139,7 +140,7 @@ describe("the item", () => {
     expect(itemActions(item()).primary).toBe("fix_review");
     expect(itemActions(item()).others).toEqual(["ship", "steer", "share", "discard"]);
     expect(itemActions(item((i) => (i.pr.review.verdict = "pass"))).primary).toBe("ship");
-    expect(itemActions(item((i) => (i.pr.review.verdict = "pass"))).others).toContain("fix_review");
+    expect(itemActions(item((i) => (i.pr.review.verdict = "pass"))).others).not.toContain("fix_review");
     // A review of an older head offers neither shipping nor fixing.
     const stale = itemActions(item((i) => (i.pr.review.onHead = false)));
     expect(stale.primary).toBeNull();

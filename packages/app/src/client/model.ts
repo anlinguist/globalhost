@@ -24,6 +24,8 @@ export interface InboxItem {
   factoryPr: boolean;
   draft: boolean;
   review: Review | null;
+  /** False when the server's call budget ran out before it read this PR's review: the verdict is unknown. */
+  reviewChecked: boolean;
 }
 
 export interface RecentItem {
@@ -155,6 +157,7 @@ export function parseInbox(v: unknown): Inbox | null {
         factoryPr: bool(i.factoryPr),
         draft: bool(i.draft),
         review: nullable(i.review, review),
+        reviewChecked: i.reviewChecked === undefined ? true : bool(i.reviewChecked),
       };
     });
     const recent = arr(o.recent, 500).map((x): RecentItem => {
@@ -236,6 +239,7 @@ export function classify(i: InboxItem): { group: Group; chip: Chip; rank: number
   if (rv && rv.verdict === "changes") return { group: "needs", chip: { label: "Changes asked", tone: "act" }, rank: 5 };
   if (rv && rv.verdict === "pass" && !i.draft) return { group: "needs", chip: { label: "Ready to ship", tone: "act" }, rank: 6 };
   if (rv && rv.verdict === "pass") return { group: "progress", chip: { label: "Draft", tone: "calm" }, rank: 8 };
+  if (i.factoryPr && !i.reviewChecked) return { group: "progress", chip: { label: "Not checked", tone: "calm" }, rank: 9 };
   return { group: "progress", chip: { label: i.review ? "Re-reviewing" : "Building", tone: "calm" }, rank: 9 };
 }
 
@@ -279,13 +283,13 @@ export function itemActions(item: Item): { primary: ActionId | null; others: Act
   const others: ActionId[] = [];
   let primary: ActionId | null = null;
   const fixing = labels.has("factory:fix-review");
+  // fix_review refuses a passing review and a PR already in a fix round, so it's offered only for changes or escalation.
   if (rv && !fixing && (rv.verdict === "changes" || rv.verdict === "escalate" || rv.escalations)) primary = "fix_review";
   const shippable = rv && rv.verdict !== "escalate" && !rv.escalations && !pr.draft;
   if (shippable) {
     if (primary === null) primary = "ship";
     else others.push("ship");
   }
-  if (rv && !fixing && primary !== "fix_review") others.push("fix_review");
   others.push("steer");
   if (pr.previews.length > 0) others.push("share");
   if (pr.shares.length > 0) others.push("revoke");

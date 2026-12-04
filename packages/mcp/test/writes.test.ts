@@ -363,6 +363,11 @@ describe("review fixes (#72)", () => {
 describe("fix_review (ADR-0027 §3)", () => {
   const route = (path: string, body: unknown) => (url: URL) => (url.pathname === path ? jsonResp(body) : undefined);
   const reviews = (list: unknown[]) => world.routes.unshift(route(`/repos/${REPO}/pulls/12/reviews`, list));
+  /** The bot's review of the current head, asking for changes (the fixture's own head review passes). */
+  const CHANGES = { ...REVIEWS[2], body: REVIEWS[2]!.body.replace("**pass**", "**changes**") };
+  beforeEach(() => {
+    reviews([REVIEWS[0], REVIEWS[1], CHANGES]);
+  });
 
   it("adds factory:fix-review to an open factory PR the factory reviewed at its head, and echoes nothing GitHub said", async () => {
     const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
@@ -444,5 +449,29 @@ describe("fix_review (ADR-0027 §3)", () => {
     for (let i = 0; i < 30; i++) expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).isError).toBe(false);
     expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("write limit");
     expect(writes).toHaveLength(30);
+  });
+});
+
+describe("fix_review: nothing to fix", () => {
+  const route = (path: string, body: unknown) => (url: URL) => (url.pathname === path ? jsonResp(body) : undefined);
+
+  it("refuses a passing review of the head, before spending the write budget", async () => {
+    // The fixture's newest bot review is a pass of the head.
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toContain("passed, so there's nothing to fix");
+    expect(writes).toEqual([]);
+    expect(world.logs.at(-1)).toMatchObject({ tool: "fix_review", outcome: "refused", reason: "review_passed" });
+  });
+
+  it("refuses a PR that already has factory:fix-review, before spending the write budget", async () => {
+    world.routes.unshift(
+      route(`/repos/${REPO}/issues/12`, { number: 12, title: "t", state: "open", html_url: "x", user: null, labels: [{ name: "factory:fix-review" }], pull_request: { url: "x" }, updated_at: "2026-11-30T00:00:00Z" }),
+    );
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r.text).toContain("already has factory:fix-review");
+    expect(writes).toEqual([]);
+    // Neither refusal used the budget: 30 real writes still go through.
+    for (let i = 0; i < 30; i++) expect((await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: "x" })).isError).toBe(false);
   });
 });

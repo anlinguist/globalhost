@@ -307,6 +307,9 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
       const issue = await openIssue(gh, repo, number);
       if (!issue.pull_request) throw new WriteRefused("not_pr", `${repo}#${number} is an issue; fix_review applies to factory PRs.`);
       const pr = await factoryPr(gh, repo, number, ctx.cfg.botLogin);
+      if (labelNames(issue.labels).includes("factory:fix-review")) {
+        throw new WriteRefused("already_fixing", `${repo}#${number} already has factory:fix-review. Nothing was changed; if no fix round started, remove the label on GitHub and try again.`);
+      }
       const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
       const review = latestReview(reviews, ctx.cfg.botLogin);
       if (!review) throw new WriteRefused("no_review", `${repo}#${number} has no factory review yet, so there are no findings to fix. Nothing was changed.`);
@@ -315,6 +318,9 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
           "review_stale",
           `The factory hasn't reviewed the current head of ${repo}#${number} yet; its last review is of an older commit. Nothing was changed; try again once the new review is posted.`,
         );
+      }
+      if (review.verdict === "pass" && !review.escalations) {
+        throw new WriteRefused("review_passed", `The factory's review of ${repo}#${number} passed, so there's nothing to fix. Nothing was changed; steer it to ask for a change.`);
       }
       await spendWrite(ctx);
       await gh.send("POST", `/repos/${repo}/issues/${number}/labels`, { labels: ["factory:fix-review"] }, z.array(Ok));

@@ -386,23 +386,25 @@ const INBOX_REASONS: Record<(typeof INBOX_KINDS)[number]["label"], string> = {
   "factory:planned": "plan_ready",
   "factory:failed": "failed",
 };
-/** Factory PRs per repo whose review the structured inbox reads (one GitHub call each). */
-const MAX_REVIEWED_PRS = 10;
+/**
+ * GitHub calls the structured inbox may add, across all products together: review reads (one per factory PR) and
+ * recently-closed lists (one per repo). A Worker invocation has a fixed subrequest allowance (50 on the free plan),
+ * and the text inbox already spends 2 per product plus the product listing; the extras must never be what breaks it.
+ * Past the budget, or after an extra fails, the fields say "not checked" and the text is returned as always.
+ */
+export const STRUCTURED_EXTRA_CALLS = 15;
 /** Recently closed factory PRs the structured inbox lists, per repo, and how far back. */
 const MAX_RECENT = 5;
 const RECENT_DAYS = 7;
 
-interface ReviewSummary {
-  verdict: "pass" | "changes" | "escalate";
-  onHead: boolean;
-  escalations: boolean;
-}
 
 async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, structured: boolean, now: number): Promise<Record<string, unknown> | undefined> {
   const repos = repo ? [repo] : (await listProducts(gh)).map((p) => p.repo);
   let total = 0;
   const sItems: Array<Record<string, unknown> & { repo: string; number: number; reasons: string[] }> = [];
   const sRecent: Array<Record<string, unknown>> = [];
+  const reviewReads: Array<{ repo: string; pr: z.infer<typeof PullSchema>; entry: Record<string, unknown> }> = [];
+  const closedReads: Array<{ repo: string; isFactoryPr: (p: z.infer<typeof PullSchema>) => boolean }> = [];
   for (const r of repos) {
     const [issues, pulls] = [
       await gh.get(`/repos/${r}/issues?state=open&per_page=100&sort=updated`, z.array(IssueSchema)),
@@ -424,22 +426,18 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
       }
       return e;
     };
-    for (const [n, p] of factoryPrs.entries()) {
+    for (const p of factoryPrs) {
       const branch = FACTORY_BRANCH.exec(p.head.ref)!;
       entries.push(`- factory PR ${p.draft ? "(draft) " : ""}for issue #${branch[1]}: ${r}#${p.number}\n${out.text("pull-request-title", p.user, p.title, 300)}`);
       if (!structured) continue;
-      let review: ReviewSummary | null = null;
-      if (n < MAX_REVIEWED_PRS && SHA.test(p.head.sha)) {
-        const v = latestReview(await gh.get(`/repos/${r}/pulls/${p.number}/reviews?per_page=100`, z.array(ReviewSchema)), out.bot);
-        if (v) review = { verdict: v.verdict, onHead: v.sha === p.head.sha, escalations: v.escalations };
-      }
       const e = sEntry(p.number, () => ({
         kind: "pr",
         title: out.stext("pull-request-title", p.user, p.title, 300),
         labels: factoryLabels(p.number),
       }));
-      Object.assign(e, { factoryPr: true, draft: p.draft === true, forIssue: Number(branch[1]), review });
+      Object.assign(e, { factoryPr: true, draft: p.draft === true, forIssue: Number(branch[1]), review: null, reviewChecked: false });
       e.reasons.push("factory_pr");
+      if (SHA.test(p.head.sha)) reviewReads.push({ repo: r, pr: p, entry: e });
     }
     for (const { label, kind } of INBOX_KINDS) {
       for (const i of issues.filter((x) => labelNames(x).includes(label))) {
@@ -455,17 +453,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
         e.reasons.push(INBOX_REASONS[label]);
       }
     }
-    if (structured) {
-      // Recently closed factory PRs, for the app's "Done" list. Not in the text: nothing there needs the owner.
-      const closed = await gh.get(`/repos/${r}/pulls?state=closed&per_page=20&sort=updated&direction=desc`, z.array(PullSchema));
-      const since = now - RECENT_DAYS * 86_400_000;
-      const recent = closed
-        .filter((p) => p.state === "closed" && isFactoryPr(p) && typeof p.closed_at === "string" && ISO_TIME.test(p.closed_at) && Date.parse(p.closed_at) >= since)
-        .slice(0, MAX_RECENT);
-      for (const p of recent) {
-        sRecent.push({ repo: r, number: p.number, kind: "pr", merged: typeof p.merged_at === "string", closedAt: p.closed_at, title: out.stext("pull-request-title", p.user, p.title, 300) });
-      }
-    }
+    if (structured) closedReads.push({ repo: r, isFactoryPr });
     if (entries.length === 0) continue;
     total += entries.length;
     out.line(`## ${r}`);
@@ -473,7 +461,57 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
     out.line();
   }
   if (total === 0) out.line(repo ? `Nothing in ${repo} needs the owner.` : "Nothing needs the owner.");
-  return structured ? { version: 1, items: sItems.map((e) => ({ factoryPr: false, draft: false, forIssue: null, review: null, ...e })), recent: sRecent } : undefined;
+  if (!structured) return undefined;
+
+  // The structured extras, within one budget for the whole call. Reviews first, for the PRs a verdict decides: open,
+  // non-draft factory PRs, those the factory labelled in review or asking the owner first. Then the "Done" lists.
+  // Never more than the reader's own per-call cap leaves: its last requests would fail anyway.
+  let budget = Math.min(STRUCTURED_EXTRA_CALLS, gh.remainingCalls);
+  let failed = false;
+  const extra = async <T>(read: () => Promise<T>): Promise<T | undefined> => {
+    if (failed || budget <= 0) return undefined;
+    budget--;
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof TokenExpiredError) throw err;
+      // Most likely the invocation's subrequest allowance: stop adding calls, keep what's built.
+      failed = true;
+      return undefined;
+    }
+  };
+  const priority = (x: (typeof reviewReads)[number]) => {
+    const labels = (x.entry.labels as string[]) ?? [];
+    return (x.pr.draft ? 2 : 0) + (labels.includes("factory:in-review") || labels.includes("needs:owner-approval") ? 0 : 1);
+  };
+  for (const x of [...reviewReads].sort((a, b) => priority(a) - priority(b))) {
+    const reviews = await extra(() => gh.get(`/repos/${x.repo}/pulls/${x.pr.number}/reviews?per_page=100`, z.array(ReviewSchema)));
+    if (reviews === undefined) continue;
+    const v = latestReview(reviews, out.bot);
+    Object.assign(x.entry, { reviewChecked: true, review: v ? { verdict: v.verdict, onHead: v.sha === x.pr.head.sha, escalations: v.escalations } : null });
+  }
+  // Recently closed factory PRs, for the app's "Done" list. Not in the text: nothing there needs the owner.
+  let recentComplete = true;
+  for (const c of closedReads) {
+    const closed = await extra(() => gh.get(`/repos/${c.repo}/pulls?state=closed&per_page=20&sort=updated&direction=desc`, z.array(PullSchema)));
+    if (closed === undefined) {
+      recentComplete = false;
+      continue;
+    }
+    const since = now - RECENT_DAYS * 86_400_000;
+    const recent = closed
+      .filter((p) => p.state === "closed" && c.isFactoryPr(p) && typeof p.closed_at === "string" && ISO_TIME.test(p.closed_at) && Date.parse(p.closed_at) >= since)
+      .slice(0, MAX_RECENT);
+    for (const p of recent) {
+      sRecent.push({ repo: c.repo, number: p.number, kind: "pr", merged: typeof p.merged_at === "string", closedAt: p.closed_at, title: out.stext("pull-request-title", p.user, p.title, 300) });
+    }
+  }
+  return {
+    version: 1,
+    items: sItems.map((e) => ({ factoryPr: false, draft: false, forIssue: null, review: null, reviewChecked: false, ...e })),
+    recent: sRecent,
+    recentComplete,
+  };
 }
 
 // ---- item --------------------------------------------------------------------------------------------------

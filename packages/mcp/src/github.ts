@@ -258,6 +258,11 @@ export class GitHubReader {
   private remaining = 40;
   private renewed = false;
 
+  /** Requests this reader may still make in this tool call. */
+  get remainingCalls(): number {
+    return Math.max(0, this.remaining);
+  }
+
   constructor(
     private token: string,
     private readonly fetchImpl: FetchLike,

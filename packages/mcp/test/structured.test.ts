@@ -2,6 +2,7 @@
 // every string anyone but the owner wrote marked `trusted: false`, adversarially.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
+import { STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
 import { githubRoutes, HEAD_SHA, INJECTION, PULLS, REPO } from "./fixtures/github.js";
 import { connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
 
@@ -165,3 +166,82 @@ describe("item", () => {
     expectHostileOnlyUntrusted(structured);
   });
 });
+
+describe("the structured extras stay within one budget", () => {
+  /** Six products, each with six factory PRs (two drafts), all of which the text inbox lists. */
+  let productCount = 6;
+  const products = () => Array.from({ length: productCount }, (_, i) => `anlinguist/product-${i}`);
+  const pr = (repo: string, n: number, draft: boolean) => ({
+    ...PULLS[0],
+    number: n,
+    draft,
+    html_url: `https://github.com/${repo}/pull/${n}`,
+    head: { ref: `factory/issue-${n + 100}`, sha: HEAD_SHA, repo: { full_name: repo } },
+  });
+  let failAfter = Infinity;
+
+  beforeEach(() => {
+    failAfter = Infinity;
+    productCount = 6;
+    world.routes.unshift((url) => {
+      const p = url.pathname;
+      if (p === "/user/installations/555/repositories") return jsonResp({ total_count: productCount, repositories: products().map((r) => ({ full_name: r, private: true, html_url: `https://github.com/${r}` })) });
+      const m = /^\/repos\/(anlinguist\/product-\d)\/(.*)$/.exec(p);
+      if (!m) return undefined;
+      const repo = m[1]!;
+      const rest = m[2]!;
+      if (rest === "contents/factory.yaml") return new Response(`version: 1\nproduct: ${repo.split("/")[1]}\nparts:\n  web:\n    profile: web-app\n`);
+      if (rest === "issues") return jsonResp([]);
+      if (rest === "pulls") return jsonResp(url.searchParams.get("state") === "closed" ? [] : [1, 2, 3, 4, 5, 6].map((n) => pr(repo, n, n > 4)));
+      if (/^pulls\/\d+\/reviews$/.test(rest)) {
+        if (--failAfter < 0) return Promise.reject(new Error("Too many subrequests"));
+        return jsonResp([]);
+      }
+      return undefined;
+    });
+  });
+
+  const githubCalls = () => world.calls.filter((c) => c.url.startsWith("https://api.github.com/")).length;
+
+  it("adds at most STRUCTURED_EXTRA_CALLS GitHub calls across every product, reviews of non-draft PRs first", async () => {
+    await call("inbox", {}); // warm-up: the first call may make one-off reads
+    let before = githubCalls();
+    const plain = await call("inbox", {});
+    const textCalls = githubCalls() - before;
+    before = githubCalls();
+    const rich = await call("inbox", { structured: true });
+    expect(githubCalls() - before - textCalls).toBe(STRUCTURED_EXTRA_CALLS);
+    // Within the reader's own per-call cap (GitHubReader, 40) too.
+    expect(githubCalls() - before).toBeLessThanOrEqual(40);
+    expect(rich.text).toBe(plain.text);
+    const s = rich.structured as { items: Array<{ draft: boolean; reviewChecked: boolean }>; recentComplete: boolean };
+    expect(s.items).toHaveLength(36);
+    const checked = s.items.filter((i) => i.reviewChecked);
+    expect(checked).toHaveLength(STRUCTURED_EXTRA_CALLS);
+    expect(checked.every((i) => !i.draft)).toBe(true);
+    expect(s.recentComplete).toBe(false);
+  });
+
+  it("takes only what the GitHub reader's per-call cap (40) leaves after the text's own reads", async () => {
+    productCount = 8; // the text inbox uses 2 + 8 + 16 = 26 reads
+    const before = githubCalls();
+    const rich = await call("inbox", { structured: true });
+    expect(githubCalls() - before).toBe(40);
+    const s = rich.structured as { items: Array<{ reviewChecked: boolean }> };
+    expect(s.items.filter((i) => i.reviewChecked)).toHaveLength(14);
+    expect(rich.isError).toBe(false);
+  });
+
+  it("a failing extra (the subrequest limit) stops the extras and still returns the text and the rest", async () => {
+    failAfter = 3;
+    const plain = await call("inbox", {});
+    failAfter = 3;
+    const rich = await call("inbox", { structured: true });
+    expect(rich.isError).toBe(false);
+    expect(rich.text).toBe(plain.text);
+    const s = rich.structured as { items: Array<{ reviewChecked: boolean }>; recentComplete: boolean };
+    expect(s.items.filter((i) => i.reviewChecked)).toHaveLength(3);
+    expect(s.recentComplete).toBe(false);
+  });
+});
+
