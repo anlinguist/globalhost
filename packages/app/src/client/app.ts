@@ -13,6 +13,7 @@ import {
   type ToolName,
   type ToolResult,
 } from "./api.js";
+import { initChatEntry, renderChat } from "./chat.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
 import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
@@ -517,6 +518,7 @@ function route(): void {
   const r = parseRoute(location.hash);
   if (r.screen === "inbox") void renderInbox();
   else if (r.screen === "notifications") void renderNotifications();
+  else if (r.screen === "chat") void renderChat(show);
   // `#/actions/…` (older links and notifications) opens the item: its actions are on it now.
   else void renderItem(r.repo, r.number);
 }
@@ -546,5 +548,6 @@ window.addEventListener("hashchange", route);
 window.addEventListener("online", () => void refreshStatus());
 window.addEventListener("offline", () => void refreshStatus());
 registerServiceWorker();
+initChatEntry();
 void refreshStatus();
 route();

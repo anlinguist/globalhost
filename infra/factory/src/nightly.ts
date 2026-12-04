@@ -4,6 +4,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { FactoryConfig } from "./config.js";
+import { exceptGhostMemoryCondition, ghostOn } from "./ghost.js";
 
 export const NIGHTLY_WORKFLOW = ".github/workflows/nightly.yml";
 export const NIGHTLY_PROVIDER_ID = "globalhost-nightly";
@@ -87,7 +88,13 @@ export function createNightly({ config, factoryRepoName, pool, control, runs, af
 
   // Bucket-level. Nothing at project level.
   new gcp.storage.BucketIAMMember("gh-nightly-runs-read", { bucket: runs.name, role: "roles/storage.objectViewer", member });
-  new gcp.storage.BucketIAMMember("gh-nightly-control-read", { bucket: control.name, role: "roles/storage.objectViewer", member });
+  // While G.Host is on, everything but its memory (ADR-0024 §7): its usage records stay readable for the report.
+  new gcp.storage.BucketIAMMember("gh-nightly-control-read", {
+    bucket: control.name,
+    role: "roles/storage.objectViewer",
+    member,
+    ...(ghostOn(config) ? { condition: { title: "not-ghost-memory", expression: control.name.apply(exceptGhostMemoryCondition) } } : {}),
+  });
   new gcp.storage.BucketIAMMember("gh-nightly-control-metrics", {
     bucket: control.name,
     role: "roles/storage.objectUser", // overwriting a day's report needs delete as well as create

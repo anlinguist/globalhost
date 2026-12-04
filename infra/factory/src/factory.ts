@@ -10,6 +10,7 @@ import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js"
 import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
+import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, type GhostPrivateConfig } from "./ghost.js";
 import { createPreviews } from "./previews.js";
 import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
@@ -70,7 +71,13 @@ export interface FactoryInputs {
   previewSeatKeepEmails?: pulumi.Input<string[]>;
   /** Secret config `previewSeatToken`: Access: Users Read + Zero Trust: Seats Write, created by the owner. */
   previewSeatToken?: pulumi.Input<string>;
+  /** Secret config `ghostPrivate` (ADR-0024): G.Host's products and Anthropic federation IDs. */
+  ghostPrivate?: pulumi.Output<GhostPrivateConfig>;
 }
+
+/** The G.Host app and the MCP server (ADR-0021, ADR-0030): fixed hosts on the factory's public zone. */
+export const APP_ORIGIN = "https://app.globalhost.ai";
+export const MCP_ORIGIN = "https://mcp.globalhost.ai";
 
 /** The single attribute sa:gh-dispatch is bound on. Only the dispatch provider maps it. */
 export function dispatchAttributeValue(repo: DispatchRepo, environment: string): string {
@@ -102,6 +109,7 @@ export function createFactory({
   cloudflare,
   previewSeatKeepEmails,
   previewSeatToken,
+  ghostPrivate,
 }: FactoryInputs) {
   const { project, region } = config;
   // ADR-0030: the app's Access application lives on the Cloudflare zone; without it the flag would silently do nothing.
@@ -153,6 +161,8 @@ export function createFactory({
         { action: { type: "Delete" }, condition: { age: SPEND_RETENTION_DAYS, withState: "LIVE", matchesPrefixes: [SPEND_PREFIX] } },
         // The global ledger (ADR-0032) is spend too, kept as long.
         { action: { type: "Delete" }, condition: { age: SPEND_RETENTION_DAYS, withState: "LIVE", matchesPrefixes: [GLOBAL_DAYS_PREFIX] } },
+        // G.Host's memory and usage records (ADR-0024), only while it is on.
+        ...ghostLifecycleRules(ghostOn(config)),
       ],
       softDeletePolicy: { retentionDurationSeconds: 0 },
       labels,
@@ -268,6 +278,8 @@ export function createFactory({
       bucket: control.name,
       role: "roles/storage.objectUser", // read/write/delete: state.json, spend, lock objects (CAS via generation match)
       member,
+      // Never G.Host's objects (ADR-0024). createGhost also refuses unless this account doesn't exist (per-repo).
+      ...(ghostOn(config) ? { condition: { title: "not-ghost", expression: control.name.apply(exceptGhostCondition) } } : {}),
     });
     new gcp.storage.BucketIAMMember("gh-dispatch-runs-create", {
       bucket: runs.name,
@@ -580,6 +592,18 @@ export function createFactory({
     { dependsOn: [...apis, pauseFunction] },
   );
 
+  // ── G.Host chat backend (ADR-0024, src/ghost.ts): nothing unless ghost.enabled is on ──
+  const ghost = createGhost({
+    config,
+    control,
+    afterApis,
+    ...(cloudflare ? { access: cloudflare.apply((c) => ({ teamDomain: c.teamDomain, ownerEmails: c.ownerEmails })) } : {}),
+    ...(previews.ghostAppAccessAud ? { appAud: previews.ghostAppAccessAud } : {}),
+    ...(ghostPrivate ? { ghostPrivate } : {}),
+    appOrigin: APP_ORIGIN,
+    mcpOrigin: MCP_ORIGIN,
+  });
+
   return {
     projectNumber,
     runsBucket: runs.name,
@@ -610,5 +634,8 @@ export function createFactory({
     cleanupWorkloadIdentityProvider: cleanup.workloadIdentityProvider,
     tokenBrokerUrl: broker?.url,
     tokenBrokerServiceAccount: broker?.serviceAccount,
+    ghostServiceUrl: ghost?.url,
+    ghostServiceAccount: ghost?.serviceAccount,
+    ghostServiceAccountUniqueId: ghost?.serviceAccountUniqueId,
   };
 }

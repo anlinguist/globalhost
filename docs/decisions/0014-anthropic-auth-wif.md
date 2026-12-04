@@ -23,6 +23,7 @@ ADR-0004 had unattended runs authenticate with an API key from the linked Consol
    | Cloud Run Job runner (fallback) | Google identity token for `sa:runner` from the metadata server | `sub` = SA unique ID **and** `email`, audience `https://api.anthropic.com` |
    | Local runs (`globalhost run`, owner's machine) | Google identity token for `sa:globalhost-local` (no GCP roles), minted by the owner through `generateIdToken` | same as the runner row |
    | P1-00 spike (local, throwaway) | Google identity token for `sa:globalhost-spike`, minted by the owner through SA impersonation | same as the runner row |
+   | G.Host chat backend (ADR-0024; added 2026-12-03, `packages/ghost`) | Google identity token for `sa:globalhost-ghost` from the Cloud Run metadata server (`format=full`) | same as the runner row (`sub` = that SA's unique ID, Pulumi output `ghostServiceAccountUniqueId`, **and** `email`), audience `https://api.anthropic.com`; its own Console service account, scoped to the `globalhost-ghost` workspace only |
 
    A Managed Agents session itself holds no Anthropic credential. The dispatcher creates and drives it.
 

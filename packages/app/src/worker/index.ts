@@ -28,6 +28,7 @@ import {
   type SessionInfo,
   type StorageLike,
 } from "./grant.js";
+import { GHOST_PREFIX, proxyGhost } from "./ghost-proxy.js";
 import { json, page, withSecurityHeaders } from "./headers.js";
 import { defaultLog, getCookie, randomToken, readBody, sha256b64url, type FetchLike, type LogEntry } from "./util.js";
 
@@ -318,6 +319,8 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       return pushResponse(await state<PushOutcome>(env, { op: "push", push: "unsubscribe", body: { endpoint: parsed.data.endpoint } }), "unsubscribe");
     }
   }
+  // G.Host chat (ADR-0024): forwarded to globalhost-ghost when GHOST_CHAT is on; 404 otherwise.
+  if (path.startsWith(GHOST_PREFIX)) return proxyGhost(req, url, env, deps.fetch);
   if (path.startsWith("/api/") || path.startsWith("/oauth/")) return notFound();
   if (m !== "GET" && m !== "HEAD") return methodNotAllowed("GET, HEAD");
   if (!env.ASSETS) return notFound();

@@ -7,6 +7,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { FactoryConfig } from "./config.js";
+import { exceptGhostMemoryCondition, ghostOn } from "./ghost.js";
 import { factoryWorkflowCondition } from "./nightly.js";
 
 export const CLEANUP_WORKFLOW = ".github/workflows/cleanup.yml";
@@ -72,8 +73,14 @@ export function createCleanup({ config, factoryRepoName, pool, control, afterApi
     member: pulumi.interpolate`principalSet://iam.googleapis.com/${pool.name}/attribute.cleanup/${config.factoryRepoId}`,
   });
 
-  // Listing is on the bucket, not an object, so this one can't be limited by an object-name condition.
-  new gcp.storage.BucketIAMMember("gh-cleanup-control-read", { bucket: control.name, role: "roles/storage.objectViewer", member });
+  // Listing is on the bucket, not an object, so this one can't be limited to a prefix. While G.Host is on it can leave
+  // one out: a negated condition is true for the bucket itself, so listing still works (ADR-0024 §7).
+  new gcp.storage.BucketIAMMember("gh-cleanup-control-read", {
+    bucket: control.name,
+    role: "roles/storage.objectViewer",
+    member,
+    ...(ghostOn(config) ? { condition: { title: "not-ghost-memory", expression: control.name.apply(exceptGhostMemoryCondition) } } : {}),
+  });
   new gcp.storage.BucketIAMMember("gh-cleanup-control-reviews", {
     bucket: control.name,
     role: "roles/storage.objectUser", // delete claims and empty ledgers; rewrite a ledger to release a hold

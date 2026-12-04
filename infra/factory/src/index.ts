@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as pulumi from "@pulumi/pulumi";
 import { CloudflareConfigSchema, SeatKeepEmailsSchema, parseFactoryConfig } from "./config.js";
 import { createFactory, type FunctionSource } from "./factory.js";
+import { GhostPrivateConfigSchema } from "./ghost.js";
 
 // dist/src/index.js → project root (infra/factory)
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -57,12 +58,15 @@ const config = parseFactoryConfig({
   ...(cfg.getObject("shipPasskeys") ? { shipPasskeys: cfg.getObject("shipPasskeys") } : {}),
   ...(cfg.get("previewSeatCleanup") ? { previewSeatCleanup: cfg.get("previewSeatCleanup") } : {}),
   ...(cfg.get("ghostApp") ? { ghostApp: cfg.get("ghostApp") } : {}),
+  ...(cfg.getObject("ghost") ? { ghost: cfg.getObject("ghost") } : {}),
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.
 const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => CloudflareConfigSchema.parse(v));
 // Seat cleanup (ADR-0026 §9): emails and the seat token stay secret. The token is created and set by the owner.
 const previewSeatKeepEmails = cfg.getSecretObject<unknown>("previewSeatKeepEmails")?.apply((v) => SeatKeepEmailsSchema.parse(v));
 const previewSeatToken = cfg.getSecret("previewSeatToken");
+// G.Host (ADR-0024): private repo names and the Anthropic federation IDs stay out of the public repo.
+const ghostPrivate = cfg.getSecretObject<unknown>("ghostPrivate")?.apply((v) => GhostPrivateConfigSchema.parse(v));
 
 const out = createFactory({
   config,
@@ -73,6 +77,7 @@ const out = createFactory({
   ...(cloudflare ? { cloudflare } : {}),
   ...(previewSeatKeepEmails ? { previewSeatKeepEmails } : {}),
   ...(previewSeatToken ? { previewSeatToken } : {}),
+  ...(ghostPrivate ? { ghostPrivate } : {}),
 });
 
 export const projectNumber = out.projectNumber;
@@ -104,3 +109,8 @@ export const tokenBrokerServiceAccount = out.tokenBrokerServiceAccount;
 export const previewSharesKvNamespaceId = out.previewSharesKvNamespaceId;
 /** The app.globalhost.ai Access application's AUD (`ghostApp: on`): goes into packages/app/wrangler.jsonc ACCESS_AUD. */
 export const ghostAppAccessAud = out.ghostAppAccessAud;
+/** G.Host's backend (`ghost.enabled: on` and `ghost.image` set): goes into packages/app/wrangler.jsonc GHOST_BACKEND_URL. */
+export const ghostServiceUrl = out.ghostServiceUrl;
+/** sa:globalhost-ghost: the identity the Anthropic Console federation rule for G.Host matches (ADR-0014). */
+export const ghostServiceAccount = out.ghostServiceAccount;
+export const ghostServiceAccountUniqueId = out.ghostServiceAccountUniqueId;

@@ -9,7 +9,9 @@ import { GitHubClient, GitHubError } from "./github.js";
 import {
   aggregateMetrics,
   budgetCycle,
+  GHOST_USAGE_PREFIX,
   lastCompleteDay,
+  parseGhostUsage,
   parseLedgers,
   parseRuns,
   parseSpend,
@@ -102,6 +104,14 @@ export async function readRunRecords(store: ObjectStore): Promise<StoredObject[]
 export async function readReviewLedgers(store: ObjectStore): Promise<StoredObject[]> {
   return safely("reading the review ledgers", async () => {
     const names = (await store.list(CONTROL_BUCKET, "reviews/")).filter((n) => REVIEW_LEDGER_PATH.test(n));
+    return readAll(store, CONTROL_BUCKET, names);
+  });
+}
+
+/** G.Host's daily usage records (ADR-0024 §8). A bucket without any is an empty list. Its memory is never read. */
+export async function readGhostUsage(store: ObjectStore): Promise<StoredObject[]> {
+  return safely("reading G.Host usage", async () => {
+    const names = (await store.list(CONTROL_BUCKET, GHOST_USAGE_PREFIX)).filter((n) => n.startsWith(GHOST_USAGE_PREFIX) && n.endsWith(".json"));
     return readAll(store, CONTROL_BUCKET, names);
   });
 }
@@ -267,7 +277,8 @@ export async function metricsStep(deps: MetricsDeps): Promise<MetricsResult> {
   ].sort();
   const repos = await readRepoInfo(gh, seen, budgetCycle(lastCompleteDay(now)).start);
 
-  const report = aggregateMetrics({ now, runs, spend, repos, ledgers });
+  const ghost = parseGhostUsage(await readGhostUsage(store));
+  const report = aggregateMetrics({ now, runs, spend, repos, ledgers, ghost });
   const markdown = renderMetricsMarkdown(report);
   log(`metrics: ${report.day}: ${report.cycle.metrics.totalRuns} runs in the cycle, ${report.findings.length} findings`);
 

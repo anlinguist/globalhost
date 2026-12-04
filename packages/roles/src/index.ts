@@ -102,6 +102,25 @@ export function roleDefinition(id: RoleId, model: string = DEFAULT_MODEL, skills
   }
 }
 
+/**
+ * G.Host's chat agent (ADR-0024 §6). Not a RoleId: it is no issue/repo/PR role, has no sandbox toolset (no bash, files,
+ * web) and writes no outputs. Its only tools are custom tools the backend (packages/ghost) executes and lists itself;
+ * the session holds no credentials.
+ */
+export interface GhostRoleDefinition {
+  id: "ghost";
+  agentName: string;
+  model: string;
+  system: string;
+  skills: SkillPin[];
+}
+
+export const GHOST_AGENT_NAME = "globalhost-ghost";
+
+export function ghostRoleDefinition(model: string = DEFAULT_MODEL, skills: readonly SkillPin[] = []): GhostRoleDefinition {
+  return { id: "ghost", agentName: GHOST_AGENT_NAME, model, system: prompt("ghost"), skills: [...skills] };
+}
+
 /** Stable hash of everything that defines the agent; a change means a new agent version. */
 export function definitionHash(def: RoleDefinition): string {
   const material = JSON.stringify({ model: def.model, system: def.system, tools: def.toolConfigs, skills: def.skills });

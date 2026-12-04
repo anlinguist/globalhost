@@ -33,6 +33,10 @@ export interface Env {
   OWNER_EMAILS?: string;
   /** Secret: 32 random bytes, base64. Seals the MCP grant at rest in the Durable Object. */
   GRANT_ENC_KEY?: string;
+  /** G.Host chat (ADR-0024, src/worker/ghost-proxy.ts): "on" forwards /api/ghost/* to GHOST_BACKEND_URL. Default off. */
+  GHOST_CHAT?: string;
+  /** The globalhost-ghost Cloud Run URL (Pulumi output `ghostServiceUrl`). */
+  GHOST_BACKEND_URL?: string;
 }
 
 export class ConfigError extends Error {
