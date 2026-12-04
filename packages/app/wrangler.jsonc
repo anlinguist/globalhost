@@ -41,7 +41,7 @@
     "ACCESS_TEAM_DOMAIN": "broken-haze-4579.cloudflareaccess.com",
     // The app.globalhost.ai Access application's AUD tag: the Pulumi output `ghostAppAccessAud` once `ghostApp: on` is
     // applied. Until it's set, every request is refused with 403.
-    "ACCESS_AUD": ""
+    "ACCESS_AUD": "127f5cef3c5728d15f3971d3dec41bf558b603c459b9aad86abf8c9d6a1f58c1"
   },
   // The Worker's own log lines (fixed fields, no tokens or tool text) are kept. Invocation logs are off: their request
   // metadata would store each request's Access JWT, a bearer credential for this app.
