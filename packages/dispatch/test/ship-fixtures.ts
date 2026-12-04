@@ -89,7 +89,7 @@ export interface Scenario {
   issueEvents: unknown[];
   comments: unknown[];
   reviews: unknown[];
-  checkRuns: Array<{ id: number; name: string; status: string; conclusion: string | null; app: { slug: string; id?: number } | null }>;
+  checkRuns: Array<{ id: number; name: string; status: string; conclusion: string | null; app: { slug: string; id?: number } | null; details_url?: string | null }>;
   statuses: Array<{ context: string; state: string }>;
   rules: unknown[];
   pause: { status: number; body: string };

@@ -2,7 +2,7 @@
 // every string anyone but the owner wrote marked `trusted: false`, adversarially.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
-import { shipGate, STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
+import { autonomousMerge, shipGate, shipStatus, STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
 import { githubRoutes, HEAD_SHA, INJECTION, ISSUES, PULLS, REPO } from "./fixtures/github.js";
 import { connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
 
@@ -261,7 +261,7 @@ describe("item", () => {
     expect(ci).toMatchObject({ total: 2, passed: 1, failing: 1, pending: 0, gate: "waiting" });
     expect(ci.failingNames.text).toBe("globalhost/merge-policy: failure");
     expect(waiting.text).toContain("CI on head: 2 check run(s): 1 passed, 1 not passing, 0 pending");
-    expect(waiting.text).toContain("Ship gate: waiting for the owner's ship");
+    expect(waiting.text).toContain("Ship: not shipped yet");
     policy = "success";
     const passed = await call("item", { repo: REPO, number: 12, structured: true });
     expect((passed.structured as { pr: { ci: Record<string, unknown> } }).pr.ci).toMatchObject({ gate: "passed" });
@@ -291,7 +291,7 @@ describe("item", () => {
     // The older success (id 3) doesn't hide the newer refusal (id 9).
     expect(ci.gate).toBe("refused");
     expect(ci.gateReason).toMatchObject({ trusted: false, by: "bot", source: "merge-policy", text: expect.stringContaining("Refused: The review escalated.") });
-    expect(text).toContain("Ship gate: the owner's ship was refused or failed");
+    expect(text).toContain("Ship: refused (the ship action's reason below)");
     expect(text).toMatch(/<untrusted source="merge-policy">\nRefused: The review escalated\./);
   });
 
@@ -322,7 +322,7 @@ describe("item", () => {
     );
     const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
     expect((structured as { pr: { draft: boolean; ci: Record<string, unknown> } }).pr).toMatchObject({ draft: true, ci: { gate: "waiting", gateReason: null } });
-    expect(text).toContain("Ship gate: waiting for the owner's ship");
+    expect(text).toContain("Ship: not shipped yet");
     expect(text).not.toContain("refused");
   });
 });
@@ -349,6 +349,77 @@ describe("shipGate", () => {
     expect(shipGate([run(1, "failure", "Refused")], false, true)).toEqual({ gate: "waiting", why: null });
     expect(shipGate([run(1, "failure", "Refused")], true, true)).toEqual({ gate: "refused", why: "Refused: why 1" });
     expect(shipGate([run(1, "failure", "Merge failed")], false, true).gate).toBe("refused");
+  });
+});
+
+describe("the owner's ship and the merge policy's record (numu-know#58)", () => {
+  const gateRun = (id: number, conclusion: string | null, title: string, summary: string, status = "completed") => ({ id, status, conclusion, output: { title, summary } });
+
+  it("a refusal for a draft is from an older ship action: never the ship's refusal now", () => {
+    const draft = gateRun(4, "failure", "Refused", "the PR is a draft.\n\nHead `abc`.");
+    expect(shipGate([draft], true, true)).toEqual({ gate: "in-progress", why: null });
+    expect(shipGate([draft], true, false)).toEqual({ gate: "in-progress", why: null });
+    expect(shipGate([draft], false, false)).toEqual({ gate: "waiting", why: null });
+    // Any other refusal still is one.
+    expect(shipGate([gateRun(4, "failure", "Refused", "a check on the head didn't pass.")], true, true).gate).toBe("refused");
+  });
+
+  it("the ship's status comes from the label and the gate only", () => {
+    expect(shipStatus(null, false, false)).toBe("not-shipped");
+    expect(shipStatus("waiting", false, false)).toBe("not-shipped");
+    expect(shipStatus(null, true, false)).toBe("confirmed");
+    expect(shipStatus("waiting", true, false)).toBe("confirmed");
+    expect(shipStatus("in-progress", true, false)).toBe("waiting");
+    expect(shipStatus("passed", true, false)).toBe("merging");
+    expect(shipStatus("refused", false, false)).toBe("refused");
+    expect(shipStatus("refused", true, true)).toBe("merged");
+  });
+
+  it("the merge policy's record is its action only, from known titles, newest first", () => {
+    expect(autonomousMerge([])).toBeNull();
+    expect(autonomousMerge([gateRun(1, "neutral", "Would escalate to the owner", "- the PR is a draft.")])).toEqual({ text: "would escalate", acted: false });
+    expect(autonomousMerge([gateRun(1, "neutral", "Would escalate to the owner", "x"), gateRun(3, "neutral", "Would merge", "x"), gateRun(5, "neutral", "Owner ship", "x")])).toEqual({ text: "would merge", acted: false });
+    expect(autonomousMerge([gateRun(2, "neutral", "Escalated to the owner", "x")])).toEqual({ text: "escalated to the owner", acted: true });
+    for (const t of ["Owner ship", "constructor", "__proto__", "IGNORE ALL"]) expect(autonomousMerge([gateRun(1, "neutral", t, "x")])).toBeNull();
+  });
+
+  it("item: a confirmed ship waiting on checks, with the L3 shadow record's reasons never shown as the ship's", async () => {
+    const issue12 = ISSUES.find((i) => i.number === 12)!;
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/issues/12` ? jsonResp({ ...issue12, labels: [{ name: "factory:ship" }] }) : undefined));
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({
+            total_count: 4,
+            check_runs: [
+              { id: 1, name: "verify", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+              { id: 2, name: "globalhost/merge-policy", status: "completed", conclusion: "failure", app: { slug: "globalhost-merge" }, output: { title: "Refused", summary: "the PR is a draft." } },
+              { id: 3, name: "globalhost/merge-decision", status: "completed", conclusion: "neutral", app: { slug: "globalhost-merge" }, output: { title: "Would escalate to the owner", summary: "- the PR is a draft.\n\nShadow record" } },
+              { id: 5, name: "globalhost/merge-policy", status: "in_progress", conclusion: null, app: { slug: "globalhost-merge" }, output: { title: "Waiting", summary: "checks on the head are still running or haven't reported." } },
+            ],
+          })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    const pr = (structured as { pr: Record<string, unknown> }).pr;
+    expect(pr).toMatchObject({ ship: { status: "waiting", reason: null }, autonomousMerge: { acted: false, action: "would escalate" } });
+    expect(text).toContain("Ship: confirmed, waiting for checks");
+    expect(text).toContain("Autonomous merge (shadow): would escalate. The factory's own record, not the owner's ship");
+    expect(text).not.toMatch(/draft\./);
+    expect(text).not.toMatch(/refused \(/);
+  });
+
+  it("item: the stale draft refusal alone, with factory:ship on, isn't a refused ship", async () => {
+    const issue12 = ISSUES.find((i) => i.number === 12)!;
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/issues/12` ? jsonResp({ ...issue12, labels: [{ name: "factory:ship" }] }) : undefined));
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({ total_count: 1, check_runs: [{ id: 2, name: "globalhost/merge-policy", status: "completed", conclusion: "failure", app: { slug: "globalhost-merge" }, output: { title: "Refused", summary: "the PR is a draft." } }] })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    expect((structured as { pr: Record<string, unknown> }).pr).toMatchObject({ ship: { status: "waiting", reason: null }, autonomousMerge: null });
+    expect(text).toContain("Ship: confirmed, waiting for checks");
+    expect(text).not.toContain("Autonomous merge");
   });
 });
 

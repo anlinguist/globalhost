@@ -122,6 +122,34 @@ describe("ship: merging", () => {
     expect(r.merges).toEqual([]);
   });
 
+  describe("its own job on the head (numu-know#58)", () => {
+    const RUN = "47447084207";
+    const jobUrl = (run: string, repo = REPO) => `https://github.com/${repo}/actions/runs/${run}/job/145439194010`;
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const ownJob = (url: string, over: Partial<{ status: string; conclusion: string | null; id: number }> = {}) => ({ id: 9, name: "merge", status: "in_progress", conclusion: null, app: { slug: "github-actions" }, details_url: url, ...over });
+
+    it("doesn't wait on this run's own merge job: the owner's ship merges", async () => {
+      const r = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: RUN, GITHUB_SERVER_URL: "https://github.com" });
+      expect(r.outcomes).toEqual([{ pr: 12, sha: HEAD, action: "merged", code: "ok" }]);
+      expect(r.merges).toHaveLength(1);
+    });
+
+    it("still waits on (or refuses for) a same-named job from another run, a look-alike URL, or without GITHUB_RUN_ID", async () => {
+      for (const url of [jobUrl("47447084208"), jobUrl("4744708420"), jobUrl(RUN, "someone/else"), `https://evil.example/${REPO}/actions/runs/${RUN}/job/1`]) {
+        const r = await run(scenario({ checkRuns: [ci, ownJob(url)] }), { GITHUB_RUN_ID: RUN });
+        expect(r.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+        expect(r.merges).toEqual([]);
+      }
+      const failed = await run(scenario({ checkRuns: [ci, ownJob(jobUrl("47447084208"), { status: "completed", conclusion: "failure", id: 3 }), ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: RUN });
+      expect(failed.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+      expect(failed.merges).toEqual([]);
+      const unset = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: "<unset>" });
+      expect(unset.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+      const malformed = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: `${RUN}x` });
+      expect(malformed.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+    });
+  });
+
   it("treats a missing required check as pending", async () => {
     const r = await run(scenario({ checkRuns: [] , statuses: [] }));
     expect(r.outcomes[0]!.code).toBe("checks-pending");

@@ -6,7 +6,7 @@
 // the same facts as fields, so the app needn't parse prose. Their text output is unchanged. Every free-text field in it
 // is a StructuredText: sanitized like the text output, and marked `trusted: false` unless the owner wrote it; the app
 // shows those marked as not the owner's, inside their own box, never as a link, button or markup it didn't make.
-import { MERGE_DECISION_CHECK, MERGE_POLICY_CHECK } from "@globalhost/core";
+import { MERGE_DECISION_CHECK, MERGE_POLICY_CHECK, MERGE_POLICY_CODES } from "@globalhost/core";
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
 import { CODE_ARGS, CODE_TOOLS, isCodeTool, runCodeTool, type CodeTool } from "./code.js";
@@ -650,7 +650,11 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     const isGate = (c: (typeof checks.check_runs)[number]) => (c.name === MERGE_POLICY_CHECK || c.name === MERGE_DECISION_CHECK) && c.app?.slug === ctx.cfg.mergeAppSlug;
     const runs = checks.check_runs.filter((c) => !isGate(c));
     const policyRuns = checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_POLICY_CHECK);
-    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"), pr.draft === true);
+    const shipLabel = labels.includes("factory:ship");
+    const { gate, why } = shipGate(policyRuns, shipLabel, pr.draft === true);
+    const ship = shipStatus(gate, shipLabel, pr.merged === true);
+    // The merge policy's own L3 record (ADR-0034): its action only, never its reasons, which aren't the owner's ship's.
+    const auto = autonomousMerge(checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_DECISION_CHECK));
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
@@ -658,9 +662,11 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     const notes = runs.filter((c) => c.status === "completed" && c.conclusion === "neutral");
     const noteText = notes.map((c) => `${c.name}: ${(c.output?.title ?? "neutral").slice(0, 120)}`).join("\n");
     out.line(`CI on head: ${runs.length} check run(s): ${passed} passed${notes.length ? ` (${notes.length} with a note)` : ""}, ${failing.length} not passing, ${pending} pending`);
-    if (gate) out.line(`Ship gate: ${GATE_TEXT[gate]}`);
+    // The owner's ship: from `factory:ship` and the merge App's own merge-policy runs, nothing else.
+    out.line(`Ship: ${SHIP_STATUS_TEXT[ship]}`);
     // The merge App's own words for why: trusted code wrote it, but it's shown as the bot's text, fenced.
     if (why) out.line(out.untrusted("merge-policy", why, 1000));
+    if (auto) out.line(`Autonomous merge (${auto.acted ? "L3" : "shadow"}): ${auto.text}. The factory's own record, not the owner's ship; it never blocks or refuses a ship.`);
     if (failing.length > 0) {
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
@@ -680,6 +686,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       gate,
       gateReason: why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null,
     };
+    sPr.ship = { status: ship, reason: ship === "refused" && why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null };
+    sPr.autonomousMerge = auto ? { acted: auto.acted, action: auto.text } : null;
     // What ship itself would say about the head's checks (ship.ts headChecks, core summarizeChecks): the ruleset's
     // required contexts and the repo's factory CI checks, report-only checks (tests-first, shadow guardrails) left out.
     // The app offers Ship only on `success`, and Ghost may call a check non-blocking only when it isn't listed here.
@@ -839,12 +847,54 @@ async function status(ctx: Ctx): Promise<ToolResult> {
 type GateRun = { id?: number | undefined; status: string; conclusion: string | null; output?: { title?: string | null | undefined; summary?: string | null | undefined } | null | undefined };
 export type ShipGate = "waiting" | "in-progress" | "refused" | "passed";
 
-const GATE_TEXT: Record<ShipGate, string> = {
-  waiting: "waiting for the owner's ship",
-  "in-progress": "the owner's ship is in progress",
-  refused: "the owner's ship was refused or failed",
-  passed: "passed (shipped)",
+/** The owner's ship as `item` reports it: from `factory:ship` and the ship gate, never the merge policy's own record. */
+export type ShipStatus = "not-shipped" | "confirmed" | "waiting" | "merging" | "merged" | "refused";
+
+const SHIP_STATUS_TEXT: Record<ShipStatus, string> = {
+  "not-shipped": "not shipped yet",
+  confirmed: "confirmed, the ship action hasn't reported yet",
+  waiting: "confirmed, waiting for checks",
+  merging: "merging",
+  merged: "merged",
+  refused: "refused (the ship action's reason below)",
 };
+
+export function shipStatus(gate: ShipGate | null, shipLabel: boolean, merged: boolean): ShipStatus {
+  if (merged) return "merged";
+  if (gate === "passed") return "merging";
+  if (gate === "refused") return "refused";
+  if (!shipLabel) return "not-shipped";
+  return gate === "in-progress" ? "waiting" : "confirmed";
+}
+
+type Decision = { text: string; acted: boolean };
+/** The merge policy's record titles (packages/dispatch merge-decision.ts), as said here; any other title is left out. */
+const DECISION_TEXT: Record<string, Decision> = {
+  "Would merge": { text: "would merge", acted: false },
+  "Would send back to the builder": { text: "would send back to the builder", acted: false },
+  "Would escalate to the owner": { text: "would escalate", acted: false },
+  "Merging this head (L3)": { text: "merging this head", acted: true },
+  "Sent back to the builder": { text: "sent back to the builder", acted: true },
+  "Escalated to the owner": { text: "escalated to the owner", acted: true },
+};
+
+/** The newest merge-decision record with a known title (ship records skipped): its action only, never its reasons. */
+export function autonomousMerge(runs: readonly GateRun[]): Decision | null {
+  let best: Decision | null = null;
+  let bestId = -1;
+  runs.forEach((r, i) => {
+    const d = Object.hasOwn(DECISION_TEXT, (r.output?.title ?? "").trim()) ? DECISION_TEXT[(r.output?.title ?? "").trim()]! : null;
+    const id = r.id ?? i;
+    if (d && id >= bestId) {
+      best = d;
+      bestId = id;
+    }
+  });
+  return best;
+}
+
+/** A refusal for a draft, from a ship action older than ADR-0025's 2026-12-04 amendment: today's ship marks it ready. */
+const STALE_DRAFT_REFUSAL = MERGE_POLICY_CODES.draft;
 
 /**
  * The ship gate's state from the merge App's own `globalhost/merge-policy` runs on the head (packages/dispatch
@@ -863,6 +913,10 @@ export function shipGate(runs: readonly GateRun[], shipLabel: boolean, draft = f
   if (latest.status === "completed" && latest.conclusion === "success") return { gate: "passed", why: null };
   const title = (latest.output?.title ?? "").trim();
   if (latest.status === "completed" && title === "Refused" && draft && !shipLabel) return { gate: "waiting", why: null };
+  // Never the ship's refusal now: an owner's ship of a draft goes on, and the ship action marks it ready itself.
+  if (latest.status === "completed" && title === "Refused" && (latest.output?.summary ?? "").trim().startsWith(STALE_DRAFT_REFUSAL)) {
+    return { gate: shipLabel ? "in-progress" : "waiting", why: null };
+  }
   if (latest.status === "completed" && (title === "Refused" || title === "Merge failed")) {
     const summary = (latest.output?.summary ?? "").trim();
     return { gate: "refused", why: summary ? `${title}: ${summary}` : title };

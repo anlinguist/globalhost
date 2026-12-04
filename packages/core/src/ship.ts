@@ -186,6 +186,41 @@ export interface CheckRunInput {
   appSlug: string | null;
   /** The check's App ID (GitHub's `integration_id` in branch rules). */
   appId: number | null;
+  /** GitHub's `details_url`: for an Actions job, `<server>/<repo>/actions/runs/<run id>/job/<job id>`. */
+  detailsUrl?: string | null;
+}
+
+/**
+ * The ship workflow run doing the judging (GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID). Its own job is a
+ * check run on the head (`merge`, from `github-actions`), in progress for as long as the ship polls: counted, the ship
+ * would wait on itself until it gave up.
+ */
+export interface SelfRun {
+  serverUrl: string;
+  repo: string;
+  runId: string;
+}
+
+const RUN_ID = /^[1-9][0-9]{0,19}$/;
+const SELF_REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const SERVER_URL = /^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/;
+
+/**
+ * True only for a job of this very workflow run: from the `github-actions` App, with a details URL that is exactly
+ * `<server>/<repo>/actions/runs/<this run id>/job/<digits>` (repo compared case-insensitively, nothing else allowed).
+ * Every attempt of the run shares its ID, and every job in it is the ship's own. Never by job name: a PR's workflow can
+ * add a job called `merge`. A run some other workflow made that claims this URL only hides itself, never another run.
+ * No self run (GITHUB_RUN_ID missing or malformed) matches nothing.
+ */
+export function isSelfRunJob(r: Pick<CheckRunInput, "appSlug" | "detailsUrl">, self: SelfRun | null | undefined): boolean {
+  if (!self || r.appSlug !== "github-actions" || typeof r.detailsUrl !== "string") return false;
+  const server = self.serverUrl.replace(/\/+$/, "").toLowerCase();
+  if (!RUN_ID.test(self.runId) || !SELF_REPO.test(self.repo) || !SERVER_URL.test(server)) return false;
+  const url = r.detailsUrl;
+  const prefix = `${server}/`;
+  if (url.slice(0, prefix.length).toLowerCase() !== prefix) return false;
+  const m = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/actions\/runs\/([0-9]{1,20})\/job\/[0-9]{1,20}$/.exec(url.slice(prefix.length));
+  return m !== null && m[1]!.toLowerCase() === self.repo.toLowerCase() && m[2] === self.runId;
 }
 /** A context the branch rules require; `appId` when the rule pins which App must report it. */
 export interface RequiredCheck {
@@ -205,8 +240,9 @@ export interface ChecksSummary {
 const PASSING = new Set(["success", "neutral", "skipped"]);
 
 /**
- * Every check run and commit status on the head, apart from the merge App's own merge-policy check and (while no rule
- * requires them) the report-only SHIP_IGNORED_CHECKS: all must have
+ * Every check run and commit status on the head, apart from the merge App's own merge-policy check, the jobs of the
+ * ship workflow run doing the judging (`selfRun`, isSelfRunJob), and (while no rule requires them) the report-only
+ * SHIP_IGNORED_CHECKS: all must have
  * passed; every context the branch rules require must be among them, from the App the rule names if it names one; and
  * every factory CI check (`ciChecks`, written in the workflow file) must be a check run that completed with `success`
  * (not skipped or neutral). Missing counts as pending, so a fast green check can't merge a head whose CI hasn't been
@@ -218,6 +254,8 @@ export function summarizeChecks(input: {
   required: readonly RequiredCheck[];
   ciChecks: readonly string[];
   mergeAppSlug: string;
+  /** The judging ship run, whose own jobs don't count; absent, nothing is left out for it. */
+  selfRun?: SelfRun | null;
 }): ChecksSummary {
   // The merge App's own checks: merge-policy, and the policy's neutral decision record (merge-policy.ts).
   const own = (name: string, app: string | null) => (name === MERGE_POLICY_CHECK || name === MERGE_DECISION_CHECK) && app === input.mergeAppSlug;
@@ -225,7 +263,7 @@ export function summarizeChecks(input: {
   const shadow = (name: string) => SHIP_IGNORED_CHECKS.includes(name) && !shadowRules.some((r) => r.context === name);
   const latest = new Map<string, CheckRunInput>();
   for (const r of input.checkRuns) {
-    if (own(r.name, r.appSlug) || shadow(r.name)) continue;
+    if (own(r.name, r.appSlug) || shadow(r.name) || isSelfRunJob(r, input.selfRun)) continue;
     const key = `${r.appSlug ?? ""}\u0000${r.name}`;
     const prev = latest.get(key);
     if (!prev || r.id > prev.id) latest.set(key, r);

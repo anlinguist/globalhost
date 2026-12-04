@@ -209,6 +209,18 @@ describe("acting (L3 only)", () => {
     expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, action: "merged" }));
   });
 
+  it("doesn't wait on this ship run's own job, but does on a same-named job from another run (numu-know#58)", async () => {
+    const RUN = "47447084207";
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const job = (run: string) => ({ id: 9, name: "merge", status: "in_progress", conclusion: null, app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${run}/job/1` });
+    const own = await run(prScenario({ checkRuns: [ci, job(RUN)] }), { ...ACTING, GITHUB_RUN_ID: RUN });
+    expect(own.merges).toHaveLength(1);
+    const other = await run(prScenario({ checkRuns: [ci, job("47447084208")] }), { ...ACTING, GITHUB_RUN_ID: RUN });
+    noMerge(other);
+    const unset = await run(prScenario({ checkRuns: [ci, job(RUN)] }), ACTING);
+    noMerge(unset);
+  });
+
   it("a failed merge leaves the merge-policy check failing", async () => {
     const r = await run(prScenario({ mergeStatus: 409 }), ACTING);
     const patch = r.calls.find((c) => c.method === "PATCH" && c.path.includes("/check-runs/"));

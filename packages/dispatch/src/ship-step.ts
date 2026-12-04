@@ -29,6 +29,7 @@ import {
   type MergePolicyDecision,
   type MergePolicyInput,
   type ShipAttestation,
+  type SelfRun,
   type ShipLabelEvent,
 } from "@globalhost/core";
 import { readFile } from "node:fs/promises";
@@ -114,6 +115,8 @@ interface ShipConfig {
   policyMode: "off" | "shadow" | "acting";
   /** GITHUB_REPOSITORY_ID; null when missing (then the merge policy treats the repo as the factory's and can't act). */
   repoId: number | null;
+  /** This ship run (GITHUB_RUN_ID): its own `merge` job is on the head and never counts as a check. Null: none left out. */
+  selfRun: SelfRun | null;
 }
 
 function readConfig(env: Env): ShipConfig {
@@ -159,6 +162,9 @@ function readConfig(env: Env): ShipConfig {
     ciChecks,
     policyMode: readPolicyMode(env),
     repoId: /^[1-9][0-9]{0,15}$/.test((env.GITHUB_REPOSITORY_ID ?? "").trim()) ? Number(env.GITHUB_REPOSITORY_ID!.trim()) : null,
+    selfRun: /^[1-9][0-9]{0,19}$/.test((env.GITHUB_RUN_ID ?? "").trim())
+      ? { serverUrl: (env.GITHUB_SERVER_URL ?? "").trim() || "https://github.com", repo, runId: env.GITHUB_RUN_ID!.trim() }
+      : null,
   };
 }
 
@@ -195,7 +201,9 @@ const Comment = z.object({ user: Actor.nullable(), body: z.string().nullable() }
 const Review = z.object({ user: Actor.nullable(), body: z.string().nullable() });
 const CheckRuns = z.object({
   total_count: z.number().int(),
-  check_runs: z.array(z.object({ id: z.number().int(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), app: App.optional() })),
+  check_runs: z.array(
+    z.object({ id: z.number().int(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), app: App.optional(), details_url: z.string().nullable().optional() }),
+  ),
 });
 const CombinedStatus = z.object({ statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 const Rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
@@ -290,11 +298,13 @@ async function checksOn(gh: GitHubClient, cfg: ShipConfig, sha: string, base: st
     .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
     .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
   return summarizeChecks({
-    checkRuns: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null })),
+    checkRuns: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null, detailsUrl: r.details_url ?? null })),
     statuses: status.statuses,
     required,
     ciChecks: cfg.ciChecks,
     mergeAppSlug: cfg.mergeAppSlug,
+    // This run's own job (owner ships and the merge policy's L3 decision both read checks here): never waited on.
+    selfRun: cfg.selfRun,
   });
 }
 

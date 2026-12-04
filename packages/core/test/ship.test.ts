@@ -14,6 +14,7 @@ import {
   shipChallenge,
   shipChallengeMessage,
   summarizeChecks,
+  isSelfRunJob,
   type MergePolicyInput,
   type ShipAttestation,
   type ShipLabelEvent,
@@ -307,6 +308,74 @@ describe("summarizeChecks", () => {
     const status = summarizeChecks({ checkRuns: [], statuses: [{ context: "verify", state: "success" }], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" });
     expect(status.state).toBe("pending");
     expect(summarizeChecks({ checkRuns: [run(1, "verify", "completed", "success")], statuses: [], required: [{ context: "verify", appId: 15368 }], ciChecks: [], mergeAppSlug: "m" }).state).toBe("success");
+  });
+
+  describe("the judging ship run's own job (numu-know#58: the ship waited on itself)", () => {
+    const self = { serverUrl: "https://github.com", repo: "anlinguist/numu-know", runId: "47447084207" };
+    const job = (id: number, name: string, status: string, conclusion: string | null, detailsUrl: string | null, appSlug: string | null = "github-actions") => ({
+      ...run(id, name, status, conclusion, appSlug),
+      detailsUrl,
+    });
+    const own = (id = 9) => job(id, "merge", "in_progress", null, "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/145439194010");
+    const ci = job(1, "verify", "completed", "success", "https://github.com/anlinguist/numu-know/actions/runs/47338648908/job/145060439078");
+    const sum = (checkRuns: ReturnType<typeof job>[], selfRun: typeof self | null | undefined = self) =>
+      summarizeChecks({ checkRuns, statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "globalhost-merge", selfRun });
+
+    it("leaves out the running ship job, so the ship isn't pending on itself", () => {
+      expect(sum([ci, own()])).toEqual({ state: "success", failing: [], pending: [] });
+      // Without the run ID it counts, as before: pending.
+      expect(sum([ci, own()], null).state).toBe("pending");
+      expect(summarizeChecks({ checkRuns: [ci, own()], statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "globalhost-merge" }).state).toBe("pending");
+    });
+
+    it("still counts a job named merge from any other run: pending, failing, or an older one behind ours", () => {
+      const other = (status: string, conclusion: string | null, id = 5) => job(id, "merge", status, conclusion, "https://github.com/anlinguist/numu-know/actions/runs/47447084208/job/1");
+      expect(sum([ci, other("in_progress", null), own()]).state).toBe("pending");
+      expect(sum([ci, other("completed", "failure"), own()])).toEqual({ state: "failure", failing: ["merge"], pending: [] });
+      // Our own (newer) run no longer masks an older failing `merge` from another run.
+      expect(sum([ci, other("completed", "failure", 3), own(9)]).state).toBe("failure");
+      expect(sum([ci, other("completed", "skipped", 3), own(9)]).state).toBe("success");
+    });
+
+    it("doesn't leave out look-alikes: another host, repo, run ID prefix or suffix, App, or URL shape", () => {
+      const spoofs = [
+        "https://github.com.evil.example/anlinguist/numu-know/actions/runs/47447084207/job/1",
+        "https://evil.example/anlinguist/numu-know/actions/runs/47447084207/job/1",
+        "http://github.com/anlinguist/numu-know/actions/runs/47447084207/job/1",
+        "https://github.com/anlinguist/other/actions/runs/47447084207/job/1",
+        "https://github.com/attacker/numu-know/actions/runs/47447084207/job/1",
+        "https://github.com/anlinguist/numu-know/actions/runs/4744708420/job/1",
+        "https://github.com/anlinguist/numu-know/actions/runs/474470842071/job/1",
+        "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/1?x=1",
+        "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/1#x",
+        "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/1/../2",
+        "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/",
+        "https://github.com/anlinguist/numu-know/actions/runs/47447084207",
+        "https://github.com/x/anlinguist/numu-know/actions/runs/47447084207/job/1",
+        " https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/1",
+        "https://github.com/anlinguist/numu-know/runs/47447084207",
+        "",
+      ];
+      for (const u of spoofs) {
+        expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: u }, self)).toBe(false);
+        expect(sum([ci, job(9, "merge", "in_progress", null, u)]).state).toBe("pending");
+      }
+      const exact = "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/145439194010";
+      for (const app of ["globalhost-merge", "github-actionz", null]) expect(isSelfRunJob({ appSlug: app, detailsUrl: exact }, self)).toBe(false);
+      expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: null }, self)).toBe(false);
+      expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: exact }, self)).toBe(true);
+      // The repo's case doesn't matter; a malformed self run matches nothing.
+      expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: exact.replace("anlinguist/numu-know", "Anlinguist/Numu-Know") }, self)).toBe(true);
+      for (const bad of [{ ...self, runId: "" }, { ...self, runId: "0" }, { ...self, runId: "4744708420*" }, { ...self, repo: "" }, { ...self, serverUrl: "http://github.com" }, { ...self, serverUrl: "" }]) {
+        expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: exact }, bad)).toBe(false);
+      }
+    });
+
+    it("only ever removes runs: a required or CI check can't be met by leaving ours out", () => {
+      const s = summarizeChecks({ checkRuns: [job(9, "verify", "completed", "success", "https://github.com/anlinguist/numu-know/actions/runs/47447084207/job/2")], statuses: [], required: [], ciChecks: ["verify"], mergeAppSlug: "m", selfRun: self });
+      expect(s).toEqual({ state: "pending", failing: [], pending: ["verify"] });
+      expect(summarizeChecks({ checkRuns: [own()], statuses: [], required: [], ciChecks: [], mergeAppSlug: "m", selfRun: self }).state).toBe("none");
+    });
   });
 
   describe("the guardrails check (shadow mode, ADR-0028)", () => {
