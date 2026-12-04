@@ -9,6 +9,7 @@
 import { MERGE_DECISION_CHECK, MERGE_POLICY_CHECK } from "@globalhost/core";
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
+import { CODE_ARGS, CODE_TOOLS, isCodeTool, runCodeTool, type CodeTool } from "./code.js";
 import { FACTORY_BRANCH, INBOX_KINDS, LABELS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
 import {
   CheckRunsSchema,
@@ -99,10 +100,10 @@ export const TOOLS = [
 ] as const;
 
 /**
- * Every tool the server lists: the reads, the writes (P25-03), ship (P25-04), share_preview and revoke_share
+ * Every tool the server lists: the reads, the code reads (read_file, list_files, search_code), the writes (P25-03), ship (P25-04), share_preview and revoke_share
  * (ADR-0026), then new_product and start_product (ADR-0023).
  */
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, SHIP_TOOL, ...SHARE_TOOLS, ...NEW_PRODUCT_TOOLS];
+export const ALL_TOOLS = [...TOOLS, ...CODE_TOOLS, ...WRITE_TOOLS, SHIP_TOOL, ...SHARE_TOOLS, ...NEW_PRODUCT_TOOLS];
 
 /** The tools outside TOOLS and WRITE_ARGS, with their argument schemas. */
 const OTHER_ARGS = {
@@ -209,11 +210,11 @@ function resignIn(ctx: Ctx, why: ShownReason): ToolResult {
 }
 
 export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promise<ToolResult> {
-  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && !isOtherTool(name)) throw new UnknownToolError();
-  const tool = name as ToolName | WriteTool | OtherTool;
+  if (!Object.hasOwn(ARGS, name) && !isWriteTool(name) && !isOtherTool(name) && !isCodeTool(name)) throw new UnknownToolError();
+  const tool = name as ToolName | WriteTool | OtherTool | CodeTool;
   // new_product only builds links: no GitHub call, no write, so neither the pause mirror nor a sign-in is needed.
   const writes = (isOtherTool(tool) || isWriteTool(tool)) && tool !== "new_product";
-  const schema: z.ZodType = isOtherTool(tool) ? OTHER_ARGS[tool] : isWriteTool(tool) ? WRITE_ARGS[tool] : ARGS[tool];
+  const schema: z.ZodType = isOtherTool(tool) ? OTHER_ARGS[tool] : isWriteTool(tool) ? WRITE_ARGS[tool] : isCodeTool(tool) ? CODE_ARGS[tool] : ARGS[tool];
   const args = schema.safeParse(rawArgs ?? {});
   if (!args.success) {
     // Fixed text: the arguments themselves are never echoed.
@@ -294,6 +295,11 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       const text = await runSharePreview(ctx, gh, args.data as z.infer<typeof SHARE_ARGS>);
       log("ok");
       return textResult(text);
+    }
+    if (isCodeTool(tool)) {
+      const r = await runCodeTool(gh, tool, args.data as Record<string, unknown>);
+      log(r.isError ? "refused" : "ok");
+      return r;
     }
     if (isWriteTool(tool)) {
       const text = await runWrite(ctx, gh, tool, args.data as Record<string, unknown>);
