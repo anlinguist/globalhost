@@ -16,7 +16,7 @@ import type { Config } from "./config.js";
 import { b64url, constantTimeEqual, fromB64url, randomToken, sha256b64url, utf8, type FetchLike, type LogEntry, type WebKey } from "./util.js";
 
 /** Tools the app's screens use (Inbox, Item and its actions, status). Everything else is refused here (ADR-0030 §1). */
-export const APP_TOOLS = ["inbox", "item", "status", "plan", "build", "steer", "fix_review", "discard", "ship", "share_preview", "revoke_share"] as const;
+export const APP_TOOLS = ["products", "inbox", "item", "status", "plan", "build", "steer", "fix_review", "discard", "ship", "share_preview", "revoke_share"] as const;
 export type AppTool = (typeof APP_TOOLS)[number];
 export const isAppTool = (name: unknown): name is AppTool => typeof name === "string" && (APP_TOOLS as readonly string[]).includes(name);
 

@@ -76,6 +76,15 @@ describe("each write is one GitHub operation", () => {
     expect(r.text).toContain("tainted");
   });
 
+  it("build again: accepts a failed issue and an in-review issue whose PR was closed, through the same guards", async () => {
+    // #10 is factory:failed, #7 factory:in-review (the app offers "Build again" there only once no factory PR is open).
+    for (const n of [10, 7]) expect((await callTool(env, world, access, "build", { repo: REPO, number: n })).isError, String(n)).toBe(false);
+    expect(writes).toEqual([
+      { method: "POST", path: `/repos/${REPO}/issues/10/labels`, body: { labels: ["factory:build"] } },
+      { method: "POST", path: `/repos/${REPO}/issues/7/labels`, body: { labels: ["factory:build"] } },
+    ]);
+  });
+
   it("steer comments on a factory PR and on a factory issue", async () => {
     expect((await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: "Make it bigger." })).isError).toBe(false);
     expect((await callTool(env, world, access, "steer", { repo: REPO, number: 9, body: "Answer: yes." })).isError).toBe(false);

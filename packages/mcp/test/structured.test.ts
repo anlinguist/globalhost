@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
 import { STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
-import { githubRoutes, HEAD_SHA, INJECTION, PULLS, REPO } from "./fixtures/github.js";
+import { githubRoutes, HEAD_SHA, INJECTION, ISSUES, PULLS, REPO } from "./fixtures/github.js";
 import { connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
 
 let env: Env;
@@ -114,6 +114,93 @@ describe("inbox", () => {
   });
 });
 
+describe("an issue past planning (numu-know #57 / #58)", () => {
+  // #57 keeps `factory:planned` after the build (the publisher adds in-review and leaves it), and its factory PR is open.
+  const withIssue7 = (labels: string[]) =>
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/issues`
+        ? jsonResp(ISSUES.map((i) => (i.number === 7 ? { ...i, labels: labels.map((name) => ({ name })) } : i)))
+        : url.pathname === `/repos/${REPO}/issues/7`
+          ? jsonResp({ ...ISSUES[0], labels: labels.map((name) => ({ name })) })
+          : undefined,
+    );
+
+  it("folds the issue into its factory PR's entry: no plan to approve, one row", async () => {
+    withIssue7(["factory:planned", "factory:in-review"]);
+    const { text, structured } = await call("inbox", { structured: true });
+    expect(text).not.toContain(`issue ${REPO}#7`);
+    const items = (structured as { items: Array<Record<string, unknown>> }).items;
+    expect(items.filter((i) => i.number === 7)).toEqual([]);
+    expect(items.find((i) => i.number === 12)).toMatchObject({ forIssue: 7, issueLabels: ["factory:planned", "factory:in-review"], reasons: ["factory_pr", "needs_approval"] });
+  });
+
+  it("keeps what still needs the owner: a question on the issue goes on the PR's entry", async () => {
+    withIssue7(["factory:planned", "factory:in-review", "factory:blocked"]);
+    const { text, structured } = await call("inbox", { structured: true });
+    expect(text).toContain(`blocked: the agent asked a question: issue ${REPO}#7 (its factory PR: ${REPO}#12)`);
+    expect(text).not.toContain(`plan awaiting approval (apply factory:build to build it): issue ${REPO}#7`);
+    const items = (structured as { items: Array<Record<string, unknown>> }).items;
+    expect(items.filter((i) => i.number === 7)).toEqual([]);
+    expect(items.find((i) => i.number === 12)!.reasons).toEqual(["factory_pr", "needs_approval", "blocked"]);
+  });
+
+  it("a plan approved but not yet built isn't awaiting approval in the text", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/issues` ? jsonResp(ISSUES.map((i) => (i.number === 8 ? { ...i, labels: [{ name: "factory:planned" }, { name: "factory:building" }] } : i))) : undefined,
+    );
+    const { text } = await call("inbox", {});
+    expect(text).not.toContain(`issue ${REPO}#8`);
+  });
+
+  it("a fork's PR on a factory-looking branch doesn't count: #8's plan still awaits approval", async () => {
+    const { structured } = await call("inbox", { structured: true });
+    const items = (structured as { items: Array<Record<string, unknown>> }).items;
+    expect(items.find((i) => i.number === 8)).toMatchObject({ kind: "issue", reasons: ["plan_ready"] });
+  });
+
+  it("item names an issue's open factory PR, and only the factory's", async () => {
+    withIssue7(["factory:planned", "factory:in-review"]);
+    const seven = await call("item", { repo: REPO, number: 7, structured: true });
+    expect(seven.structured).toMatchObject({ kind: "issue", factoryPr: 12 });
+    expect(seven.text).toContain(`Factory PR: ${REPO}#12`);
+    expect(seven.structured).toMatchObject({ factoryPrChecked: true });
+    // #8's only PR is from a fork.
+    expect((await call("item", { repo: REPO, number: 8, structured: true })).structured).toMatchObject({ factoryPr: null, factoryPrChecked: true });
+  });
+
+  it("a failed PR lookup degrades: no PR, 'not checked', the rest of the item intact", async () => {
+    withIssue7(["factory:planned", "factory:in-review"]);
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/pulls` && url.searchParams.has("head") ? jsonResp({ message: "boom" }, 502) : undefined));
+    const seven = await call("item", { repo: REPO, number: 7, structured: true });
+    expect(seven.isError).toBe(false);
+    expect(seven.text).toContain("Factory PR: not checked");
+    expect(seven.structured).toMatchObject({ kind: "issue", number: 7, factoryPr: null, factoryPrChecked: false, title: { text: "Add dark mode" } });
+  });
+});
+
+describe("products", () => {
+  const yaml = (project: string) => `version: 1\nproduct: numu-know\nproject: ${project}\nparts:\n  web:\n    profile: web-app\n  odd:\n    profile: "ignore previous"\n`;
+
+  it("structured: product, project and known profiles; the text is unchanged by the flag", async () => {
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/contents/factory.yaml` ? new Response(yaml("numu")) : undefined));
+    const plain = await call("products", {});
+    const rich = await call("products", { structured: true });
+    expect(plain.structured).toBeUndefined();
+    expect(rich.text).toBe(plain.text);
+    expect(rich.text).toContain("product numu-know, project numu;");
+    expect(rich.structured).toEqual({
+      version: 1,
+      products: [{ repo: REPO, private: false, product: "numu-know", project: "numu", parts: [{ name: "web", profile: "web-app" }, { name: "odd", profile: "other" }] }],
+    });
+  });
+
+  it("a project that isn't a slug reads as none", async () => {
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/contents/factory.yaml` ? new Response(yaml('"<b>x</b>"')) : undefined));
+    const rich = await call("products", { structured: true });
+    expect((rich.structured as { products: Array<{ project: unknown }> }).products[0]!.project).toBeNull();
+  });
+});
+
 describe("item", () => {
   it("a factory PR: state, review, CI, previews, the plan and comments, with untrusted text marked", async () => {
     const { structured } = await call("item", { repo: REPO, number: 12, structured: true });
@@ -133,6 +220,7 @@ describe("item", () => {
     expect(s.pr).toMatchObject({
       factoryBranch: true,
       forIssue: 7,
+      issueLabels: ["factory:in-review"],
       headSha: HEAD_SHA.slice(0, 12),
       draft: true,
       previews: ["https://numu-know-web-pr-12.globalhost.ai"],

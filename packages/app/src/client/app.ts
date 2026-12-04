@@ -14,7 +14,7 @@ import {
   type ToolResult,
 } from "./api.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
-import { fallbackActions, parseInbox, parseItem, type ActionId } from "./model.js";
+import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
 import { ACTION_LABEL, inboxView, itemView } from "./view.js";
@@ -121,16 +121,43 @@ function go(r: Route): void {
 
 const openItem = (repo: string, number: number) => go({ screen: "item", repo, number });
 
+/** The last product or project picked in the switcher, on this device only. Read back only if it's still a scope. */
+const SCOPE_KEY = "ghost.scope";
+const savedScope = (): string | null => {
+  try {
+    return localStorage.getItem(SCOPE_KEY);
+  } catch {
+    return null;
+  }
+};
+const saveScope = (id: string): void => {
+  try {
+    localStorage.setItem(SCOPE_KEY, id);
+  } catch {
+    // Private mode or storage off: the switcher still works, it just isn't remembered.
+  }
+};
+
 async function renderInbox(): Promise<void> {
   loading("Inbox");
-  const r = await callTool("inbox", { structured: true });
+  // Products (for the switcher) alongside the inbox; the inbox still shows if they don't come.
+  const [r, p] = await Promise.all([callTool("inbox", { structured: true }), callTool("products", { structured: true })]);
   if (!r.ok) return renderProblem(r);
   const top = el("div", "screen-head");
   top.append(heading("Inbox"), button("Refresh", () => void renderInbox(), "btn quiet small"));
   const model = r.isError ? null : parseInbox(r.structured);
-  // Without a structured copy (an older MCP server, or a refusal): the tool's text, as before.
-  const body = model ? inboxView(doc, model, { open: openItem }) : renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) });
-  show(top, body as unknown as Node);
+  if (!model) {
+    // Without a structured copy (an older MCP server, or a refusal): the tool's text, as before.
+    show(top, renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node);
+    return;
+  }
+  const list = scopes(model, p.ok && !p.isError ? parseProducts(p.structured) : null);
+  const draw = (id: string | null) => {
+    const view = inboxView(doc, model, { open: openItem, select: (next) => (saveScope(next), draw(next)) }, { scopes: list, selected: pickScope(list, id) });
+    main.replaceChildren(top, view as unknown as Node);
+  };
+  show(top);
+  draw(savedScope());
 }
 
 async function renderItem(repo: string, number: number): Promise<void> {
@@ -140,7 +167,7 @@ async function renderItem(repo: string, number: number): Promise<void> {
   const model = r.isError ? null : parseItem(r.structured);
   if (model && model.repo === repo && model.number === number) {
     const isPr = model.kind === "pr";
-    const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr) });
+    const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr), open: openItem });
     show(back(), view as unknown as Node);
     return;
   }
@@ -158,7 +185,8 @@ async function renderItem(repo: string, number: number): Promise<void> {
 
 // ---- actions --------------------------------------------------------------------------------------------------------
 
-const ACTION_TEXT: Record<"plan" | "build" | "fix_review" | "discard", (ref: string) => string> = {
+const ACTION_TEXT: Record<"plan" | "build" | "rebuild" | "fix_review" | "discard", (ref: string) => string> = {
+  rebuild: (ref) => `Adds factory:build to ${ref} again, so the builder makes a new attempt at its plan and opens a PR.`,
   plan: (ref) => `Adds factory:plan to ${ref}, so the planner writes a plan for you to approve.`,
   build: (ref) => `Adds factory:build to ${ref}, so the builder implements its plan and opens a PR.`,
   fix_review: (ref) => `Adds factory:fix-review to ${ref}. The builder makes one round on the findings of the factory's review of the current head, then the label comes off.`,
@@ -174,6 +202,8 @@ function runAction(id: ActionId, repo: string, number: number, isPr: boolean): v
     case "fix_review":
     case "discard":
       return confirmWrite(label, ACTION_TEXT[id](ref), id, { repo, number }, id === "discard" ? "Discard" : label, id === "discard");
+    case "rebuild":
+      return confirmWrite(label, ACTION_TEXT.rebuild(ref), "build", { repo, number }, label);
     case "steer":
       return steerSheet(repo, number, isPr);
     case "ship":

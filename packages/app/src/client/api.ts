@@ -1,7 +1,7 @@
 // The browser side of the app Worker's /api (same origin only: the CSP's connect-src is 'self'). The browser never
 // holds an MCP or GitHub token; the Worker's Durable Object does.
 
-export type ToolName = "inbox" | "item" | "status" | "plan" | "build" | "steer" | "fix_review" | "discard" | "ship" | "share_preview" | "revoke_share";
+export type ToolName = "products" | "inbox" | "item" | "status" | "plan" | "build" | "steer" | "fix_review" | "discard" | "ship" | "share_preview" | "revoke_share";
 
 export type ToolResult =
   | { ok: true; text: string; isError: boolean; structured?: unknown }

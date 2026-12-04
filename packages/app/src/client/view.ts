@@ -2,7 +2,7 @@
 // string goes in as text, nothing the owner didn't write becomes a link, a button label or markup, and untrusted text
 // carries a small "not you" marker so it can't pass for the owner's or the app's own words. Written against the same
 // minimal DOM as render.ts, so the tests run it with a fake that has no HTML sinks.
-import { groupInbox, itemActions, type ActionId, type Card, type Chip, type Inbox, type Item, type Text } from "./model.js";
+import { derive, filterInbox, groupInbox, itemActions, itemSituation, type ActionId, type Card, type Chip, type Inbox, type Item, type Scope, type Text } from "./model.js";
 import { safeLink, type MiniDocument, type MiniElement } from "./render.js";
 
 type Tag = Parameters<MiniDocument["createElement"]>[0];
@@ -45,14 +45,43 @@ export function textBlock(doc: MiniDocument, t: Text): MiniElement {
   return box;
 }
 
+/** A status: plain words in the tone's color. No pill, no badge: the words carry it. */
 function chip(doc: MiniDocument, c: Chip): MiniElement {
-  return make(doc, "span", `chip tone-${c.tone}`, c.label);
+  return make(doc, "span", `status tone-${c.tone}`, c.label);
 }
 
 // ---- inbox ----------------------------------------------------------------------------------------------------------
 
 export interface InboxHandlers {
   open(repo: string, number: number): void;
+  /** Picks a product or project in the switcher. */
+  select?(scopeId: string): void;
+}
+
+export interface InboxScope {
+  scopes: Scope[];
+  selected: Scope;
+}
+
+/**
+ * The product switcher: All, then each project or product, with how many items in it need the owner. Labels are the
+ * app's text or names that passed the server's slug pattern; they go in as text, and only the scope id (never shown,
+ * never an attribute) reaches the handler.
+ */
+function scopeBar(doc: MiniDocument, sc: InboxScope, h: InboxHandlers): MiniElement {
+  const nav = make(doc, "nav", "scopes");
+  nav.setAttribute("aria-label", "Products");
+  for (const s of sc.scopes) {
+    const on = s.id === sc.selected.id;
+    const b = make(doc, "button", on ? "scope on" : "scope");
+    b.setAttribute("type", "button");
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.append(make(doc, "span", "scope-name", s.label));
+    if (s.needs > 0) b.append(make(doc, "span", "scope-count", String(s.needs)));
+    b.addEventListener("click", () => h.select?.(s.id));
+    nav.append(b);
+  }
+  return nav;
 }
 
 function cardRow(doc: MiniDocument, c: Card, h: InboxHandlers): MiniElement {
@@ -76,9 +105,12 @@ const GROUPS = [
   { key: "done", title: "Done this week", empty: null },
 ] as const;
 
-export function inboxView(doc: MiniDocument, inbox: Inbox, h: InboxHandlers): MiniElement {
+export function inboxView(doc: MiniDocument, inbox: Inbox, h: InboxHandlers, sc?: InboxScope): MiniElement {
   const root = make(doc, "div", "inbox");
-  const groups = groupInbox(inbox);
+  // The switcher shows once there's more than one product to choose between.
+  if (sc && sc.scopes.length > 2) root.append(scopeBar(doc, sc, h));
+  const groups = groupInbox(filterInbox(inbox, sc?.selected.repos ?? null));
+  const where = sc && sc.selected.repos ? ` in ${sc.selected.label}` : "";
   for (const g of GROUPS) {
     const cards = groups[g.key];
     if (cards.length === 0 && g.empty === null) continue;
@@ -86,7 +118,7 @@ export function inboxView(doc: MiniDocument, inbox: Inbox, h: InboxHandlers): Mi
     const head = make(doc, "h2", "group-title", g.title);
     if (cards.length > 0) head.append(make(doc, "span", "count", String(cards.length)));
     sec.append(head);
-    if (cards.length === 0) sec.append(make(doc, "p", "empty", g.empty!));
+    if (cards.length === 0) sec.append(make(doc, "p", "empty", g.key === "needs" ? `Nothing${where} needs you right now.` : `Nothing${where} is being built.`));
     else {
       const list = make(doc, "ul", "list");
       for (const c of cards) list.append(cardRow(doc, c, h));
@@ -102,6 +134,7 @@ export function inboxView(doc: MiniDocument, inbox: Inbox, h: InboxHandlers): Mi
 export const ACTION_LABEL: Record<ActionId, { issue: string; pr: string }> = {
   plan: { issue: "Ask for a plan", pr: "Ask for a plan" },
   build: { issue: "Approve plan and build", pr: "Approve plan and build" },
+  rebuild: { issue: "Build again", pr: "Build again" },
   steer: { issue: "Reply", pr: "Steer" },
   fix_review: { issue: "Fix the review", pr: "Fix the review" },
   ship: { issue: "Ship", pr: "Ship…" },
@@ -112,6 +145,16 @@ export const ACTION_LABEL: Record<ActionId, { issue: string; pr: string }> = {
 
 export interface ItemHandlers {
   action(id: ActionId): void;
+  /** Opens another item in the app: the PR of an issue, or the issue of a PR. */
+  open?(repo: string, number: number): void;
+}
+
+/** An in-app link to a related item. Its number is an integer the parser checked; its label is the app's text. */
+function related(doc: MiniDocument, item: Item, number: number, label: string, cls: string, h: ItemHandlers): MiniElement {
+  const b = make(doc, "button", cls, label);
+  b.setAttribute("type", "button");
+  b.addEventListener("click", () => h.open?.(item.repo, number));
+  return b;
 }
 
 const VERDICT_TEXT = { pass: "Passed", changes: "Changes asked", escalate: "Escalated to you" } as const;
@@ -129,13 +172,11 @@ function stateChip(item: Item): Chip {
   if (item.pr?.merged) return { label: "Shipped", tone: "done" };
   if (item.state === "closed") return { label: "Closed", tone: "done" };
   if (item.state === "unknown") return { label: "Unknown", tone: "calm" };
-  if (item.labels.includes("factory:fix-review")) return { label: "Fixing review", tone: "calm" };
-  if (item.labels.includes("factory:planned")) return { label: "Plan ready", tone: "act" };
-  if (item.labels.includes("factory:blocked")) return { label: "Question for you", tone: "act" };
-  if (item.labels.includes("factory:failed")) return { label: "Run failed", tone: "warn" };
-  if (item.labels.includes("factory:building") || item.labels.includes("factory:build")) return { label: "Building", tone: "calm" };
-  if (item.pr?.draft) return { label: "Draft", tone: "calm" };
-  return { label: "Open", tone: "calm" };
+  // The same table as the inbox, so the two never disagree; the review has its own line below.
+  const d = derive(itemSituation(item));
+  if (d.rule === "new-issue") return { label: "Open", tone: "calm" };
+  if (d.rule === "pr" || d.rule === "re-reviewing" || d.rule === "not-checked") return { label: item.pr?.draft ? "Draft" : "Open", tone: "calm" };
+  return d.chip;
 }
 
 function ciText(item: Item): Chip | null {
@@ -181,6 +222,8 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
   const title = make(doc, "h1", "item-title");
   title.append(textInline(doc, item.title, "item-title-text"));
   root.append(title);
+  // A factory PR builds an issue: the way back to it (and its plan), in the app.
+  if (isPr && item.pr?.factoryBranch && item.pr.forIssue !== null) root.append(related(doc, item, item.pr.forIssue, `Builds issue #${item.pr.forIssue}`, "link-button related", h));
 
   // The summary: what state it's in and what the factory thinks of it.
   const dl = make(doc, "dl", "facts");
@@ -201,6 +244,15 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
 
   // The actions: one primary, the rest secondary.
   const { primary, others } = itemActions(item);
+  // An issue whose factory PR is open: the work is on the PR now, so that's the one thing to do here.
+  if (!isPr && item.state === "open" && item.factoryPr !== null) {
+    const bar = make(doc, "div", "actions");
+    bar.append(
+      make(doc, "p", "note", "The plan was approved and built. Review and ship it on the pull request."),
+      related(doc, item, item.factoryPr, `Open pull request #${item.factoryPr}`, "btn primary", h),
+    );
+    root.append(bar);
+  }
   if (primary || others.length > 0) {
     const bar = make(doc, "div", "actions");
     const btn = (id: ActionId, cls: string) => {

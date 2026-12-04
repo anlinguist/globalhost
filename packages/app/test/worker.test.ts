@@ -112,7 +112,7 @@ describe("the tool proxy", () => {
     h.setMcp(() => {
       throw new Error("must not reach MCP");
     });
-    for (const name of ["file_idea", "new_product", "start_product", "products", "Inbox", "inbox ", "fix-review", "__proto__", "toString", 1, null]) {
+    for (const name of ["file_idea", "new_product", "start_product", "Products", "Inbox", "inbox ", "fix-review", "__proto__", "toString", 1, null]) {
       const r = await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name, arguments: {} }) });
       expect(r.status, String(name)).toBe(400);
     }

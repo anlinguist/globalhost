@@ -32,7 +32,7 @@ const attrValues = (root: FakeElement) => root.all().flatMap((e) => [...e.attrs.
 
 describe("parsing the structured copy", () => {
   it("accepts the server's shape", () => {
-    expect(inbox().items).toHaveLength(7);
+    expect(inbox().items).toHaveLength(9);
     expect(item().pr!.review!.verdict).toBe("changes");
   });
 
@@ -93,13 +93,14 @@ describe("the inbox", () => {
   it("groups by what needs the owner, with one chip each", () => {
     const g = groupInbox(inbox());
     const sum = (cards: Array<{ number: number; chip: { label: string } }>) => cards.map((c) => `${c.number} ${c.chip.label}`);
-    expect(sum(g.needs)).toEqual(["15 Question", "64 Approve plan", "12 Review escalated", "66 Changes asked", "61 Ready to ship"]);
-    expect(sum(g.progress)).toEqual(["70 Fixing review", "4 Building"]);
-    expect(sum(g.done)).toEqual(["57 Shipped", "8 Closed"]);
+    // #57 (planned, in review) and its PR #58 are one row, the PR's; never "Approve plan".
+    expect(sum(g.needs)).toEqual(["15 Question for you", "64 Approve plan", "12 Review escalated", "58 Review escalated", "66 Changes asked", "61 Ready to ship"]);
+    expect(sum(g.progress)).toEqual(["70 Fixing review", "4 Awaiting review"]);
+    expect(sum(g.done)).toEqual(["52 Shipped", "8 Closed"]);
   });
 
   it("never calls a PR ready to ship on a review of an older head, or while it's a draft", () => {
-    const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, review: null, reviewChecked: true };
+    const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, forIssue: 1, issueLabels: [], review: null, reviewChecked: true };
     expect(classify({ ...base, reviewChecked: false })).toMatchObject({ group: "progress", chip: { label: "Not checked" } });
     expect(classify({ ...base, review: { verdict: "pass", onHead: false, escalations: false } }).chip.label).not.toBe("Ready to ship");
     expect(classify({ ...base, draft: true, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).not.toBe("Ready to ship");
@@ -146,8 +147,11 @@ describe("the item", () => {
     expect(stale.primary).toBeNull();
     expect(stale.others).not.toContain("ship");
     expect(stale.others).not.toContain("fix_review");
-    // While a fix round runs, it isn't offered again.
-    expect(itemActions(item((i) => i.labels.push("factory:fix-review"))).primary).toBe("ship");
+    // While a fix round runs, nothing is the obvious next step and fixing isn't offered again; shipping still is.
+    const fixing = itemActions(item((i) => i.labels.push("factory:fix-review")));
+    expect(fixing.primary).toBeNull();
+    expect(fixing.others).toContain("ship");
+    expect(fixing.others).not.toContain("fix_review");
     expect(itemActions(item((i) => (i.pr.review.verdict = "escalate"))).others).not.toContain("ship");
     const issue = (labels: string[]) =>
       itemActions(
@@ -178,8 +182,8 @@ describe("the item", () => {
     expect(folds.map(summary)).toEqual(["Plan", "Review", "Description", "Comments", "Details"]);
     for (const f of folds) expect(f.attrs.has("open")).toBe(false);
     const buttons = root.all().filter((e) => e.tag === "button");
-    expect(buttons.map((b) => b.textContent)).toEqual(["Fix the review", "Ship…", "Steer", "Share preview…", "Discard"]);
-    for (const b of buttons) b.listeners[0]!();
+    expect(buttons.map((b) => b.textContent)).toEqual(["Builds issue #65", "Fix the review", "Ship…", "Steer", "Share preview…", "Discard"]);
+    for (const b of buttons.slice(1)) b.listeners[0]!();
     expect(actions).toEqual(["fix_review", "ship", "steer", "share", "discard"]);
     // Links: the preview and GitHub, both from the server's own fields, through safeLink.
     expect(root.all().filter((e) => e.tag === "a").map((a) => a.attrs.get("href"))).toEqual(["https://numu-know-web-pr-66.globalhost.ai/", "https://github.com/anlinguist/numu-know/pull/66"]);
