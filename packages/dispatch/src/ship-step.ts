@@ -169,6 +169,8 @@ const App = z.object({ slug: z.string().optional(), id: z.number().int().optiona
 const RepoInfo = z.object({ default_branch: z.string().min(1) });
 const Pull = z.object({
   number: z.number().int().positive(),
+  /** The GraphQL node ID: an owner-shipped draft is marked ready for review with it, just before the merge. */
+  node_id: z.string().optional(),
   state: z.string(),
   merged: z.boolean(),
   draft: z.boolean().optional(),
@@ -523,6 +525,28 @@ interface OneCtx {
   log: (line: string) => void;
 }
 
+const READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft headRefOid } } }";
+const ReadyAnswer = z.object({
+  data: z.object({ markPullRequestReadyForReview: z.object({ pullRequest: z.object({ isDraft: z.boolean(), headRefOid: z.string() }) }) }).nullable().optional(),
+  errors: z.array(z.unknown()).optional(),
+});
+
+/** Marks a draft ready for review with the merge App's token (Pull requests: write). Fixed-text reasons only. */
+async function markReady(gh: GitHubClient, nodeId: string | undefined, sha: string): Promise<"ok" | string> {
+  if (!nodeId) return "no node ID";
+  let answer: z.infer<typeof ReadyAnswer>;
+  try {
+    answer = await gh.request("POST", "/graphql", { query: READY_MUTATION, variables: { id: nodeId } }, ReadyAnswer);
+  } catch (e) {
+    return e instanceof GitHubError ? `HTTP ${e.status}` : "unreadable answer";
+  }
+  const pr = answer.data?.markPullRequestReadyForReview.pullRequest;
+  if ((answer.errors && answer.errors.length > 0) || !pr) return "GraphQL error";
+  if (pr.isDraft) return "still a draft";
+  if (pr.headRefOid !== sha) return "the head moved";
+  return "ok";
+}
+
 async function shipOne(gh: GitHubClient, cfg: ShipConfig, ctx: OneCtx, n: number): Promise<ShipOutcome> {
   let check: Check | undefined;
   let checkSha: string | undefined;
@@ -571,6 +595,19 @@ async function shipOne(gh: GitHubClient, cfg: ShipConfig, ctx: OneCtx, n: number
       await check.set("completed", "failure", "Refused", summaryFor("label-removed", sha));
       ctx.log(`ship: #${n} at ${short}: refused (label-removed just before merging)`);
       return { pr: n, sha, action: "refuse", code: "label-removed" };
+    }
+    // A draft (every factory PR starts as one): the owner's ship, bound to this head, passed every check above, so the
+    // merge App marks it ready for review now, right before merging (ADR-0025, amended 2026-12-04). It changes no
+    // commit. Checks were already judged, so a check that re-runs on `ready_for_review` can't hold the merge up.
+    // Never done for anything but an owner's ship: not by an agent, the MCP server or the policy's own L3 decision.
+    if (d.markReady) {
+      const ready = await markReady(gh, pull.node_id, sha);
+      if (ready !== "ok") {
+        await check.set("completed", "failure", "Merge failed", `The PR is a draft and GitHub didn't mark it ready for review (${ready}). Head \`${sha}\`. Re-apply \`${SHIP_LABEL}\` or run the ship workflow to try again.`);
+        ctx.log(`ship: #${n} at ${short}: couldn't mark the draft ready (${ready})`);
+        return { pr: n, sha, action: "merge-failed", code: "not-ready" };
+      }
+      ctx.log(`ship: #${n} at ${short}: draft marked ready for review (owner's ship)`);
     }
     // merge: first the ship record (the release observer tells an owner's ship from the policy's own merge by it,
     // ADR-0034 §7; without it, no merge), then the check passes on this head only, and the merge is pinned to it.

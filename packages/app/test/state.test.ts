@@ -90,14 +90,19 @@ const TABLE: Row[] = [
   ["PR, review of an older head", pr(["factory:in-review"], STALE), "progress", "Re-reviewing", null],
   ["PR, changes asked", pr(["factory:in-review"], CHANGES), "needs", "Changes asked", "fix_review"],
   ["PR, passed", pr(["factory:in-review", "factory:planned"], PASS), "needs", "Ready to ship", "ship"],
-  ["PR, passed but draft", pr([], PASS, { draft: true }), "progress", "Draft", null],
+  // The publisher opens every factory PR as a draft; the ship action un-drafts it after the owner's ship (ADR-0025 amendment).
+  ["factory PR, passed but draft", pr([], PASS, { draft: true }), "needs", "Ready to ship", "ship"],
+  ["stranger's PR, passed but draft", pr([], PASS, { draft: true, factoryPr: false }), "progress", "Draft", null],
   ["PR, fix round running", pr(["factory:fix-review"], CHANGES), "progress", "Fixing review", null],
   ["PR, fix round on an escalation", pr(["factory:fix-review"], ESCALATE), "progress", "Fixing review", null],
   ["PR, ship applied (merge pending)", pr(["factory:ship"], PASS), "progress", "Shipping", null],
   ["PR, needs approval, passed", pr(["needs:owner-approval"], PASS), "needs", "Needs approval", "ship"],
   ["PR, needs approval, changes", pr(["needs:owner-approval"], CHANGES), "needs", "Needs approval", "fix_review"],
   ["PR, needs approval, no review", pr(["needs:owner-approval"], null), "needs", "Needs approval", null],
-  ["PR, needs approval, draft", pr(["needs:owner-approval"], PASS, { draft: true }), "needs", "Needs approval", null],
+  // numu-know #58: needs:owner-approval stays from an earlier escalation; the fix round's review passed on the head.
+  ["#58: needs approval, passed, draft", pr(["needs:owner-approval"], PASS, { draft: true }), "needs", "Needs approval", "ship"],
+  ["needs approval, changes, draft", pr(["needs:owner-approval"], CHANGES, { draft: true }), "needs", "Needs approval", "fix_review"],
+  ["needs approval, review of an older head, draft", pr(["needs:owner-approval"], STALE, { draft: true }), "needs", "Needs approval", null],
   ["PR, escalated and needs approval", pr(["needs:owner-approval"], ESCALATE), "needs", "Review escalated", "fix_review"],
   ["PR, its issue blocked", pr(["factory:blocked", "factory:in-review"], PASS), "needs", "Question for you", "steer"],
   ["PR, its issue failed", pr(["factory:failed", "factory:in-review"], STALE), "needs", "Run failed", "steer"],
@@ -213,6 +218,40 @@ describe("numu-know #57 and its PR #58 (the owner's report)", () => {
     back.listeners[0]!();
     expect(opened).toEqual([["anlinguist/numu-know", 57]]);
     expect(root.all().map((e) => e.textContent)).not.toContain("Approve plan and build");
+  });
+
+  it("numu-know #58 after its fix round: a draft with needs:owner-approval and a passing review on the head offers Ship first", () => {
+    const raw = clone(SAMPLE_ITEM);
+    Object.assign(raw, { number: 58, labels: ["needs:owner-approval"] });
+    raw.pr.forIssue = 57;
+    raw.pr.draft = true;
+    Object.assign(raw.pr, { issueLabels: ["factory:planned", "factory:in-review"] });
+    Object.assign(raw.pr.ci, { gate: "waiting" });
+    raw.pr.review = { ...raw.pr.review, verdict: "pass", escalations: false };
+    const it58 = parseItem(raw)!;
+    expect(itemActions(it58).primary).toBe("ship");
+    const root = itemView(doc, it58, { action: () => {} }) as FakeElement;
+    const text = root.all().map((e) => e.textContent);
+    expect(text).toContain("Needs approval");
+    expect(text).not.toContain("Ship refused");
+    expect(root.all().find((e) => e.tag === "button" && e.className === "btn primary")?.textContent).toBe("Ship…");
+  });
+
+  it("a neutral tests-first finding shows as a note on Checks, with its text in a fold, never as silently passing", () => {
+    const raw = clone(SAMPLE_ITEM);
+    Object.assign(raw.pr.ci, { notes: 1, noteNames: { text: "globalhost/tests-first: Finding: runner-changed (report-only)", trusted: false, by: "other" } });
+    const root = itemView(doc, parseItem(raw)!, { action: () => {} }) as FakeElement;
+    const text = root.all().map((e) => e.textContent);
+    expect(text).toContain("tests-first: 1 note");
+    expect(text).not.toContain("All passing");
+    expect(text).toContain("Check notes");
+    // Another check's note: counted, its (workflow-written) name kept out of the chip.
+    Object.assign(raw.pr.ci, { notes: 2, noteNames: { text: "evil<b>: x\nother: y", trusted: false, by: "other" } });
+    const two = (itemView(doc, parseItem(raw)!, { action: () => {} }) as FakeElement).all().map((e) => e.textContent);
+    expect(two).toContain("All passing, 2 notes");
+    // An older server sends no notes: all passing as before.
+    const old = clone(SAMPLE_ITEM);
+    expect((itemView(doc, parseItem(old)!, { action: () => {} }) as FakeElement).all().map((e) => e.textContent)).toContain("All passing");
   });
 });
 

@@ -641,11 +641,14 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     const isGate = (c: (typeof checks.check_runs)[number]) => (c.name === MERGE_POLICY_CHECK || c.name === MERGE_DECISION_CHECK) && c.app?.slug === ctx.cfg.mergeAppSlug;
     const runs = checks.check_runs.filter((c) => !isGate(c));
     const policyRuns = checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_POLICY_CHECK);
-    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"));
+    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"), pr.draft === true);
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
-    out.line(`CI on head: ${runs.length} check run(s): ${passed} passed, ${failing.length} not passing, ${pending} pending`);
+    // Neutral runs pass, but a report-only check's finding (globalhost/tests-first, ADR-0029) is said, not hidden.
+    const notes = runs.filter((c) => c.status === "completed" && c.conclusion === "neutral");
+    const noteText = notes.map((c) => `${c.name}: ${(c.output?.title ?? "neutral").slice(0, 120)}`).join("\n");
+    out.line(`CI on head: ${runs.length} check run(s): ${passed} passed${notes.length ? ` (${notes.length} with a note)` : ""}, ${failing.length} not passing, ${pending} pending`);
     if (gate) out.line(`Ship gate: ${GATE_TEXT[gate]}`);
     // The merge App's own words for why: trusted code wrote it, but it's shown as the bot's text, fenced.
     if (why) out.line(out.untrusted("merge-policy", why, 1000));
@@ -653,12 +656,18 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
     }
+    if (notes.length > 0) {
+      out.line("Passed with a note (report-only checks; names and titles come from workflows):");
+      out.line(out.untrusted("check-notes", noteText));
+    }
     sPr.ci = {
       total: runs.length,
       passed,
       failing: failing.length,
       pending,
       failingNames: failing.length ? out.sUntrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")) : null,
+      notes: notes.length,
+      noteNames: notes.length ? out.sUntrusted("check-notes", noteText) : null,
       gate,
       gateReason: why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null,
     };
@@ -803,14 +812,17 @@ const GATE_TEXT: Record<ShipGate, string> = {
  *   - success: passed;
  *   - still running ("Waiting"), "Not yet" or "Updating the branch": in progress while the PR carries `factory:ship`
  *     or after a branch update, else waiting (a stale run from before any ship, say while it was a draft);
- *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why;
+ *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why; except on a draft
+ *     without `factory:ship`, where it's waiting: the policy runs on every CI and review completion and refuses every
+ *     draft first (older runs), but nobody has shipped yet: the ship action un-drafts it only on an owner's ship;
  *   - any other failure: waiting, or in progress with the ship label on.
  */
-export function shipGate(runs: readonly GateRun[], shipLabel: boolean): { gate: ShipGate | null; why: string | null } {
+export function shipGate(runs: readonly GateRun[], shipLabel: boolean, draft = false): { gate: ShipGate | null; why: string | null } {
   if (runs.length === 0) return { gate: null, why: null };
   const latest = runs.reduce((a, b, i) => ((b.id ?? i) >= (a.run.id ?? a.i) ? { run: b, i } : a), { run: runs[0]!, i: 0 }).run;
   if (latest.status === "completed" && latest.conclusion === "success") return { gate: "passed", why: null };
   const title = (latest.output?.title ?? "").trim();
+  if (latest.status === "completed" && title === "Refused" && draft && !shipLabel) return { gate: "waiting", why: null };
   if (latest.status === "completed" && (title === "Refused" || title === "Merge failed")) {
     const summary = (latest.output?.summary ?? "").trim();
     return { gate: "refused", why: summary ? `${title}: ${summary}` : title };

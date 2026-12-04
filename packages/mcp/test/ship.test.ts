@@ -210,7 +210,9 @@ describe("ship: the tool only returns a link to the ship page", () => {
   });
 
   it.each([
-    ["a draft", () => (s.pull = pull({ draft: true })), "draft"],
+    ["a draft the factory didn't open (never marked ready)", () => (s.pull = pull({ draft: true, user: STRANGER })), "isn't a factory PR"],
+    ["a draft from a non-factory branch", () => (s.pull = pull({ draft: true, head: { ref: "feature/x", sha: HEAD_SHA, repo: { full_name: REPO } } })), "isn't a factory PR"],
+    ["a draft with a failed check", () => ((s.pull = pull({ draft: true })), (s.checkRuns = [...s.checkRuns, { id: 2, name: "ci", status: "completed", conclusion: "failure" }])), "didn't pass"],
     ["a non-factory branch", () => (s.pull = pull({ head: { ref: "feature/x", sha: HEAD_SHA, repo: { full_name: REPO } } })), "isn't a factory PR"],
     ["a fork's factory branch", () => (s.pull = pull({ head: { ref: "factory/issue-7", sha: HEAD_SHA, repo: { full_name: "drive-by/numu-know" } } })), "isn't a factory PR"],
     ["a PR the factory didn't open", () => (s.pull = pull({ user: STRANGER })), "isn't a factory PR"],
@@ -248,6 +250,23 @@ describe("ship: the tool only returns a link to the ship page", () => {
     expect(r.text).toContain(text);
     expect(r.text).not.toContain("ship.globalhost.ai/#");
     expect(writes).toEqual([]);
+  });
+
+  it("a draft factory PR: the same checks, a link for its head, and no GitHub write (the ship action un-drafts it)", async () => {
+    s.pull = pull({ draft: true });
+    const r = await askShip();
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("ship action marks it ready for review");
+    expect(paramsOf(linkOf(r.text))).toMatchObject({ repo: REPO, pr: 12, sha: HEAD_SHA });
+    expect(writes).toEqual([]);
+    expect(world.calls.some((c) => c.url.endsWith("/graphql"))).toBe(false);
+  });
+
+  it("a draft factory PR confirms on the page: the attestation and the label, still nothing that un-drafts it", async () => {
+    s.pull = pull({ draft: true });
+    const r = await pageConfirm(linkOf((await askShip()).text));
+    expect(r.done).toBe(true);
+    expect(writes.map((w) => w.path)).toEqual([`/repos/${REPO}/issues/12/comments`, `/repos/${REPO}/issues/12/labels`]);
   });
 
   it("refuses a stranger's issue even if a start label looks direct (not provable until verified live)", async () => {

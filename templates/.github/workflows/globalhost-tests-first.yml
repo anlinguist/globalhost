@@ -1,17 +1,22 @@
 # globalhost acceptance-tests-first check (rendered into product repos by `globalhost install`; PLAN P2-02, ADR-0029).
 # On a factory PR, checks that the builder's first commit holds only test files, that those tests fail on the PR's
-# merge base (and the merge base's own tests pass), and that the PR head still has them and passes them. The job's
-# name is the check: `globalhost/tests-first`. It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0029).
-# This job runs agent-written code (the PR's tests and implementation), like the product's own CI. So it has no
-# secrets, no environment, no OIDC and a read-only token that no step but checkout gets. factory.yaml and the test
-# command are read at the PR's base commit, and the files that decide how the tests run (manifests, lockfiles, runner
-# config) must match the merge base or the check fails closed; the factory step runs from the pinned action, not the PR.
-# No repo variables.
+# merge base (and the merge base's own tests pass), and that the PR head still has them and passes them.
+# It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0029).
+# Two jobs (ADR-0029, amended 2026-12-04). The run job runs agent-written code (the PR's tests and implementation), like
+# the product's own CI. So it has no secrets, no environment, no OIDC and a read-only token that no step but checkout
+# gets. factory.yaml and the test command are read at the PR's base commit, and the files that decide how the tests run
+# (manifests, lockfiles, runner config) must match the merge base or the check fails closed; the factory step runs from
+# the pinned action, not the PR. It hands its report to the report job, which runs no PR code and checks nothing out,
+# and posts the check `globalhost/tests-first` with a `checks: write` token: success for a pass or nothing to check,
+# neutral for a finding, and neutral with the reason when the run job left no report. A report-only check never shows
+# as failing. No repo variables.
 name: globalhost-tests-first
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Not ready_for_review: it changes no commit, and the check already ran on the draft's head. Re-running it there
+    # only re-runs the check after the ship action marks an owner-shipped draft ready, just before it merges (ADR-0025).
+    types: [opened, synchronize, reopened]
 
 permissions: {}
 
@@ -22,7 +27,9 @@ concurrency:
 
 jobs:
   tests-first:
-    name: globalhost/tests-first
+    # Not the check's name: the report job posts `globalhost/tests-first`. This job stays green (the step is
+    # continue-on-error) and hands over its report and how the step ended.
+    name: "tests-first: run the PR's tests"
     # Same-repo factory PRs into the default branch only (the App pushes factory/* branches; forks can't).
     if: >-
       startsWith(github.event.pull_request.head.ref, 'factory/issue-')
@@ -35,6 +42,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read # checkout, including a private repo
+    outputs:
+      report: ${{ steps.check.outputs.report }}
+      outcome: ${{ steps.check.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +62,10 @@ jobs:
         run: |
           corepack enable
           echo "path=$PATH" >> "$GITHUB_OUTPUT"
-      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+      - id: check
+        uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        # A finding exits non-zero; the report job turns it into a neutral check, so this job doesn't go red.
+        continue-on-error: true
         with:
           step: tests-first
           phase-minutes: "15"
@@ -61,3 +74,28 @@ jobs:
           GLOBALHOST_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GLOBALHOST_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GLOBALHOST_PRODUCT_PATH: ${{ steps.toolchain.outputs.path }}
+
+  report:
+    name: "tests-first: post the check"
+    needs: tests-first
+    # Whatever the run job did (a finding, an error, its own timeout), unless the whole run was cancelled by a newer push:
+    # that push's run reports for its head. Same PRs as the run job.
+    if: >-
+      !cancelled()
+      && startsWith(github.event.pull_request.head.ref, 'factory/issue-')
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: write # post globalhost/tests-first on the head; no checkout, no PR code
+    steps:
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: tests-first-report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GLOBALHOST_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Data from a job that ran PR code: the step checks it field by field (core parseTestsFirstOutput).
+          GLOBALHOST_TESTS_FIRST_REPORT: ${{ needs.tests-first.outputs.report }}
+          GLOBALHOST_TESTS_FIRST_RESULT: ${{ needs.tests-first.outputs.outcome || needs.tests-first.result }}

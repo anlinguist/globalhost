@@ -188,7 +188,16 @@ function ciText(item: Item): Chip | null {
   if (ci.total === 0) return { label: "No checks", tone: "calm" };
   if (ci.failing > 0) return { label: `${ci.failing} failing`, tone: "warn" };
   if (ci.pending > 0) return { label: `${ci.pending} running`, tone: "calm" };
+  if (ci.notes > 0) return { label: noteLabel(ci.notes, ci.noteNames), tone: "calm" };
   return { label: "All passing", tone: "done" };
+}
+
+/** A check that passed with a note: "tests-first: 1 note" for the factory's own report-only check, else a count. */
+function noteLabel(n: number, names: Text | null): string {
+  const count = `${n} note${n === 1 ? "" : "s"}`;
+  // Only the factory's own check name is shown in the chip; any other name stays in its fold, as text from a workflow.
+  const only = n === 1 && names ? names.text.split(": ")[0] : undefined;
+  return only === "globalhost/tests-first" ? `tests-first: ${count}` : `All passing, ${count}`;
 }
 
 function fact(doc: MiniDocument, dl: MiniElement, label: string, value: MiniElement | string): void {
@@ -320,6 +329,7 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
   const rv = item.pr?.review;
   if (rv) folds.append(fold(doc, "Review", textBlock(doc, rv.body), rv.onHead ? VERDICT_TEXT[rv.verdict] : "older commit"));
   if (item.pr?.ci.failingNames) folds.append(fold(doc, "Checks not passing", textBlock(doc, item.pr.ci.failingNames)));
+  if (item.pr?.ci.noteNames) folds.append(fold(doc, "Check notes", textBlock(doc, item.pr.ci.noteNames)));
   folds.append(fold(doc, "Description", textBlock(doc, item.body)));
   if (item.comments.length > 0) {
     const list = make(doc, "div", "comments");

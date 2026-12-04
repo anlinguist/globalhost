@@ -73,6 +73,8 @@ export interface ShipView {
   verdict: "pass" | "changes";
   checksPassed: number;
   previews: string[];
+  /** Still a draft (every factory PR starts as one): the ship action marks it ready, after the owner's ship (ADR-0025). */
+  draft: boolean;
 }
 
 const RepoInfo = z.object({ default_branch: z.string().min(1) });
@@ -93,9 +95,11 @@ const refuse = (reason: string, text: string): never => {
 };
 
 /**
- * The ADR-0021 §6 conditions, read fresh: an open, non-draft factory PR into the default branch, opened by the factory
- * bot from a same-repo `factory/issue-<n>` branch, for an issue the owner opened or started; no conflict; every check
- * on the head passed; a factory review verdict on the head with no escalations. Throws WriteRefused with fixed text.
+ * The ADR-0021 §6 conditions, read fresh: an open factory PR into the default branch, opened by the factory bot from a
+ * same-repo `factory/issue-<n>` branch, for an issue the owner opened or started; no conflict; every check on the head
+ * passed; a factory review verdict on the head with no escalations. Throws WriteRefused with fixed text.
+ * A draft passes (amended 2026-12-04, ADR-0025): the publisher opens every factory PR as one. This server never marks it
+ * ready; the ship action does, with the merge App's token, only after the passkey-bound ship passed every check.
  */
 export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: number, info: ProductInfo, expectSha?: string): Promise<ShipView> {
   const defaultBranch = (await gh.get(`/repos/${repo}`, RepoInfo)).default_branch;
@@ -110,7 +114,6 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
     refuse("not_factory", `${repo}#${pr} isn't a factory PR (a same-repo factory/issue-N branch opened by the factory).`);
   }
   if (pull.base.ref !== defaultBranch) refuse("wrong_base", `${repo}#${pr} doesn't target the default branch.`);
-  if (pull.draft) refuse("draft", `${repo}#${pr} is a draft.`);
   if (pull.mergeable === false || pull.mergeable_state === "dirty") refuse("conflict", `${repo}#${pr} has a merge conflict.`);
 
   // Origin: the factory issue was opened by the owner or the bot, or an owner started it directly (not via an App).
@@ -180,6 +183,7 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
     verdict: review!.verdict as "pass" | "changes",
     checksPassed: passed,
     previews: previewLinks(info, pr),
+    draft: pull.draft === true,
   };
 }
 
@@ -204,7 +208,7 @@ export async function runShip(ctx: Ctx, gh: GitHubReader, args: z.infer<typeof S
   const link: ShipLink = { repo: args.repo, pr: args.pr, sha: view.sha, iat: Math.floor(ctx.deps.now() / 1000), nonce: randomToken(24) };
   await ctx.state.createShipLink(link);
   return [
-    `Ready to ship ${args.repo}#${args.pr} at \`${view.sha.slice(0, 12)}\`, but nothing has happened yet.`,
+    `Ready to ship ${args.repo}#${args.pr} at \`${view.sha.slice(0, 12)}\`, but nothing has happened yet.${view.draft ? " It's a draft: the ship action marks it ready for review right before merging, once you've confirmed." : ""}`,
     `The owner must open ${shipLinkUrl(ctx, link)} within ${SHIP_CONFIRM_TTL_S / 60} minutes, check that it shows ${args.repo.toLowerCase()} #${args.pr} at ${view.sha}, and confirm with the ship passkey.`,
     "This server checks everything again before labelling the PR. After that, the ship action merges it once its checks pass. A push in the meantime cancels the ship.",
   ].join(" ");

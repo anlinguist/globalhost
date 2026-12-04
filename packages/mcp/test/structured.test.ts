@@ -273,6 +273,8 @@ describe("item", () => {
   });
 
   it("a refused ship: the newest merge-App run's title and summary, as the bot's text, fenced in the text output", async () => {
+    // Out of draft: a draft without factory:ship reads as waiting (next test).
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/pulls/12` ? jsonResp({ ...PULLS[0], draft: false }) : undefined));
     world.routes.unshift((url) =>
       url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
         ? jsonResp({
@@ -291,6 +293,37 @@ describe("item", () => {
     expect(ci.gateReason).toMatchObject({ trusted: false, by: "bot", source: "merge-policy", text: expect.stringContaining("Refused: The review escalated.") });
     expect(text).toContain("Ship gate: the owner's ship was refused or failed");
     expect(text).toMatch(/<untrusted source="merge-policy">\nRefused: The review escalated\./);
+  });
+
+  it("a neutral report-only finding passes but is reported as a note, fenced as workflow text", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({
+            total_count: 2,
+            check_runs: [
+              { id: 1, name: "verify", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+              { id: 2, name: "globalhost/tests-first", status: "completed", conclusion: "neutral", app: { slug: "github-actions" }, output: { title: "Finding: runner-changed (report-only)", summary: "x" } },
+            ],
+          })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    const ci = (structured as { pr: { ci: Record<string, unknown> } }).pr.ci;
+    expect(ci).toMatchObject({ total: 2, passed: 2, failing: 0, notes: 1, noteNames: { trusted: false, text: "globalhost/tests-first: Finding: runner-changed (report-only)" } });
+    expect(text).toContain("2 passed (1 with a note)");
+    expect(text).toMatch(/<untrusted source="check-notes">\nglobalhost\/tests-first: Finding: runner-changed/);
+  });
+
+  it("a draft nobody shipped: the policy's refusal of every draft reads as waiting, not as a refused ship", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({ total_count: 1, check_runs: [{ id: 9, name: "globalhost/merge-policy", status: "completed", conclusion: "failure", app: { slug: "globalhost-merge" }, output: { title: "Refused", summary: "the PR is a draft." } }] })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    expect((structured as { pr: { draft: boolean; ci: Record<string, unknown> } }).pr).toMatchObject({ draft: true, ci: { gate: "waiting", gateReason: null } });
+    expect(text).toContain("Ship gate: waiting for the owner's ship");
+    expect(text).not.toContain("refused");
   });
 });
 
@@ -312,6 +345,10 @@ describe("shipGate", () => {
     expect(shipGate([run(1, "failure", "Merge failed")], false)).toEqual({ gate: "refused", why: "Merge failed: why 1" });
     expect(shipGate([{ id: 1, status: "completed", conclusion: "failure", output: { title: "Refused", summary: null } }], false)).toEqual({ gate: "refused", why: "Refused" });
     expect(shipGate([run(1, "failure", "Something new")], false).gate).toBe("waiting");
+    // A draft: the policy refuses every draft before it looks for a ship; with factory:ship on, that refusal is real.
+    expect(shipGate([run(1, "failure", "Refused")], false, true)).toEqual({ gate: "waiting", why: null });
+    expect(shipGate([run(1, "failure", "Refused")], true, true)).toEqual({ gate: "refused", why: "Refused: why 1" });
+    expect(shipGate([run(1, "failure", "Merge failed")], false, true).gate).toBe("refused");
   });
 });
 

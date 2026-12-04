@@ -11,9 +11,13 @@
 //     owner token or a compromised factory bot can't forge one. The ceremony runs on its own relying party ID
 //     (`ship.globalhost.ai`), an immutable static page that computes the challenge from what it shows, so a
 //     compromised MCP Worker can't choose what the owner's passkey signs (ADR-0025 §4);
-//   - and the rest of ADR-0021 §6: factory branch and author, an owner-originated issue, not a draft, no conflict,
+//   - and the rest of ADR-0021 §6: factory branch and author, an owner-originated issue, no conflict,
 //     the factory not paused, every check on the head passed, and (for a ship made through the MCP server) a review
 //     verdict on the head with no escalations.
+// A draft (the publisher opens every factory PR as one) passes only on such an owner ship: the decision then says
+// `markReady`, and the ship step marks it ready for review with the merge App's token right before the merge, after
+// every check above was evaluated (ADR-0025, amended 2026-12-04). Nothing else un-drafts a PR: not an agent, not the
+// MCP server, and not the merge policy's own L3 decision (merge-policy.ts keeps waiting on a draft).
 // Anything that can't be read or placed fails closed. Codes are a closed set with fixed text, safe to post.
 import { z } from "zod";
 import { isOwnerActor } from "./trust-gate.js";
@@ -356,6 +360,8 @@ export interface MergePolicyDecision {
   clearLabel: boolean;
   /** Whether the approving label was made through an App (with a verified attestation). */
   viaApp?: boolean;
+  /** merge on a draft: the owner's ship un-drafts it; the step marks it ready for review just before merging. */
+  markReady?: boolean;
 }
 
 function parseTime(at: unknown): number | null {
@@ -439,13 +445,13 @@ export function evaluateMergePolicy(input: MergePolicyInput): MergePolicyDecisio
     if (input.origin === "unknown") return refuse("origin-unknown");
     if (input.origin === "untrusted") return refuse("untrusted-origin");
   }
-  if (pr.draft || pr.mergeableState === "draft") return refuse("draft");
-
   const approval = evaluateShipApproval(input);
   if (!approval.ok) {
     const clear = ["label-not-owner", "stale-head", "label-via-app-unverified"].includes(approval.code);
     return refuse(approval.code, clear);
   }
+  // Past this point only an owner's ship bound to this head: a draft goes on, and is marked ready only at the merge.
+  const draft = pr.draft || pr.mergeableState === "draft";
   const viaApp = approval.viaApp;
   const withApp = (d: MergePolicyDecision): MergePolicyDecision => ({ ...d, viaApp });
 
@@ -465,7 +471,7 @@ export function evaluateMergePolicy(input: MergePolicyInput): MergePolicyDecisio
   if (input.checks.state === "failure") return withApp(refuse("checks-failed"));
   if (input.checks.state === "pending") return withApp({ action: "wait", code: "checks-pending", clearLabel: false });
   if (input.checks.state !== "success") return withApp(refuse("no-checks"));
-  return { action: "merge", code: "ok", clearLabel: false, viaApp };
+  return { action: "merge", code: "ok", clearLabel: false, viaApp, ...(draft ? { markReady: true } : {}) };
 }
 
 // ---- the factory issue's origin ------------------------------------------------------------------------------------

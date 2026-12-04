@@ -103,16 +103,17 @@ async function check(
 ) {
   const lines: string[] = [];
   const summaryFile = join(repo.dir, "..", `${repo.dir.split("/").pop()}-summary.md`);
-  dirs.push(summaryFile);
+  const outputFile = join(repo.dir, "..", `${repo.dir.split("/").pop()}-output.txt`);
+  dirs.push(summaryFile, outputFile);
   const out = await testsFirstStep({
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_WORKSPACE: repo.dir, GLOBALHOST_PR_BASE_SHA: prBase, GLOBALHOST_PR_HEAD_SHA: head, GITHUB_STEP_SUMMARY: summaryFile, ...opts.env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_WORKSPACE: repo.dir, GLOBALHOST_PR_BASE_SHA: prBase, GLOBALHOST_PR_HEAD_SHA: head, GITHUB_STEP_SUMMARY: summaryFile, GITHUB_OUTPUT: outputFile, ...opts.env },
     log: (l) => lines.push(l),
     registry,
     profiles: [shellProfile],
     ...(opts.runCommand ? { runCommand: opts.runCommand } : {}),
     ...(opts.now ? { now: opts.now } : {}),
   });
-  return { ...out, lines, written: readFileSync(summaryFile, "utf8") };
+  return { ...out, lines, written: readFileSync(summaryFile, "utf8"), output: readFileSync(outputFile, "utf8") };
 }
 
 const CART_TEST = { "tests/cart.sh": "test -f src/cart.txt\n" };
@@ -127,6 +128,7 @@ describe("tests-first step", () => {
     expect(out.report).toEqual({ code: "pass" });
     expect(testsFirstExitCode(out.report.code)).toBe(0);
     expect(out.written).toContain("passed (`pass`)");
+    expect(out.output).toBe(`report=${JSON.stringify({ v: 1, code: "pass" })}\n`);
     expect(out.lines.some((l) => l.startsWith("::notice title=tests-first::globalhost/tests-first pass:"))).toBe(true);
     expect(out.lines).toContain(`tests-first: tests-on-base (${base.slice(0, 12)}), part web: failed`);
     // The worktree is gone and the checkout is untouched.
@@ -143,7 +145,8 @@ describe("tests-first step", () => {
     expect(out.report).toEqual({ code: "first-commit-not-tests", paths: ["src/cart.txt"] });
     expect(ran).toEqual([]);
     expect(out.written).toContain("- `src/cart.txt`");
-    expect(out.lines.some((l) => l.startsWith("::error title=tests-first::globalhost/tests-first first-commit-not-tests:"))).toBe(true);
+    expect(out.lines.some((l) => l.startsWith("::warning title=tests-first::globalhost/tests-first first-commit-not-tests:"))).toBe(true);
+    expect(out.output).toBe(`report=${JSON.stringify({ v: 1, code: "first-commit-not-tests", paths: ["src/cart.txt"], more: 0 })}\n`);
     expect(testsFirstExitCode(out.report.code)).toBe(1);
   });
 
@@ -291,7 +294,7 @@ describe("tests-first step", () => {
     expect(testsFirstExitCode(out.report.code)).toBe(1);
     expect(ran).toEqual([]);
     expect(out.written).toContain("- `run-tests.sh`");
-    expect(out.lines.some((l) => l.startsWith("::error title=tests-first::globalhost/tests-first runner-changed:"))).toBe(true);
+    expect(out.lines.some((l) => l.startsWith("::warning title=tests-first::globalhost/tests-first runner-changed:"))).toBe(true);
   });
 
   it("adversarial: adding, removing or changing the mode of a runner file counts too; a fixture under tests/ doesn't", async () => {

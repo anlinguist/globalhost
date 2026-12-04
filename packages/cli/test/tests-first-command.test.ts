@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { TESTS_FIRST_CODES } from "@globalhost/core";
 
 const step = vi.hoisted(() => vi.fn());
-vi.mock("@globalhost/dispatch", async (original) => ({ ...(await original<typeof import("@globalhost/dispatch")>()), testsFirstStep: step }));
+const report = vi.hoisted(() => vi.fn());
+vi.mock("@globalhost/dispatch", async (original) => ({ ...(await original<typeof import("@globalhost/dispatch")>()), testsFirstStep: step, testsFirstReportStep: report }));
 
 const { dispatchCommand } = await import("../src/dispatch-command.js");
 
@@ -31,5 +32,17 @@ describe("globalhost dispatch tests-first", () => {
     const before = step.mock.calls.length;
     expect((await run(["dispatch", "tests-first", "x"])).code).toBe(2);
     expect(step.mock.calls.length).toBe(before);
+  });
+});
+
+describe("globalhost dispatch tests-first-report", () => {
+  it("exits 0 once the check is posted, whatever it says (success or neutral)", async () => {
+    report.mockResolvedValueOnce({ sha: "a".repeat(40), run: { conclusion: "neutral", title: "t", summary: "s" }, reported: false });
+    expect((await run(["dispatch", "tests-first-report"])).code).toBe(0);
+  });
+
+  it("exits 1 when it can't post the check", async () => {
+    report.mockRejectedValueOnce(new Error("GITHUB_TOKEN is not set"));
+    expect((await run(["dispatch", "tests-first-report"])).code).toBe(1);
   });
 });
