@@ -1,5 +1,5 @@
 # L3 needs every release target's adapter to declare a credential-free build split from the deploy, a staged rollout
-# with health checks, and automatic rollback (ADR-0015 §9, ADR-0032). fake-deploy declares none of them.
+# with health checks, and automatic rollback (ADR-0015 §9, ADR-0033). fake-deploy declares none of them.
 # expect: parts.app.release[0].adapter l3_release_unsafe
 version: 1
 product: sample

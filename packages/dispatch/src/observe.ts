@@ -7,7 +7,7 @@
 // until it reports the merged commit, and calls the release failed after HEALTH_WAIT_MINUTES (15). It needs no GCP
 // identity for that.
 //
-// A `cloud-run` part (ADR-0032) has no build to watch either: its release workflow's deploy job pushed the image and
+// A `cloud-run` part (ADR-0033) has no build to watch either: its release workflow's deploy job pushed the image and
 // ran the staged rollout (rolling back on failure) before this job runs. The observer only confirms, with the
 // read-only observer identity, that the service serves this commit's image by digest.
 //

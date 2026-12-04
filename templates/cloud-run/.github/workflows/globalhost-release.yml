@@ -1,4 +1,4 @@
-# globalhost release, cloud-run adapter (ADR-0032, ADR-0015 §9). Rendered by the adapter; it is the adapter's release
+# globalhost release, cloud-run adapter (ADR-0033, ADR-0015 §9). Rendered by the adapter; it is the adapter's release
 # execution set (ADR-0015 §10), so any change to this file escalates to the owner.
 # On a push to the default branch:
 #   verify   the pushed commit must be an owner's PR merge. The owner IDs are written here, never read from factory.yaml

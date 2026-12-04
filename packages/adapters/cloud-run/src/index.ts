@@ -1,4 +1,4 @@
-// `cloud-run` deploy adapter (ADR-0032; ADR-0015 §9). A release is built with no cloud identity, exported as an OCI
+// `cloud-run` deploy adapter (ADR-0033; ADR-0015 §9). A release is built with no cloud identity, exported as an OCI
 // image layout, and deployed by a separate job that runs no product code: it verifies the layout against the build's
 // digest, pushes exactly those bytes, creates a tagged no-traffic revision, health-checks it, moves traffic in steps
 // and rolls back on any failure (`rollout.ts`). This module is what the factory calls: config validation, the release
@@ -23,7 +23,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 /**
  * What runs with deploy credentials: the release workflow (its deploy job holds the deployer identity). The build job
  * runs product code, Dockerfile included, but holds no credentials, and only its digest-checked output is deployed,
- * so build tooling isn't in the set (ADR-0032 §2).
+ * so build tooling isn't in the set (ADR-0033 §2).
  */
 export const RELEASE_SET_GLOBS: readonly string[] = Object.freeze([RELEASE_WORKFLOW]);
 

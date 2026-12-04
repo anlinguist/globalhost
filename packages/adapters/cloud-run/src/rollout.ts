@@ -1,4 +1,4 @@
-// The staged rollout (ADR-0032 §3-4): tagged no-traffic revision → synthetic health checks → traffic steps, each
+// The staged rollout (ADR-0033 §3-4): tagged no-traffic revision → synthetic health checks → traffic steps, each
 // soaked and checked → 100%, or automatic rollback to the revision that served before. The rollout only ever changes
 // the serving container's image and its GLOBALHOST_COMMIT env var, the revision name, one label and traffic; every
 // other service setting (other env, secrets, service account, scaling, ingress) is the owner's and is sent back

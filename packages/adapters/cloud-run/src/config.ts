@@ -1,4 +1,4 @@
-// `parts.<name>.release[].config` for `adapter: cloud-run` (ADR-0032). Every value is rendered into the release
+// `parts.<name>.release[].config` for `adapter: cloud-run` (ADR-0033). Every value is rendered into the release
 // workflow, so each is a closed character set. Defaults are the ADR's recommended ones (its "Owner decisions").
 import { CLOUD_RUN_SERVICE_PATTERN } from "@globalhost/adapter-cloud-build-trigger";
 import { GLOB_PATTERN, REGION_PATTERN, z } from "@globalhost/core";

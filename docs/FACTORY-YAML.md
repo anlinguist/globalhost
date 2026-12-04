@@ -160,7 +160,7 @@ The set leaves out the rest of the Docker build context, or it would be every fi
 
 Its release execution set is `.github/workflows/globalhost-release.yml` and `deploy/**`, plus `releaseInputs`. The build job holds no credentials and its output is signed as built, so build tooling isn't in the set.
 
-`cloud-run` config (strict; ADR-0032). Everything but `service`, `region` and `image` has a default:
+`cloud-run` config (strict; ADR-0033). Everything but `service`, `region` and `image` has a default:
 
 | Key | Required | Rule |
 |---|---|---|
@@ -355,7 +355,7 @@ Codes are stable, because `--json` consumers depend on them:
 | `guardrail_conflict` | same pattern in `loadBearing` and `immutable` |
 | `limits_inconsistent` | `perRunUsd` > `dailyUsd`, or `reviewPerRunUsd` > `reviewPerPrUsd` or `dailyUsd` |
 | `owner_duplicate` | repeated owner `id` or `login` |
-| `l3_release_unsafe` | `autonomy: L3` and a release target whose adapter doesn't declare, for its config, all of: a build without prod credentials split from a deploy that consumes only the built artifact, a staged rollout behind synthetic health checks, and automatic rollback (ADR-0015 §9, ADR-0032). `cloud-build-trigger` declares none; `gce-vm-pull` has no staged rollout; `cloud-run` declares all three unless `rollout.steps` is `[100]` |
+| `l3_release_unsafe` | `autonomy: L3` and a release target whose adapter doesn't declare, for its config, all of: a build without prod credentials split from a deploy that consumes only the built artifact, a staged rollout behind synthetic health checks, and automatic rollback (ADR-0015 §9, ADR-0033). `cloud-build-trigger` declares none; `gce-vm-pull` has no staged rollout; `cloud-run` declares all three unless `rollout.steps` is `[100]` |
 
 ## 6. JSON Schema
 

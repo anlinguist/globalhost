@@ -1,4 +1,4 @@
-// ADR-0015 §9, ADR-0032: `globalhost validate` refuses L3 unless every release target's adapter declares a credential-
+// ADR-0015 §9, ADR-0033: `globalhost validate` refuses L3 unless every release target's adapter declares a credential-
 // free build split from the deploy, a staged rollout behind health checks, and automatic rollback, for its config.
 import { describe, expect, it } from "vitest";
 import { z } from "zod";

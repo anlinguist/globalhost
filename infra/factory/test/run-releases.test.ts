@@ -1,4 +1,4 @@
-// Cloud Run releases (ADR-0032): the deployer identity, the release image repository and its rights on one service.
+// Cloud Run releases (ADR-0033): the deployer identity, the release image repository and its rights on one service.
 // Off by default: with no `cloudRunReleases` entry nothing is created.
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseFactoryConfig } from "../src/config.js";
@@ -39,7 +39,7 @@ describe("config", () => {
   });
 });
 
-describe("deployer (ADR-0032 §6)", () => {
+describe("deployer (ADR-0033 §6)", () => {
   let rs: Registered[];
   beforeAll(async () => {
     ({ resources: rs } = await runFactory({ releaseObservers: [OBSERVER], cloudRunReleases: [RUN] }));

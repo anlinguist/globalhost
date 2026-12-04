@@ -100,7 +100,7 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       return 0;
     }
     if (argv[1] === "cloud-run-deploy" && argv.length === 2) {
-      // ADR-0032: only a promotion is green. A refusal changed nothing; a rollback put the previous revision back.
+      // ADR-0033: only a promotion is green. A refusal changed nothing; a rollback put the previous revision back.
       const { code, line } = cloudRunDeployReport(await cloudRunDeployStep({ env, log }));
       log(line);
       return code;

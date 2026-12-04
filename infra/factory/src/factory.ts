@@ -541,7 +541,7 @@ export function createFactory({
   const releases = createReleaseObservers({ config, pool, afterApis });
   // ── VM releases (ADR-0022 §8-12): signing key, release bucket, signer identity, VM snapshots ─────────
   const vmReleases = createVmReleases({ config, pool, afterApis });
-  // ── Cloud Run releases (ADR-0032): deployer identity, release images, rights on one service. Off unless listed. ──
+  // ── Cloud Run releases (ADR-0033): deployer identity, release images, rights on one service. Off unless listed. ──
   const runReleases = createRunReleases({ config, pool, afterApis });
 
   const previews = createPreviews({

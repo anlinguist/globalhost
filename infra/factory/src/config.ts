@@ -120,7 +120,7 @@ export const VmReleaseSchema = z
 export type VmRelease = z.infer<typeof VmReleaseSchema>;
 
 /**
- * A product released by the `cloud-run` adapter (ADR-0032, `src/run-releases.ts`): the `<product>-deploy` identity,
+ * A product released by the `cloud-run` adapter (ADR-0033, `src/run-releases.ts`): the `<product>-deploy` identity,
  * its release image repository and its rights on the one service. Off unless listed.
  */
 export const CloudRunReleaseSchema = z
@@ -200,7 +200,7 @@ export const FactoryConfigSchema = z
     previews: z.array(PreviewProductSchema).default([]),
     releaseObservers: z.array(ReleaseObserverSchema).default([]),
     vmReleases: z.array(VmReleaseSchema).default([]),
-    /** ADR-0032: products deployed by the `cloud-run` adapter. Empty (the default) creates nothing. */
+    /** ADR-0033: products deployed by the `cloud-run` adapter. Empty (the default) creates nothing. */
     cloudRunReleases: z.array(CloudRunReleaseSchema).default([]),
     /**
      * Product repos whose `globalhost-review.yml` may act as the review identity (PLAN P2-01, ADR-0018). Each must
@@ -296,7 +296,7 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
     // Prod is reached only by merging: the one enabled trigger builds the default branch; any other is disabled.
     const enabled = r.triggers.filter((t) => !t.disabled);
     // A product deployed by the cloud-run adapter has one deploy path: its staged rollout. An enabled Cloud Build
-    // trigger would also deploy, straight to 100%, around the health checks and rollback (ADR-0032 §6).
+    // trigger would also deploy, straight to 100%, around the health checks and rollback (ADR-0033 §6).
     if (config.cloudRunReleases.some((c) => c.product === r.product)) {
       if (enabled.length > 0) throw new Error(`releaseObservers: ${r.product} is in cloudRunReleases, so its Cloud Build triggers must all be disabled`);
       continue;

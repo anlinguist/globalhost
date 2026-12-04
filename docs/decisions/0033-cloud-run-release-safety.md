@@ -1,10 +1,10 @@
-# ADR-0032: Cloud Run release safety: credential-free build, deploy from the digest, staged rollout, auto-rollback
+# ADR-0033: Cloud Run release safety: credential-free build, deploy from the digest, staged rollout, auto-rollback
 
 - Status: proposed
 - Date: 2026-12-03
 - Relates to: ADR-0015 §8–9 (release safety before L3), ADR-0017 and ADR-0019 (release observer, "deployed" means served), ADR-0022 §1 and §8 (owner-merge check, build/sign split for VMs)
 - PLAN: P2-01d (numu-know release safety)
-- Numbering: written in parallel with other tracks; renumber if 0032 is taken when this merges.
+- Numbering: written in parallel with other tracks; renumber if 0033 is taken when this merges.
 
 ## Context
 

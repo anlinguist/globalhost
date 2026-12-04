@@ -375,7 +375,7 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
     }
   }
 
-  // ADR-0015 §9, ADR-0032: L3 lets the merge policy merge without the owner, so every release target must build
+  // ADR-0015 §9, ADR-0033: L3 lets the merge policy merge without the owner, so every release target must build
   // without prod credentials, deploy only the built artifact, roll out in stages behind health checks and roll back on
   // its own. An adapter that declares less (or nothing, or throws) refuses L3. Config errors are reported above.
   if (s.autonomy === "L3") {

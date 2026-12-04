@@ -1,4 +1,4 @@
-// The release observer for `cloud-run` parts (ADR-0032): the deploy job already ran the staged rollout, so the observer
+// The release observer for `cloud-run` parts (ADR-0033): the deploy job already ran the staged rollout, so the observer
 // only confirms, read-only, that the service serves this commit's image by digest. Same fakes style as observe-vm.
 import { describe, expect, it } from "vitest";
 import { cloudRun, createCloudRunAdapter, type CloudRunApi, type RunRevision, type RunService } from "@globalhost/adapter-cloud-run";

@@ -1,4 +1,4 @@
-// The Cloud Run Admin API v2 and Cloud Monitoring calls the rollout makes (ADR-0032 §3-4). Errors carry only HTTP and
+// The Cloud Run Admin API v2 and Cloud Monitoring calls the rollout makes (ADR-0033 §3-4). Errors carry only HTTP and
 // API status, never response bodies. A service update is read-modify-write with its etag, so a concurrent change
 // (another deploy, a console edit) makes our write fail instead of silently overwriting it.
 import { z } from "@globalhost/core";

@@ -1,4 +1,4 @@
-// Synthetic health checks (ADR-0032 §3). Each probe is one GET of the new revision's own tagged URL plus the health
+// Synthetic health checks (ADR-0033 §3). Each probe is one GET of the new revision's own tagged URL plus the health
 // path: it passes only on HTTP 200 within the latency limit and, with `expectCommit`, a body of exactly
 // `{"commit":"<the merged sha>"}`. A window keeps probing at a fixed interval for at least `minProbes` probes and
 // `durationMs`; it passes only if failures stay within the budget and the last probe passed. So a flapping revision

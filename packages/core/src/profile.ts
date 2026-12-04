@@ -289,6 +289,6 @@ export interface DeployAdapter<Cfg = unknown> extends AdapterDescriptor {
    * trips a trigger on every PR, so a new adapter can't quietly skip it. Pure: no I/O, config only.
    */
   releaseExecutionSet?(part: { name: string; path: string }, cfg: Cfg): ReleaseExecutionSet;
-  /** ADR-0015 §9 guarantees for this config (ADR-0032). Leaving it out declares none, so L3 is refused. */
+  /** ADR-0015 §9 guarantees for this config (ADR-0033). Leaving it out declares none, so L3 is refused. */
   releaseSafety?(cfg: Cfg): ReleaseSafety;
 }

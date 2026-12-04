@@ -255,7 +255,7 @@ export function createCloudBuildTriggerAdapter(deps: CloudBuildTriggerDeps): Dep
     releaseExecutionSet: (_part, cfg) => cloudBuildReleaseSet(cfg),
 
     // Observe-only: the product's trigger builds and deploys in one Cloud Build run, as one identity, straight to 100%.
-    // So none of ADR-0015 §9's guarantees hold and L3 is refused (ADR-0032); `cloud-run` is the adapter that gives them.
+    // So none of ADR-0015 §9's guarantees hold and L3 is refused (ADR-0033); `cloud-run` is the adapter that gives them.
     releaseSafety: () => ({ buildDeploySplit: false, stagedRollout: false, autoRollback: false }),
 
     async release(ctx: ReleaseCtx, cfg: CloudBuildTriggerConfig): Promise<ReleaseHandle> {

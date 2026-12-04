@@ -1,4 +1,4 @@
-// Deploy from the artifact (ADR-0032 §2). The credential-free build job exports the image as an OCI image layout and
+// Deploy from the artifact (ADR-0033 §2). The credential-free build job exports the image as an OCI image layout and
 // reports its manifest digest; the deploy job (which holds the deployer identity and runs no product code) reads the
 // layout as bytes, checks every blob against its digest, refuses a layout whose manifest isn't the reported digest, and
 // pushes exactly those bytes to Artifact Registry. The registry must answer with the same digest. Nothing is rebuilt,

@@ -1,4 +1,4 @@
-// `globalhost dispatch cloud-run-deploy` (ADR-0032 §2-4): the cloud-run release workflow's deploy job. Runs after
+// `globalhost dispatch cloud-run-deploy` (ADR-0033 §2-4): the cloud-run release workflow's deploy job. Runs after
 // `verify-owner-merge` and the credential-free build, as the product's deployer through WIF, in the `release`
 // environment. It runs no product code: it verifies the build's OCI layout against the digest the build reported,
 // pushes exactly those bytes to Artifact Registry, and runs the staged rollout, which rolls back on any failure.

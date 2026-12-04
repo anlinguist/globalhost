@@ -1,4 +1,4 @@
-// Cloud Run releases (ADR-0032; packages/adapters/cloud-run). Off by default: nothing here exists until the owner adds
+// Cloud Run releases (ADR-0033; packages/adapters/cloud-run). Off by default: nothing here exists until the owner adds
 // a `cloudRunReleases` entry. Per entry:
 //   - `<product>-deploy`, a service account in the factory project that only the default branch's
 //     `globalhost-release.yml`, on a push, in the `release` environment, on a GitHub-hosted runner, can impersonate

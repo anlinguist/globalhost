@@ -9,7 +9,7 @@ import { FakeRun, IMAGE, IMAGE_REF, SHA } from "./fakes.js";
 const cfg = { service: "example", region: "us-central1", image: IMAGE };
 
 describe("config", () => {
-  it("applies the ADR-0032 defaults", () => {
+  it("applies the ADR-0033 defaults", () => {
     expect(cloudRunConfigSchema.parse(cfg)).toMatchObject({
       build: { context: ".", dockerfile: "Dockerfile" },
       health: { path: "/api/health", expectCommit: true, probes: 10, intervalSeconds: 6, maxLatencyMs: 2000, maxFailureRatio: 0 },

@@ -24,7 +24,7 @@
 #                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
 #                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
 #                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
-#   cloud-run-deploy  the cloud-run release workflow's deploy job (ADR-0032), after verify-owner-merge and the
+#   cloud-run-deploy  the cloud-run release workflow's deploy job (ADR-0033), after verify-owner-merge and the
 #                  credential-free build: verifies the build's OCI layout against its digest, pushes it to Artifact
 #                  Registry, and runs the staged rollout with health checks and automatic rollback. Runs no product
 #                  code. Needs WIF as <product>-deploy and GLOBALHOST_OCI_LAYOUT/_IMAGE_DIGEST/_PROD_PROJECT/

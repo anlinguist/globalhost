@@ -1,4 +1,4 @@
-// What the cloud-run adapter renders into a product repo: the release workflow (ADR-0032 §5), which is the adapter's
+// What the cloud-run adapter renders into a product repo: the release workflow (ADR-0033 §5), which is the adapter's
 // whole release execution set. `templates/cloud-run/` holds it rendered for a sample product; a test keeps that
 // byte-identical to this code, so CI's zizmor and actionlint check exactly what the adapter renders.
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,7 @@ export function renderReleaseWorkflow(input: RenderInput): string {
     ((config.health.probes * config.health.intervalSeconds) * (config.rollout.steps.length + 1) + config.rollout.soakSeconds * config.rollout.steps.length) / 60,
   );
 
-  return `# globalhost release, cloud-run adapter (ADR-0032, ADR-0015 §9). Rendered by the adapter; it is the adapter's release
+  return `# globalhost release, cloud-run adapter (ADR-0033, ADR-0015 §9). Rendered by the adapter; it is the adapter's release
 # execution set (ADR-0015 §10), so any change to this file escalates to the owner.
 # On a push to the default branch:
 #   verify   the pushed commit must be an owner's PR merge. The owner IDs are written here, never read from factory.yaml

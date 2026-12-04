@@ -15,7 +15,7 @@ export interface ProfileDescriptor {
 }
 
 /**
- * The three release-safety guarantees of ADR-0015 §9 (ADR-0032), as an adapter declares them for one config.
+ * The three release-safety guarantees of ADR-0015 §9 (ADR-0033), as an adapter declares them for one config.
  * - `buildDeploySplit`: the build runs with no prod or deploy credentials, and a separate deploy step consumes only
  *   the built artifact (checked by digest).
  * - `stagedRollout`: the new version takes a fraction of traffic first, gated by synthetic health checks.

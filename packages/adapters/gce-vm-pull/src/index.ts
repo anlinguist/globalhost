@@ -55,7 +55,7 @@ export function createGceVmPullAdapter(deps: GceVmPullDeps = {}): DeployAdapter<
 
     // The build holds no credentials and the VM runs exactly the signed artifact; the puller rolls back a release whose
     // health check fails. But one VM switches all traffic at once: a health-gated cutover, not a staged rollout. So L3
-    // is refused until the owner decides otherwise (ADR-0032, owner decision 7).
+    // is refused until the owner decides otherwise (ADR-0033, owner decision 7).
     releaseSafety: () => ({ buildDeploySplit: true, stagedRollout: false, autoRollback: true }),
 
     // The release itself is the workflow's publish job; this only records what to watch. No I/O.
