@@ -310,10 +310,14 @@ button, input, textarea { font: inherit; color: inherit; }
 /* No ring around the sheet itself. It takes focus on open (sheet.ts), and WebKit counts that as :focus-visible, so the
    global ring drew a line 2px above the sheet's top edge. Its controls keep their own focus rings. */
 dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
-.sheet[open] { animation: rise 0.34s cubic-bezier(0.22, 0.9, 0.25, 1); }
-.sheet::backdrop { background: rgb(8 16 12 / 0.42); }
+/* The rise runs once per open (sheet.ts adds .rising and drops it when it ends). On [open] it restarted whenever .dragging
+   came off, so a sheet let go halfway dropped to the bottom and rose again. */
+.sheet.rising { animation: rise 0.34s cubic-bezier(0.22, 0.9, 0.25, 1); }
+/* The backdrop thins as the sheet is dragged down (sheet.ts sets --sheet-fade, 1 at rest). */
+.sheet::backdrop { background: rgb(8 16 12 / calc(0.42 * var(--sheet-fade, 1))); }
+.sheet.settling::backdrop, .sheet.leaving::backdrop { transition: background 0.26s ease; }
 .sheet.settling, .sheet.leaving { transition: transform 0.26s cubic-bezier(0.22, 0.9, 0.25, 1); }
-.sheet.leaving { animation: none; }
+.sheet.leaving, .sheet.settling { animation: none; }
 .sheet.dragging { animation: none; transition: none; user-select: none; }
 /* The panel (Inbox, Chats, Settings): one tall detent. */
 .panel-sheet { height: calc(100dvh - env(safe-area-inset-top) - 12px); padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
@@ -377,7 +381,7 @@ dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .sheet[open], .skeleton-row { animation: none; }
+  .sheet.rising, .skeleton-row { animation: none; }
   .sheet.settling, .sheet.leaving { transition: none; }
   .fold summary::after { transition: none; }
 }

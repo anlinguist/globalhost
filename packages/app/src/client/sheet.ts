@@ -61,6 +61,9 @@ export class Sheet {
     if (!this.dialog.open) {
       this.opener = document.activeElement;
       this.dialog.scrollTop = 0;
+      this.dialog.classList.add("rising");
+      this.dialog.addEventListener("animationend", () => this.dialog.classList.remove("rising"), { once: true });
+      setTimeout(() => this.dialog.classList.remove("rising"), 400);
       this.dialog.showModal();
       // showModal() focuses the first control (Done), which draws its focus ring on every open. Focus the sheet itself
       // instead: keyboard users still Tab to Done, and nobody sees a ring they didn't ask for.
@@ -84,7 +87,9 @@ export class Sheet {
     this.programmatic = byApp;
     if (reducedMotion()) return this.dialog.close();
     this.closing = true;
+    this.dialog.classList.remove("rising");
     this.dialog.classList.add("leaving");
+    this.dialog.style.setProperty("--sheet-fade", "0");
     this.dialog.style.transform = `translateY(${this.dialog.offsetHeight + 40}px)`;
     const done = () => {
       if (!this.closing) return;
@@ -96,8 +101,9 @@ export class Sheet {
   }
 
   private reset(): void {
-    this.dialog.classList.remove("leaving", "dragging", "settling");
+    this.dialog.classList.remove("leaving", "dragging", "settling", "rising");
     this.dialog.style.transform = "";
+    this.dialog.style.removeProperty("--sheet-fade");
     this.drag = null;
   }
 
@@ -107,6 +113,8 @@ export class Sheet {
     const dy = y - this.drag.y;
     this.drag.dy = dy;
     this.dialog.style.transform = `translateY(${dy > 0 ? dy : dy / 6}px)`;
+    const h = Math.max(1, this.dialog.offsetHeight);
+    this.dialog.style.setProperty("--sheet-fade", String(Math.max(0, 1 - Math.max(0, dy) / h)));
   }
 
   private release(y: number): void {
@@ -119,6 +127,7 @@ export class Sheet {
     if (dy > Math.min(140, this.dialog.offsetHeight * 0.3) || (dy > 24 && speed > 0.6)) return this.dismiss();
     this.dialog.classList.add("settling");
     this.dialog.style.transform = "";
+    this.dialog.style.removeProperty("--sheet-fade");
     setTimeout(() => this.dialog.classList.remove("settling"), 260);
   }
 
