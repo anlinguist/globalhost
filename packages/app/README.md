@@ -25,6 +25,8 @@ The tokens never reach the browser. One Durable Object keeps them, sealed with A
 
 The grant ends 8 hours after connecting (ADR-0024 §4). The MCP server enforces the same cap (`max_grant_s: 28800` on the `ghost-app` entry), so a copy of the tokens can't be refreshed past it, and a grant the app drops early lapses at the server by then.
 
+Disconnect forgets the grant in the Durable Object first, then asks the MCP server to revoke it (`POST /revoke` with the refresh token, RFC 7009). That call is best-effort: if it fails, the app is still disconnected and the server's grant lapses at the cap. `/api/disconnect` answers `{ ok: true, revoked }`. Owner action: redeploy the MCP Worker (it gains `/revoke`) and then this Worker; until the MCP Worker is redeployed, Disconnect works as before and reports `revoked: false`.
+
 ## Push notifications
 
 The MCP Worker holds the VAPID key and the owner's devices and sends every notification. This app only subscribes the device and relays the subscription, over the same grant it calls tools with:

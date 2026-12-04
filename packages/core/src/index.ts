@@ -342,6 +342,7 @@ export {
   type VerifyShareOptions,
 } from "./share.js";
 export {
+  changedRunnerFiles,
   classifyFirstCommit,
   judgeTestsFirst,
   MAX_TESTS_FIRST_COMMITS,

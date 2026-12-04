@@ -252,3 +252,90 @@ describe("answers from /mcp", () => {
     expect((await tool("item")).body).toEqual({ ok: true, text: "Invalid arguments for item.", isError: true });
   });
 });
+
+describe("disconnect", () => {
+  const disconnect = async () => {
+    const r = await h.fetch("/api/disconnect", { method: "POST", headers: SAME_ORIGIN, body: "{}", jwt: await h.team.sign(ownerClaims(Math.floor(Date.now() / 1000))) });
+    return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  };
+  const session = async () => (await h.fetch("/api/session", { jwt: await h.team.sign(ownerClaims(Math.floor(Date.now() / 1000))) })).json();
+
+  it("forgets the grant and revokes it at the MCP server with the refresh token, never at /token", async () => {
+    const seen: Array<{ path: string; grantAtCall: boolean; body: URLSearchParams; ct: string | null }> = [];
+    h.setMcp((path, init) => {
+      seen.push({ path, grantAtCall: h.storage.map.has("grant"), body: new URLSearchParams(String(init.body)), ct: new Headers(init.headers).get("content-type") });
+      return new Response(null, { status: 200 });
+    });
+    expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: true } });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.path).toBe("/revoke");
+    // Local state goes first, before the request leaves.
+    expect(seen[0]!.grantAtCall).toBe(false);
+    expect(seen[0]!.ct).toBe("application/x-www-form-urlencoded");
+    expect(Object.fromEntries(seen[0]!.body)).toEqual({ token: String(tokenBody(1).refresh_token), token_type_hint: "refresh_token", client_id: "ghost-app" });
+    expect(await session()).toEqual({ connected: false });
+    expect(h.logs.some((l) => l.step === "disconnect" && l.reason === "revoked")).toBe(true);
+  });
+
+  it("always forgets the grant locally, whatever the server answers or if it can't be reached", async () => {
+    const answers: Array<() => Response | Promise<Response>> = [
+      () => new Response(null, { status: 500 }),
+      () => jsonResp({ error: "invalid_client" }, 401),
+      () => Promise.reject(new Error("network")),
+    ];
+    for (const answer of answers) {
+      await connect(h, 1);
+      h.setMcp(answer);
+      expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+      expect(h.storage.map.has("grant")).toBe(false);
+      expect(await session()).toEqual({ connected: false });
+    }
+  });
+
+  it("sends nothing when there's no grant", async () => {
+    h.setMcp(() => new Response(null, { status: 200 }));
+    await disconnect();
+    const before = h.mcpCalls.length;
+    expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+    expect(h.mcpCalls.length).toBe(before);
+  });
+
+  it("a stored grant that can't be read or opened is still wiped, and the owner still disconnected (no revoke, no 500)", async () => {
+    h.setMcp(() => new Response(null, { status: 200 }));
+    // Ciphertext that doesn't open under the key.
+    const g = h.storage.map.get("grant") as Record<string, unknown>;
+    h.storage.map.set("grant", { ...g, ct: "AAAA" });
+    let before = h.mcpCalls.length;
+    expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+    expect(h.storage.map.has("grant")).toBe(false);
+    expect(h.mcpCalls.length).toBe(before);
+
+    // Storage that fails to read: the delete still runs.
+    await connect(h, 1);
+    const get = h.storage.get.bind(h.storage);
+    h.storage.get = (async () => {
+      throw new Error("storage read failed");
+    }) as typeof h.storage.get;
+    before = h.mcpCalls.length;
+    try {
+      expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+    } finally {
+      h.storage.get = get;
+    }
+    expect(h.storage.map.has("grant")).toBe(false);
+    expect(h.mcpCalls.length).toBe(before);
+    expect(h.logs.map((l) => JSON.stringify(l)).join("\n")).not.toContain(String(tokenBody(1).refresh_token));
+  });
+
+  it("revokes even with a refresh left in flight (the server ends the grant for a rotated-out token too)", async () => {
+    const g = h.storage.map.get("grant") as Record<string, unknown>;
+    h.storage.map.set("grant", { ...g, inFlight: true });
+    const paths: string[] = [];
+    h.setMcp((path) => {
+      paths.push(path);
+      return new Response(null, { status: 200 });
+    });
+    expect((await disconnect()).body).toEqual({ ok: true, revoked: true });
+    expect(paths).toEqual(["/revoke"]);
+  });
+});

@@ -7,7 +7,10 @@
 // agents can't change factory.yaml or workflows); the history is read with git before any PR code runs; the verdict
 // comes from exit codes this process sees. What isn't: the test files, the implementation, and every path and log line
 // they produce. Reports are fixed text plus safePath'd paths (core: tests-first.ts). The test command is the text the
-// profile resolved at the base, so the head can't redefine it; what it runs (runner config, imports) is the head's.
+// profile resolved at the base, so the head can't redefine it; and every file the profile says decides what that text
+// runs (runnerFiles: runner config, scripts it calls, manifests, lockfiles) must be identical at the merge base and the
+// head, checked from the trees before any PR code runs, or the check fails closed (`runner-changed`). What stays the
+// head's is the tests and the implementation they import.
 //
 // It reports and doesn't block (ADR-0029): the job's conclusion is the check, and no ruleset requires it yet.
 import { spawn } from "node:child_process";
@@ -15,6 +18,7 @@ import { mkdtemp, stat, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, resolve, isAbsolute } from "node:path";
 import {
+  changedRunnerFiles,
   classifyFirstCommit,
   COMMIT_SHA,
   judgeTestsFirst,
@@ -253,6 +257,19 @@ export async function missingAt(repoDir: string, sha: string, paths: readonly st
   return paths.filter((p) => !present.has(p));
 }
 
+/** Every file of `sha`'s tree with its mode and object id, so two trees compare without reading any content. */
+export async function treeIds(repoDir: string, sha: string): Promise<Map<string, string>> {
+  const listing = await readGit(repoDir, ["ls-tree", "-r", "-z", "--full-tree", sha]);
+  const ids = new Map<string, string>();
+  for (const entry of listing.split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, , oid] = entry.slice(0, tab).split(" ");
+    ids.set(entry.slice(tab + 1), `${mode} ${oid}`);
+  }
+  return ids;
+}
+
 /**
  * Applies only the first commit's test changes to the worktree's (clean) checkout: its added and modified test files
  * as they are in the first commit, and its deleted test files removed. Literal pathspecs, since the paths are
@@ -317,6 +334,17 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
   }
 
   const toRun = parts.filter((p): p is RunnablePart & { spec: TestsFirstSpec } => touched.includes(p.name) && p.spec !== undefined);
+
+  // The head phase runs the head's tree. Its runner (config, the scripts the command calls, what install puts on PATH)
+  // must be the merge base's, or a head could make a failing suite report success: fail closed before any PR code runs.
+  try {
+    const runnerGlobs = [...new Set(toRun.flatMap((p) => p.spec.runnerFiles))];
+    const changed = changedRunnerFiles(runnerGlobs, await treeIds(repoDir, history.mergeBase), await treeIds(repoDir, head));
+    if (changed.length > 0) return finish({ code: "runner-changed", paths: changed });
+  } catch (e) {
+    if (e instanceof HistoryError) return finish({ code: "history-unreadable" });
+    throw e;
+  }
   const commits = { mergeBase: history.mergeBase, head };
   const results: Record<string, PartPhases> = Object.fromEntries(toRun.map((p) => [p.name, {}]));
   const workRoot = await mkdtemp(join(env.RUNNER_TEMP || tmpdir(), "globalhost-tests-first-"));

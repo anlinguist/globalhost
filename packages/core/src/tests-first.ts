@@ -29,6 +29,8 @@ export const MAX_TESTS_FIRST_COMMITS = 500;
  * - `tests-pass-on-base`: the merge base with only the first commit's tests applied still passes the test command.
  * - `base-failing`: the test command already fails on the merge base, so failing tests prove nothing.
  * - `tests-removed-at-head`: a test file the first commit added or changed is gone at the PR head.
+ * - `runner-changed`: a file that decides how the tests run (TestsFirstSpec.runnerFiles) differs between the merge base
+ *   and the PR head, so the head's result can't be trusted.
  * - `head-fails`: the test command fails on the PR head.
  * - `install-failed`, `timeout`: a phase couldn't run to a result.
  * - `history-unreadable`: the commits couldn't be read or the history is malformed.
@@ -43,6 +45,7 @@ export const TESTS_FIRST_CODES = [
   "tests-pass-on-base",
   "base-failing",
   "tests-removed-at-head",
+  "runner-changed",
   "head-fails",
   "install-failed",
   "timeout",
@@ -163,6 +166,23 @@ export function classifyFirstCommit(parts: readonly TestsFirstPart[], first: Fir
   return { ok: true, testFiles: tests, deletedTestFiles: deleted, parts: parts.filter((p) => touched.has(p.name)).map((p) => p.name) };
 }
 
+/**
+ * Runner files (repo-relative globs, TestsFirstSpec.runnerFiles) that differ between two trees, each a map from path to
+ * an identity of its content (git's mode and object id). Added, removed and changed files all count. Sorted.
+ *
+ * No directory is exempt, test directories included: a test directory can hold a real workspace member or runner
+ * project (its manifest's install script, a config a projects glob pulls in), so a runner-named file there counts like
+ * any other. A fixture that happens to share a runner file's name reads as `runner-changed`; that's the closed side.
+ */
+export function changedRunnerFiles(globs: readonly string[], base: ReadonlyMap<string, string>, head: ReadonlyMap<string, string>): string[] {
+  if (globs.length === 0) return [];
+  const isRunner = (path: string) => globs.some((g) => globMatch(g, path));
+  const out = new Set<string>();
+  for (const [path, id] of base) if (isRunner(path) && head.get(path) !== id) out.add(path);
+  for (const path of head.keys()) if (!base.has(path) && isRunner(path)) out.add(path);
+  return [...out].sort();
+}
+
 /** One part's results so far; a phase that didn't run is absent. */
 export type PartPhases = Partial<Record<TestsFirstPhase, PhaseOutcome>>;
 
@@ -211,6 +231,7 @@ export const TESTS_FIRST_MESSAGES: Readonly<Record<TestsFirstCode, string>> = {
   "tests-pass-on-base": "The first commit's tests pass on the PR's merge base, so they don't test the change. Acceptance tests must fail before the implementation and run under the part's test command.",
   "base-failing": "The test command already fails on the PR's merge base, so the first commit's failing tests prove nothing. Fix the base first.",
   "tests-removed-at-head": "A test file the first commit added or changed is missing at the PR head. Later commits may fix tests but not drop them.",
+  "runner-changed": "The PR changes files that decide how the tests run (the test runner's config, a script the test command calls, dependency manifests or lockfiles), so the check can't trust the head's result. Change those in a PR of their own, without the factory.",
   "head-fails": "The test command fails on the PR head.",
   "install-failed": "Installing dependencies failed, so the tests couldn't run.",
   timeout: "A phase ran past its time limit.",
@@ -224,7 +245,7 @@ const PHASE_LABEL: Readonly<Record<TestsFirstPhase, string>> = {
 };
 
 export interface TestsFirstReport extends TestsFirstJudgement {
-  /** Paths the code is about (non-test files in the first commit, tests missing at the head), raw; the renderer makes them safe. */
+  /** Paths the code is about (non-test files in the first commit, tests missing at the head, changed runner files), raw; the renderer makes them safe. */
   paths?: readonly string[];
 }
 

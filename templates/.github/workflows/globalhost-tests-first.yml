@@ -4,7 +4,8 @@
 # name is the check: `globalhost/tests-first`. It reports and doesn't block: don't add it to a ruleset's required checks (ADR-0029).
 # This job runs agent-written code (the PR's tests and implementation), like the product's own CI. So it has no
 # secrets, no environment, no OIDC and a read-only token that no step but checkout gets. factory.yaml and the test
-# command are read at the PR's base commit; the factory step runs from the pinned action, not from the PR.
+# command are read at the PR's base commit, and the files that decide how the tests run (manifests, lockfiles, runner
+# config) must match the merge base or the check fails closed; the factory step runs from the pinned action, not the PR.
 # No repo variables.
 name: globalhost-tests-first
 

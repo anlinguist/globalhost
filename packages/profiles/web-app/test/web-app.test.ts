@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
-import { evaluatePathPolicy, GLOB_PATTERN, scopeGlobToPart, testFilePart, type PartCtx, type RepoSnapshot } from "@globalhost/core";
+import { evaluatePathPolicy, globMatch, GLOB_PATTERN, scopeGlobToPart, testFilePart, type PartCtx, type RepoSnapshot } from "@globalhost/core";
 import { describe, expect, it } from "vitest";
 import {
   detectWebApp,
+  scriptFiles,
   verifySteps,
+  WEB_APP_RUNNER_GLOBS,
   WEB_APP_TEST_GLOBS,
   webApp,
   webAppTestsFirst,
@@ -217,9 +219,71 @@ describe("tests-first (P2-02)", () => {
       testGlobs: [...WEB_APP_TEST_GLOBS],
       install: "pnpm install --frozen-lockfile --ignore-scripts",
       test: "vitest run",
+      runnerFiles: [...WEB_APP_RUNNER_GLOBS],
       binDirs: ["node_modules/.bin"],
     });
     for (const g of spec!.testGlobs) expect(GLOB_PATTERN.test(g)).toBe(true);
+    for (const g of spec!.runnerFiles) expect(GLOB_PATTERN.test(g)).toBe(true);
+  });
+
+  it("pins the runner: manifests, lockfiles, package-manager config and runner config anywhere, but not source or tests", async () => {
+    const d = await detectWebApp(repo({ "apps/web/package.json": { dependencies: { next: "16" }, scripts: { test: "node ../../tools/test.mjs --config=./vitest.ci.ts && bash scripts/check.sh" } }, "pnpm-lock.yaml": "" }), "apps/web");
+    const spec = webAppTestsFirst(part(d, {}, "apps/web"))!;
+    const pinned = (p: string) => spec.runnerFiles.some((g) => globMatch(g, p));
+    for (const p of ["package.json", "apps/web/package.json", "packages/ui/package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "apps/web/.npmrc", ".yarn/releases/yarn.cjs", "apps/web/vitest.config.ts", "vite.config.mts", "apps/web/jest.config.js", ".mocharc.yml", "tools/test.mjs", "apps/web/vitest.ci.ts", "apps/web/scripts/check.sh",
+      // Install state a package manager trusts instead of installing: a tracked runner binary would run as the base's command.
+      "apps/web/node_modules/.bin/vitest", "node_modules/.modules.yaml", "node_modules/.yarn-integrity", ".pnp.cjs", ".pnp.loader.mjs", ".yarn/install-state.gz", ".yarn/unplugged/x/package.json", ".yarn/cache/x.zip",
+      // Workspace members and runner projects inside test directories are runner files too.
+      "apps/web/e2e/package.json", "apps/web/test/package.json", "apps/web/e2e/vitest.config.ts",
+      // Compiler and other runner config.
+      "babel.config.js", "apps/web/.babelrc", ".babelrc.json", "apps/web/.swcrc", "apps/web/tsconfig.json", "tsconfig.base.json", "apps/web/playwright.config.ts", "vitest.workspace.ts", "apps/web/.mocharc.cjs", ".yarnrc.yml", ".pnpmfile.cjs"]) {
+      expect(pinned(p), p).toBe(true);
+    }
+    for (const p of ["apps/web/src/cart.ts", "apps/web/src/cart.test.ts", "README.md", "apps/web/tests/fixtures/data.json"]) expect(pinned(p), p).toBe(false);
+    for (const g of spec.runnerFiles) expect(GLOB_PATTERN.test(g), g).toBe(true);
+  });
+
+  it("names the files a test script calls, resolved from the part, never outside the repo", () => {
+    expect(scriptFiles(".", "node scripts/run.mjs && sh ./t.sh --config=vitest.ci.config.ts")).toEqual(["scripts/run.mjs", "t.sh", "vitest.ci.config.ts"]);
+    expect(scriptFiles("apps/web", "bash ../../tools/t.sh; node ./x.js")).toEqual(["apps/web/x.js", "tools/t.sh"]);
+    expect(scriptFiles("apps/web", "bash ../../../escape.sh")).toEqual([]);
+    expect(scriptFiles(".", "vitest run --reporter=dot")).toEqual([]);
+    expect(scriptFiles(".", "jest 'src/**/*.test.ts'")).toEqual([]);
+  });
+
+  it("pins extensionless paths and directories a script names as the path, any extension and everything under it", () => {
+    expect(scriptFiles(".", "node -r ./setup x.js")).toEqual(["setup", "setup.*", "setup/**", "x.js", "x.js.*", "x.js/**"]);
+    expect(scriptFiles("apps/web", "vitest --dir src/specs --root=../../tools/cfg")).toEqual(["apps/web/src/specs", "apps/web/src/specs.*", "apps/web/src/specs/**", "tools/cfg", "tools/cfg.*", "tools/cfg/**"]);
+    // The part itself adds nothing (its runner config is pinned already).
+    expect(scriptFiles("apps/web", "vitest --dir . --root ./")).toEqual([]);
+  });
+
+  it("pins a bare word an interpreter runs as the word, any extension and everything under it, in its own command only", () => {
+    expect(scriptFiles(".", "node runner")).toEqual(["runner", "runner.*", "runner/**"]);
+    expect(scriptFiles(".", "sh run-tests")).toEqual(["run-tests", "run-tests.*", "run-tests/**"]);
+    expect(scriptFiles("apps/web", "python3 run.py")).toEqual(["apps/web/run.py", "apps/web/run.py.*", "apps/web/run.py/**"]);
+    expect(scriptFiles(".", "/usr/bin/env bun --smol tests-main")).toEqual(["tests-main", "tests-main.*", "tests-main/**"]);
+    for (const i of ["bash", "tsx", "ts-node", "python", "deno"]) expect(scriptFiles(".", `${i} go`), i).toEqual(["go", "go.*", "go/**"]);
+    // `node -r setup runner`: either word could be the script, so both are pinned.
+    expect(scriptFiles(".", "node -r setup runner")).toEqual(["runner", "runner.*", "runner/**", "setup", "setup.*", "setup/**"]);
+    // A flag's value isn't a script; a later command's words aren't the interpreter's.
+    expect(scriptFiles(".", "node --conditions=dev x.js && vitest run")).toEqual(["x.js", "x.js.*", "x.js/**"]);
+    expect(scriptFiles(".", "vitest run")).toEqual([]);
+  });
+
+  it("pins task-runner config: make, just, Taskfile, turbo, nx, jsconfig", async () => {
+    const d = await detectWebApp(repo({ "package.json": { dependencies: { next: "16" }, scripts: { test: "make test" } }, "pnpm-lock.yaml": "" }), ".");
+    const spec = webAppTestsFirst(part(d))!;
+    for (const p of ["Makefile", "apps/web/GNUmakefile", "justfile", "Taskfile.yml", "turbo.json", ".turbo/cache/x", "nx.json", "apps/web/project.json", "jsconfig.json", "apps/web/jsconfig.base.json"]) {
+      expect(spec.runnerFiles.some((g) => globMatch(g, p)), p).toBe(true);
+    }
+  });
+
+  it("fails closed (pins every file) for a path it can't classify, or the repo root from a nested part", () => {
+    for (const script of ["node $ROOT/run.js", "bash ~/t.sh", "node %DIR%/x", "vitest --root ../.."]) {
+      expect(scriptFiles("apps/web", script), script).toContain("**");
+    }
+    expect(GLOB_PATTERN.test("**")).toBe(true);
   });
 
   it("runs the base's script text, not `<pm> run test`, so a head can't redefine the command", async () => {

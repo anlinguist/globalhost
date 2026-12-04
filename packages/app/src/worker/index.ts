@@ -5,7 +5,7 @@
 //   GET  /api/session    whether the app holds a live grant
 //   POST /api/connect    starts the OAuth flow (PKCE, state bound to a browser cookie); returns the MCP authorize URL
 //   GET  /oauth/callback redeems the code from the MCP server's consent page
-//   POST /api/disconnect forgets the grant
+//   POST /api/disconnect forgets the grant, and revokes it at the MCP server (best-effort)
 //   POST /api/tool       one allowlisted tools/call through the grant
 //   GET  /api/push/key          whether push is on, and the VAPID public key (from the MCP server, ADR-0031)
 //   POST /api/push/subscribe    relays this device's push subscription to the MCP server with the grant
@@ -117,8 +117,7 @@ export class AppState {
         result = await this.grant.session();
         break;
       case "disconnect":
-        await this.grant.disconnect();
-        result = {};
+        result = await this.grant.disconnect();
         break;
       case "call":
         result = await this.grant.call(op.name, op.args);
@@ -268,8 +267,9 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     case "/api/disconnect": {
       if (m !== "POST") return methodNotAllowed("POST");
       if (!sameOrigin(cfg, req)) return forbidden();
-      await state(env, { op: "disconnect" });
-      return json({ ok: true });
+      // The grant is forgotten here before the MCP server is asked; `revoked` says whether the server confirmed.
+      const { revoked } = await state<{ revoked: boolean }>(env, { op: "disconnect" });
+      return json({ ok: true, revoked });
     }
     case "/api/tool": {
       if (m !== "POST") return methodNotAllowed("POST");

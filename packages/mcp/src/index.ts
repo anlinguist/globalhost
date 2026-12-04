@@ -3,6 +3,7 @@
 //   /.well-known/oauth-protected-resource[/mcp]  RFC 9728 metadata
 //   /.well-known/oauth-authorization-server      RFC 8414 metadata
 //   /authorize, /github/callback, /consent, /token  OAuth 2.1 + PKCE, GitHub sign-in, passkey consent
+//   /revoke                                      RFC 7009 token revocation (a client ending its own grant)
 //   /setup, /setup/finish                        first (and only) passkey registration
 //   /signin                                      renew the GitHub user token
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
@@ -21,6 +22,7 @@ import {
   consent,
   githubCallback,
   protectedResourceMetadata,
+  revoke,
   setupFinish,
   setupForm,
   setupStart,
@@ -96,6 +98,8 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       return m === "POST" ? consent(ctx, req) : methodNotAllowed("POST");
     case "/token":
       return m === "POST" ? withCors(await token(ctx, req)) : methodNotAllowed("POST");
+    case "/revoke":
+      return m === "POST" ? revoke(ctx, req) : methodNotAllowed("POST");
     case "/signin":
       return m === "GET" ? signin(ctx, req) : methodNotAllowed("GET");
     case "/setup":

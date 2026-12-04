@@ -119,7 +119,7 @@ export interface GitHubWipe {
   reason: GitHubWipeReason;
   at: number;
 }
-export type GitHubWipeReason = "refresh_rejected" | "chain_broken" | "github_401" | "undecryptable" | "grant_reused" | "grant_expired";
+export type GitHubWipeReason = "refresh_rejected" | "chain_broken" | "github_401" | "undecryptable" | "grant_reused" | "grant_expired" | "grant_revoked";
 
 /** A refresh lease lasts this long: past it, a crashed refresher's lease can be taken over. */
 export const GH_REFRESH_LEASE_S = 30;
@@ -523,9 +523,9 @@ export class StateLogic {
    * ("grant_reused": a rotated refresh token or a used code came back) always wipes them; an expiry wipes them once no
    * other client's grant is live. Returns the wiped record so the Worker can revoke it at GitHub.
    */
-  private async endGrant(g: Grant, why: "grant_reused" | "grant_expired"): Promise<EncryptedToken | undefined> {
+  private async endGrant(g: Grant, why: "grant_reused" | "grant_expired" | "grant_revoked"): Promise<EncryptedToken | undefined> {
     await this.dropGrant(g);
-    if (why === "grant_expired") {
+    if (why !== "grant_reused") {
       const now = this.sec();
       const others = await this.storage.list<Grant>({ prefix: "grant:" });
       if ([...others.values()].some((o) => o.refreshExp > now)) return undefined;
@@ -608,6 +608,23 @@ export class StateLogic {
     const grant = await this.storage.get<Grant>(`grant:${idx.clientId}`);
     if (!grant || grant.grantId !== idx.grantId || grant.accessHash !== hash || grant.accessExp <= this.sec()) return undefined;
     return idx;
+  }
+
+  /**
+   * RFC 7009 revocation by the client the grant belongs to: any token of the grant (its access token, its refresh
+   * token, or a refresh token it rotated out) ends the whole grant. Like an expiry, the GitHub tokens go too once no
+   * other client's grant is live (a client signing out can't cut off another client). "unknown" for a token that isn't
+   * (or is no longer) indexed; "client_mismatch" for another client's token, which is left alone.
+   */
+  async revokeByToken(clientId: string, token: string): Promise<{ status: "revoked" | "unknown" | "client_mismatch"; droppedGitHub?: EncryptedToken }> {
+    const hash = await sha256b64url(token);
+    const idx = (await this.storage.get<TokenIndex>(`at:${hash}`)) ?? (await this.storage.get<TokenIndex>(`rt:${hash}`));
+    if (!idx) return { status: "unknown" };
+    const grant = await this.storage.get<Grant>(`grant:${idx.clientId}`);
+    if (!grant || grant.grantId !== idx.grantId) return { status: "unknown" };
+    if (grant.clientId !== clientId) return { status: "client_mismatch" };
+    const droppedGitHub = await this.endGrant(grant, "grant_revoked");
+    return { status: "revoked", ...(droppedGitHub ? { droppedGitHub } : {}) };
   }
 
   async listGrants(): Promise<Array<Pick<Grant, "clientId" | "createdAt" | "accessExp" | "refreshExp">>> {
@@ -800,6 +817,7 @@ const OPS = [
   "issueGrant",
   "refresh",
   "checkAccess",
+  "revokeByToken",
   "listGrants",
   "revokeAll",
   "putGitHubToken",
