@@ -301,14 +301,15 @@ async function openPull(ctx: PublishContext, branch: string): Promise<Pull | und
 
 /**
  * Before a push to an existing PR: its body's routes line follows the new report, so the preview run the push starts
- * reads this round's routes. A report without `targetRoutes` leaves the line as it was.
+ * reads this round's routes. A report without (valid) `targetRoutes` removes the line, so an earlier round's routes
+ * aren't shot as "this change".
  */
-async function syncRoutesMarker(ctx: PublishContext, branch: string, routes: readonly string[] | undefined): Promise<void> {
-  if (routes === undefined) return;
+async function syncRoutesMarker(ctx: PublishContext, branch: string, routes: readonly string[] = []): Promise<void> {
   const found = ctx.pullRequest ? await getPull(ctx.gh, ctx.repo, ctx.pullRequest) : await openPull(ctx, branch);
   if (!found) return;
   const pull = ctx.pullRequest ? found : await getPull(ctx.gh, ctx.repo, found.number);
   const body = pull.body ?? "";
+  if (routes.length === 0 && !body.includes("<!-- globalhost-routes:")) return;
   const next = withRoutesMarker(body, routes);
   if (next !== body.replace(/\s+$/, "")) await ctx.gh.request("PATCH", `/repos/${ctx.repo}/pulls/${pull.number}`, { body: next });
 }

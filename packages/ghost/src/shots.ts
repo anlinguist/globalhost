@@ -156,7 +156,8 @@ export class PreviewShots {
     const bucket = this.buckets.get(repoId);
     if (!bucket || !BUCKET.test(bucket) || !REPO_ID.test(repoId)) return null;
     if (!Number.isInteger(pr) || pr < 1 || pr > 9_999_999) return null;
-    if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) return null;
+    // The MCP server's structured item carries the head's first 12 hex (the bucket path's own sha12); a full SHA works too.
+    if (typeof headSha !== "string" || !/^(?:[0-9a-f]{12}|[0-9a-f]{40})$/.test(headSha)) return null;
     const sha12 = headSha.slice(0, 12);
     const body = await this.get(objectUrl(bucket, pr, sha12, "results.json"), RESULTS_MAX_BYTES);
     if (!body) return null;

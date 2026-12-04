@@ -332,12 +332,27 @@ describe("the preview comment", () => {
     expect(calls.filter((c) => c.includes("-X DELETE"))).toEqual(["api -X DELETE repos/o/r/issues/comments/700", "api -X DELETE repos/o/r/issues/comments/701"]);
     expect(calls.some((c) => c.includes("PATCH"))).toBe(false);
     // Only the bot's own marked comments are listed for deletion.
-    expect(calls.find((c) => c.includes("--paginate"))).toContain('.user.login == "github-actions[bot]" and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))');
+    expect(calls.find((c) => c.includes("--paginate"))).toContain('.user.id == 41898282 and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))');
     const body = readFileSync(join(work, "body.md"), "utf8");
     expect(body.startsWith("<!-- globalhost-preview -->")).toBe(true);
     // The builder's route first, marked.
     expect(body.indexOf("`/learn` (this change)")).toBeGreaterThan(0);
     expect(body.indexOf("`/learn` (this change)")).toBeLessThan(body.indexOf("`/` |"));
+  });
+
+  it("deletes only github-actions[bot]'s own marked comments, by its user id, not by a login anyone can imitate", () => {
+    const filter = /--paginate \\\n\s+--jq '([^']+)'/.exec(COMMENT.body)?.[1];
+    expect(filter).toBeDefined();
+    const M = "<!-- globalhost-preview -->\nold";
+    const comments = [
+      { id: 1, user: { id: 41898282, login: "github-actions[bot]", type: "Bot" }, body: M },
+      { id: 2, user: { id: 666, login: "github-actions[bot]", type: "Bot" }, body: M },
+      { id: 3, user: { id: 47403803, login: "anlinguist", type: "User" }, body: M },
+      { id: 4, user: { id: 41898282, login: "github-actions[bot]", type: "Bot" }, body: "a CI note" },
+      { id: 5, user: { id: 41898282, login: "github-actions[bot]", type: "User" }, body: M },
+    ];
+    writeFileSync(join(work, "comments.json"), JSON.stringify(comments));
+    expect(execFileSync("jq", ["-r", filter!, join(work, "comments.json")], { encoding: "utf8" }).trim()).toBe("1");
   });
 
   it("posts nothing when the PR has moved past this head", () => {

@@ -417,7 +417,10 @@ describe("publish", () => {
     expect(body.match(/^<!-- globalhost-routes: .* -->$/gm)).toEqual(["<!-- globalhost-routes: /learn,/ -->"]);
   });
 
-  it("updates an existing PR's routes line before pushing, keeping the rest of its body", async () => {
+  it.each([
+    [["/dictionary"], "Refs #12.\n\nOwner's note.\n\n<!-- globalhost-routes: /dictionary -->"],
+    [undefined, "Refs #12.\n\nOwner's note."],
+  ])("updates an existing PR's routes line before pushing (routes %j), keeping the rest of its body", async (targetRoutes, want) => {
     const fx = gitFixture();
     const cloud = new FakeCloud();
     const owner = REPO.split("/")[0]!;
@@ -435,14 +438,14 @@ describe("publish", () => {
       issue: 12,
       issueTitle: "Make the button blue",
       config,
-      record: { ...r, report: { ...r.report!, targetRoutes: ["/dictionary"] } },
+      record: { ...r, report: { ...r.report!, ...(targetRoutes ? { targetRoutes } : {}) } },
       outDir,
       base: fx.baseClone(),
       log: () => undefined,
       remoteUrl: fx.remote,
     });
     const patch = cloud.calls.find((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/30`);
-    expect((patch?.body as { body: string }).body).toBe("Refs #12.\n\nOwner's note.\n\n<!-- globalhost-routes: /dictionary -->");
+    expect((patch?.body as { body: string }).body).toBe(want);
     expect(cloud.pulls).toEqual([]);
   });
 

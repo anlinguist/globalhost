@@ -351,7 +351,7 @@ jobs:
           new="$(gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F "body=@${RUNNER_TEMP}/body.md" --jq '.id')"
           if ! [[ "$new" =~ ^[1-9][0-9]*$ ]]; then echo "::error::posting the preview comment failed"; exit 1; fi
           gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))) | .id' \
+            --jq '.[] | select(.user.id == 41898282 and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))) | .id' \
             > "$RUNNER_TEMP/old-comments"
           while read -r old; do
             if [[ "$old" =~ ^[1-9][0-9]*$ ]] && [ "$old" != "$new" ]; then

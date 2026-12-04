@@ -100,7 +100,9 @@ describe("PreviewShots", () => {
     const b = bucket({});
     const p = new PreviewShots(BUCKETS, b.fetchImpl);
     expect(await p.find("202", 7, HEAD)).toBeNull();
-    for (const head of [undefined, 7, "abc", HEAD.toUpperCase(), `${HEAD}/../x`, "../".repeat(14)]) expect(await p.find("101", 7, head)).toBeNull();
+    for (const head of [undefined, 7, "abc", SHA12.slice(0, 11), `${SHA12}0`, SHA12.toUpperCase(), HEAD.toUpperCase(), `${HEAD}/../x`, `${SHA12.slice(0, 9)}../`, "../".repeat(14)]) {
+      expect(await p.find("101", 7, head)).toBeNull();
+    }
     for (const pr of [0, -1, 1.5, 10_000_000]) expect(await p.find("101", pr, HEAD)).toBeNull();
     expect(b.urls).toEqual([]);
   });
@@ -143,7 +145,7 @@ function prItem(o: { kind?: string; head?: string; body?: string } = {}): Record
     body: { text: o.body ?? "Implements the plan.", trusted: false, by: "bot" },
     labels: [],
     commentCount: 2,
-    pr: { headSha: o.head ?? HEAD, draft: true, merged: false, issueLabels: [], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: "pass", onHead: true, escalations: false }, ci: { total: 1, passed: 1, failing: 0, pending: 0 } },
+    pr: { headSha: o.head ?? SHA12, draft: true, merged: false, issueLabels: [], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: "pass", onHead: true, escalations: false }, ci: { total: 1, passed: 1, failing: 0, pending: 0 } },
   };
 }
 const answerWith = (item: () => Record<string, unknown>, text = "owner/pub-app#7") => (name: string): CallOutcome =>
