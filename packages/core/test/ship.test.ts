@@ -201,10 +201,23 @@ describe("evaluateMergePolicy", () => {
       expect(evaluateMergePolicy(input({ origin: "owner-labelled" })).action).toBe("merge");
     });
 
-    it("refuses closed, merged, draft and wrong-base PRs", () => {
+    it("a draft merges only on an owner's ship bound to the head, and says to mark it ready (ADR-0025 amendment)", () => {
+      expect(evaluateMergePolicy(input({}, { draft: true }))).toEqual({ action: "merge", code: "ok", clearLabel: false, viaApp: false, markReady: true });
+      expect(evaluateMergePolicy(input({}, { mergeableState: "draft" }))).toMatchObject({ action: "merge", markReady: true });
+      expect(evaluateMergePolicy(input())).not.toHaveProperty("markReady");
+      // Without a ship that counts, a draft is never marked ready: no label, a stranger's label, a stale or removed one.
+      expect(evaluateMergePolicy(input({}, { draft: true, labels: [] }))).toMatchObject({ action: "refuse", code: "no-ship-label" });
+      expect(evaluateMergePolicy(input({ ownerIds: [1] }, { draft: true }))).toMatchObject({ action: "refuse" });
+      expect(evaluateMergePolicy(input({ headPushedAt: undefined }, { draft: true }))).toMatchObject({ action: "refuse" });
+      // Every other condition still applies to a draft, checks included, before anything un-drafts it.
+      expect(evaluateMergePolicy(input({ checks: { state: "failure", failing: ["ci"], pending: [] } }, { draft: true }))).toMatchObject({ action: "refuse", code: "checks-failed" });
+      expect(evaluateMergePolicy(input({ checks: { state: "pending", failing: [], pending: ["ci"] } }, { draft: true }))).toMatchObject({ action: "wait" });
+      expect(evaluateMergePolicy(input({ paused: true }, { draft: true })).code).toBe("paused");
+    });
+
+    it("refuses closed, merged and wrong-base PRs", () => {
       expect(evaluateMergePolicy(input({}, { state: "closed" })).code).toBe("not-open");
       expect(evaluateMergePolicy(input({}, { merged: true })).code).toBe("not-open");
-      expect(evaluateMergePolicy(input({}, { draft: true })).code).toBe("draft");
       expect(evaluateMergePolicy(input({}, { baseRef: "release" })).code).toBe("wrong-base");
       expect(evaluateMergePolicy(input({}, { baseRepo: "other/repo" })).code).toBe("wrong-base");
     });

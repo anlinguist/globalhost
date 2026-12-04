@@ -67,7 +67,18 @@ export interface ItemPr {
    * `globalhost/merge-decision`): `gate` is that gate (from its newest run), and `gateReason` the merge App's words
    * when it refused (the bot's text, shown as such); null from a server that doesn't report it, or when it hasn't run.
    */
-  ci: { total: number; passed: number; failing: number; pending: number; failingNames: Text | null; gate: ShipGate | null; gateReason: Text | null };
+  ci: {
+    total: number;
+    passed: number;
+    failing: number;
+    pending: number;
+    failingNames: Text | null;
+    /** Passed as neutral: a report-only check's finding (globalhost/tests-first), shown as a note, never as passing silently. */
+    notes: number;
+    noteNames: Text | null;
+    gate: ShipGate | null;
+    gateReason: Text | null;
+  };
   review: (Review & { body: Text }) | null;
 }
 
@@ -206,7 +217,7 @@ export function parseItem(v: unknown): Item | null {
         mergeable: nullable(p.mergeable, bool),
         previews: arr(p.previews ?? [], 20).map((u) => str(u, 300)),
         shares: arr(p.shares ?? [], 60).map((s) => str(s, 600)),
-        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
+        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), notes: ci.notes === undefined ? 0 : int(ci.notes, 10_000), noteNames: nullable(ci.noteNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
         review: nullable(p.review, (r) => ({ ...review(r), body: text(obj(r).body, 8000) })),
       };
     });
@@ -312,8 +323,8 @@ const escalated = (s: Situation) => {
 };
 /**
  * The owner's ship can go ahead: a review of the head that isn't an escalation. A draft counts for a factory PR only: the
- * publisher opens every factory PR as a draft, and `ship` marks one ready for review itself before it hands out the
- * link (ADR-0025, 2026-12-04 amendment). Anyone else's draft stays a draft.
+ * publisher opens every factory PR as a draft, and the ship action marks it ready for review after the owner's ship, right
+ * before merging (ADR-0025, 2026-12-04 amendment). Anyone else's draft stays a draft.
  */
 const shippable = (s: Situation) => {
   const rv = onHead(s);
@@ -361,7 +372,7 @@ export const STATE_RULES: readonly Rule[] = [
   { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
   { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), rank: 5, primary: "fix_review" },
   { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), rank: 6, primary: "ship" },
-  // Someone else's draft with a passing review (a factory draft is shippable above: ship marks it ready).
+  // Someone else's draft with a passing review (a factory draft is shippable above: the ship action un-drafts it).
   { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), rank: 12, primary: null },
   { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), rank: 13, primary: null },
   { name: "pr-building", when: (s) => isPr(s) && (has(s, "factory:building") || has(s, "factory:build")), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },

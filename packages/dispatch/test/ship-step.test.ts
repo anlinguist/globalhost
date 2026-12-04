@@ -266,13 +266,56 @@ describe("ship: refusals (adversarial)", () => {
     await refused(scenario({ pause: { status: 200, body: '{"paused":false,"x":1}' } }), "pause-unknown", false);
   });
 
-  it("a draft and a conflict", async () => {
-    await refused(scenario({ draft: true }), "draft", false);
+  it("a conflict", async () => {
     await refused(scenario({ mergeable: false, mergeableState: "dirty" }), "conflict", false);
   });
 
   it("a PR the factory App didn't open", async () => {
     await refused(scenario({ author: STRANGER }), "not-factory-author", false);
+  });
+});
+
+describe("ship: a draft (ADR-0025, amended 2026-12-04)", () => {
+  it("an owner's ship of a draft: every check judged first, then the merge App marks it ready, then merges at the head", async () => {
+    const out = await run(await viaMcp({ draft: true }), { GLOBALHOST_REQUIRE_ATTESTATION: "true" });
+    expect(out.outcomes[0]).toMatchObject({ action: "merged" });
+    const paths = out.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`);
+    const ready = paths.indexOf("POST /graphql");
+    const merge = paths.findIndex((p) => p.endsWith("/merge"));
+    expect(ready).toBeGreaterThan(-1);
+    expect(ready).toBeLessThan(merge);
+    // The merge App's token (the broker's), the PR's node ID, nothing else.
+    const call = out.calls.find((c) => c.path === "/graphql")!;
+    expect((call.body as { variables: unknown }).variables).toEqual({ id: `PR_node_${12}` });
+    expect(out.merges).toHaveLength(1);
+  });
+
+  it("a draft without an owner's ship that counts is never marked ready", async () => {
+    for (const s of [scenario({ draft: true, labels: [] }), scenario({ draft: true, prEvents: [{ event: "labeled", actor: STRANGER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] })]) {
+      const out = await run(s);
+      expect(out.calls.some((c) => c.path === "/graphql")).toBe(false);
+      expect(out.merges).toEqual([]);
+    }
+  });
+
+  it("a draft whose checks failed or are still running is refused or waits, and stays a draft", async () => {
+    const failing = await run(scenario({ draft: true, statuses: [{ context: "external", state: "failure" }] }));
+    expect(failing.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+    expect(failing.calls.some((c) => c.path === "/graphql")).toBe(false);
+  });
+
+  it("if GitHub won't mark it ready (error, still a draft, a new head), nothing merges and the check says why", async () => {
+    for (const readyAnswer of [
+      { status: 403, body: { message: "Resource not accessible by integration" } },
+      { status: 200, body: { data: null, errors: [{ type: "FORBIDDEN" }] } },
+      { status: 200, body: { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: true, headRefOid: HEAD } } } } },
+      { status: 200, body: { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false, headRefOid: OLD } } } } },
+    ]) {
+      const out = await run(scenario({ draft: true, readyAnswer }));
+      expect(out.outcomes[0]).toMatchObject({ action: "merge-failed", code: "not-ready" });
+      expect(out.merges).toEqual([]);
+      expect(out.checks.at(-1)).toEqual(["completed", "failure"]);
+    }
   });
 });
 

@@ -645,7 +645,10 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
-    out.line(`CI on head: ${runs.length} check run(s): ${passed} passed, ${failing.length} not passing, ${pending} pending`);
+    // Neutral runs pass, but a report-only check's finding (globalhost/tests-first, ADR-0029) is said, not hidden.
+    const notes = runs.filter((c) => c.status === "completed" && c.conclusion === "neutral");
+    const noteText = notes.map((c) => `${c.name}: ${(c.output?.title ?? "neutral").slice(0, 120)}`).join("\n");
+    out.line(`CI on head: ${runs.length} check run(s): ${passed} passed${notes.length ? ` (${notes.length} with a note)` : ""}, ${failing.length} not passing, ${pending} pending`);
     if (gate) out.line(`Ship gate: ${GATE_TEXT[gate]}`);
     // The merge App's own words for why: trusted code wrote it, but it's shown as the bot's text, fenced.
     if (why) out.line(out.untrusted("merge-policy", why, 1000));
@@ -653,12 +656,18 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
     }
+    if (notes.length > 0) {
+      out.line("Passed with a note (report-only checks; names and titles come from workflows):");
+      out.line(out.untrusted("check-notes", noteText));
+    }
     sPr.ci = {
       total: runs.length,
       passed,
       failing: failing.length,
       pending,
       failingNames: failing.length ? out.sUntrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")) : null,
+      notes: notes.length,
+      noteNames: notes.length ? out.sUntrusted("check-notes", noteText) : null,
       gate,
       gateReason: why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null,
     };
@@ -805,7 +814,7 @@ const GATE_TEXT: Record<ShipGate, string> = {
  *     or after a branch update, else waiting (a stale run from before any ship, say while it was a draft);
  *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why; except on a draft
  *     without `factory:ship`, where it's waiting: the policy runs on every CI and review completion and refuses every
- *     draft first, but nobody has shipped yet, and `ship` marks a draft factory PR ready itself (ADR-0025 amendment);
+ *     draft first (older runs), but nobody has shipped yet: the ship action un-drafts it only on an owner's ship;
  *   - any other failure: waiting, or in progress with the ship label on.
  */
 export function shipGate(runs: readonly GateRun[], shipLabel: boolean, draft = false): { gate: ShipGate | null; why: string | null } {

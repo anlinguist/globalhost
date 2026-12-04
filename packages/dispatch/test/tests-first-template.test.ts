@@ -30,7 +30,7 @@ describe("globalhost-tests-first.yml template", () => {
     }
   });
 
-  it("doesn't re-run on ready_for_review: marking a draft ready changes no commit (ship does it, ADR-0025)", () => {
+  it("doesn't re-run on ready_for_review: marking a draft ready changes no commit (the ship action does it, ADR-0025)", () => {
     expect(workflow).toMatch(/\n {4}types: \[opened, synchronize, reopened\]\n/);
     expect(workflow).not.toMatch(/types: \[[^\]]*ready_for_review/);
   });

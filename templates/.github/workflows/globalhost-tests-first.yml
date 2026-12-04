@@ -15,7 +15,7 @@ name: globalhost-tests-first
 on:
   pull_request:
     # Not ready_for_review: it changes no commit, and the check already ran on the draft's head. Re-running it there
-    # only left the check pending while `ship` (which marks a draft factory PR ready, ADR-0025) waited on it.
+    # only re-runs the check after the ship action marks an owner-shipped draft ready, just before it merges (ADR-0025).
     types: [opened, synchronize, reopened]
 
 permissions: {}

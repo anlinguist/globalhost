@@ -100,7 +100,7 @@ describe("the inbox", () => {
     expect(sum(g.done)).toEqual(["52 Shipped", "8 Closed"]);
   });
 
-  it("never calls a PR ready to ship on a review of an older head; a factory draft is (ship marks it ready)", () => {
+  it("never calls a PR ready to ship on a review of an older head; a factory draft is (the ship action un-drafts it after the owner's ship)", () => {
     const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, forIssue: 1, issueLabels: [], review: null, reviewChecked: true };
     expect(classify({ ...base, reviewChecked: false })).toMatchObject({ group: "progress", chip: { label: "Not checked" } });
     expect(classify({ ...base, review: { verdict: "pass", onHead: false, escalations: false } }).chip.label).not.toBe("Ready to ship");

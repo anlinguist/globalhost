@@ -90,7 +90,7 @@ const TABLE: Row[] = [
   ["PR, review of an older head", pr(["factory:in-review"], STALE), "progress", "Re-reviewing", null],
   ["PR, changes asked", pr(["factory:in-review"], CHANGES), "needs", "Changes asked", "fix_review"],
   ["PR, passed", pr(["factory:in-review", "factory:planned"], PASS), "needs", "Ready to ship", "ship"],
-  // The publisher opens every factory PR as a draft; ship marks it ready itself (ADR-0025 amendment).
+  // The publisher opens every factory PR as a draft; the ship action un-drafts it after the owner's ship (ADR-0025 amendment).
   ["factory PR, passed but draft", pr([], PASS, { draft: true }), "needs", "Ready to ship", "ship"],
   ["stranger's PR, passed but draft", pr([], PASS, { draft: true, factoryPr: false }), "progress", "Draft", null],
   ["PR, fix round running", pr(["factory:fix-review"], CHANGES), "progress", "Fixing review", null],
@@ -235,6 +235,23 @@ describe("numu-know #57 and its PR #58 (the owner's report)", () => {
     expect(text).toContain("Needs approval");
     expect(text).not.toContain("Ship refused");
     expect(root.all().find((e) => e.tag === "button" && e.className === "btn primary")?.textContent).toBe("Ship…");
+  });
+
+  it("a neutral tests-first finding shows as a note on Checks, with its text in a fold, never as silently passing", () => {
+    const raw = clone(SAMPLE_ITEM);
+    Object.assign(raw.pr.ci, { notes: 1, noteNames: { text: "globalhost/tests-first: Finding: runner-changed (report-only)", trusted: false, by: "other" } });
+    const root = itemView(doc, parseItem(raw)!, { action: () => {} }) as FakeElement;
+    const text = root.all().map((e) => e.textContent);
+    expect(text).toContain("tests-first: 1 note");
+    expect(text).not.toContain("All passing");
+    expect(text).toContain("Check notes");
+    // Another check's note: counted, its (workflow-written) name kept out of the chip.
+    Object.assign(raw.pr.ci, { notes: 2, noteNames: { text: "evil<b>: x\nother: y", trusted: false, by: "other" } });
+    const two = (itemView(doc, parseItem(raw)!, { action: () => {} }) as FakeElement).all().map((e) => e.textContent);
+    expect(two).toContain("All passing, 2 notes");
+    // An older server sends no notes: all passing as before.
+    const old = clone(SAMPLE_ITEM);
+    expect((itemView(doc, parseItem(old)!, { action: () => {} }) as FakeElement).all().map((e) => e.textContent)).toContain("All passing");
   });
 });
 

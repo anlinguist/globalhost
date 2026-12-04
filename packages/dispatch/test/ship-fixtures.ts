@@ -74,6 +74,8 @@ export interface Scenario {
   state: string;
   merged: boolean;
   draft: boolean;
+  /** GitHub's answer to markPullRequestReadyForReview; default: ready, head unchanged. */
+  readyAnswer?: { status: number; body: unknown };
   mergeable: boolean | null;
   mergeableState: string;
   headSha: string;
@@ -198,6 +200,7 @@ export function fakeGitHub(s: Scenario) {
           title: "Add a thing",
           body: "Refs #7.",
           number: n,
+          node_id: `PR_node_${n}`,
           state: s.state,
           merged: s.merged,
           draft: s.draft,
@@ -220,6 +223,11 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === `${r}/rules/branches/main`) return json(s.rules);
     }
     if (method === "POST" && path === `${r}/check-runs`) return json({ id: ++checkId });
+    if (method === "POST" && path === "/graphql") {
+      const a = s.readyAnswer ?? { status: 200, body: { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false, headRefOid: s.headSha } } } } };
+      if (a.status === 200 && (a.body as { data?: { markPullRequestReadyForReview?: { pullRequest?: { isDraft?: boolean } } } }).data?.markPullRequestReadyForReview?.pullRequest?.isDraft === false) s.draft = false;
+      return json(a.body, a.status);
+    }
     if (method === "PATCH" && url.pathname.startsWith(`${r}/check-runs/`)) {
       return s.patchCheckStatus ? json({ message: "no" }, s.patchCheckStatus) : json({ id: Number(url.pathname.split("/").pop()) });
     }

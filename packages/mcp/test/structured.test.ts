@@ -295,6 +295,25 @@ describe("item", () => {
     expect(text).toMatch(/<untrusted source="merge-policy">\nRefused: The review escalated\./);
   });
 
+  it("a neutral report-only finding passes but is reported as a note, fenced as workflow text", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({
+            total_count: 2,
+            check_runs: [
+              { id: 1, name: "verify", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+              { id: 2, name: "globalhost/tests-first", status: "completed", conclusion: "neutral", app: { slug: "github-actions" }, output: { title: "Finding: runner-changed (report-only)", summary: "x" } },
+            ],
+          })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    const ci = (structured as { pr: { ci: Record<string, unknown> } }).pr.ci;
+    expect(ci).toMatchObject({ total: 2, passed: 2, failing: 0, notes: 1, noteNames: { trusted: false, text: "globalhost/tests-first: Finding: runner-changed (report-only)" } });
+    expect(text).toContain("2 passed (1 with a note)");
+    expect(text).toMatch(/<untrusted source="check-notes">\nglobalhost\/tests-first: Finding: runner-changed/);
+  });
+
   it("a draft nobody shipped: the policy's refusal of every draft reads as waiting, not as a refused ship", async () => {
     world.routes.unshift((url) =>
       url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`

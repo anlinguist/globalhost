@@ -40,8 +40,6 @@ let access: string;
 let mirror: () => Response;
 let writes: Array<{ method: string; path: string; body: { body?: string; labels?: string[] } }>;
 let s: Scenario;
-/** GitHub's answer to the GraphQL markPullRequestReadyForReview mutation. */
-let graphql: (body: { query?: string; variables?: Record<string, unknown> }) => Response;
 
 const pull = (over: Record<string, unknown> = {}) => ({
   number: 12,
@@ -55,7 +53,6 @@ const pull = (over: Record<string, unknown> = {}) => ({
   deletions: 3,
   changed_files: 4,
   html_url: `https://github.com/${REPO}/pull/12`,
-  node_id: "PR_kwDOfactory12",
   user: BOT,
   head: { ref: "factory/issue-7", sha: HEAD_SHA, repo: { full_name: REPO } },
   base: { ref: "main", repo: { full_name: REPO } },
@@ -76,11 +73,6 @@ beforeEach(async () => {
   world = makeWorld();
   mirror = () => jsonResp({ paused: false });
   writes = [];
-  // Marking ready flips the PR out of draft and keeps its head, as GitHub does.
-  graphql = () => {
-    s.pull = { ...s.pull, draft: false };
-    return jsonResp({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false, headRefOid: HEAD_SHA } } } });
-  };
   s = {
     pull: pull(),
     issue7: undefined,
@@ -98,7 +90,6 @@ beforeEach(async () => {
       if (url.origin !== "https://api.github.com" || method === "GET") return undefined;
       writes.push({ method, path: url.pathname, body: init.body ? JSON.parse(String(init.body)) : {} });
       if (method === "DELETE") return new Response(null, { status: 204 });
-      if (url.pathname === "/graphql") return graphql(JSON.parse(String(init.body)) as { query?: string; variables?: Record<string, unknown> });
       if (url.pathname.endsWith("/labels")) return jsonResp([{ name: SHIP_LABEL }]);
       if (url.pathname.endsWith("/comments")) return jsonResp({ id: 1 }, 201);
       return jsonResp({ message: "no" }, 404);
@@ -221,7 +212,7 @@ describe("ship: the tool only returns a link to the ship page", () => {
   it.each([
     ["a draft the factory didn't open (never marked ready)", () => (s.pull = pull({ draft: true, user: STRANGER })), "isn't a factory PR"],
     ["a draft from a non-factory branch", () => (s.pull = pull({ draft: true, head: { ref: "feature/x", sha: HEAD_SHA, repo: { full_name: REPO } } })), "isn't a factory PR"],
-    ["a draft with a failed check (not marked ready)", () => ((s.pull = pull({ draft: true })), (s.checkRuns = [...s.checkRuns, { id: 2, name: "ci", status: "completed", conclusion: "failure" }])), "didn't pass"],
+    ["a draft with a failed check", () => ((s.pull = pull({ draft: true })), (s.checkRuns = [...s.checkRuns, { id: 2, name: "ci", status: "completed", conclusion: "failure" }])), "didn't pass"],
     ["a non-factory branch", () => (s.pull = pull({ head: { ref: "feature/x", sha: HEAD_SHA, repo: { full_name: REPO } } })), "isn't a factory PR"],
     ["a fork's factory branch", () => (s.pull = pull({ head: { ref: "factory/issue-7", sha: HEAD_SHA, repo: { full_name: "drive-by/numu-know" } } })), "isn't a factory PR"],
     ["a PR the factory didn't open", () => (s.pull = pull({ user: STRANGER })), "isn't a factory PR"],
@@ -261,60 +252,21 @@ describe("ship: the tool only returns a link to the ship page", () => {
     expect(writes).toEqual([]);
   });
 
-  it("a draft factory PR: marks it ready for review as the owner (GraphQL, its node ID), then returns the link for the same head", async () => {
+  it("a draft factory PR: the same checks, a link for its head, and no GitHub write (the ship action un-drafts it)", async () => {
     s.pull = pull({ draft: true });
     const r = await askShip();
     expect(r.isError).toBe(false);
-    expect(r.text).toContain("marked ready for review");
+    expect(r.text).toContain("ship action marks it ready for review");
     expect(paramsOf(linkOf(r.text))).toMatchObject({ repo: REPO, pr: 12, sha: HEAD_SHA });
-    expect(writes).toHaveLength(1);
-    expect(writes[0]!.path).toBe("/graphql");
-    const body = writes[0]!.body as { query?: string; variables?: Record<string, unknown> };
-    expect(body.query).toContain("markPullRequestReadyForReview");
-    expect(body.variables).toEqual({ id: "PR_kwDOfactory12" });
-    // The owner's own token: a write as the owner.
-    const call = world.calls.find((c) => c.url === "https://api.github.com/graphql")!;
-    expect(call.auth).toBe(`Bearer ${GH_USER_TOKEN}`);
-  });
-
-  it("a draft factory PR marked ready ships through the page like any other (the confirmation never allows a draft)", async () => {
-    s.pull = pull({ draft: true });
-    const link = linkOf((await askShip()).text);
-    const r = await pageConfirm(link);
-    expect(r.done).toBe(true);
-    expect(writes.map((w) => w.path)).toEqual(["/graphql", `/repos/${REPO}/issues/12/comments`, `/repos/${REPO}/issues/12/labels`]);
-  });
-
-  it("a draft again by confirmation time (someone converted it back) is refused at the page", async () => {
-    s.pull = pull({ draft: true });
-    const link = linkOf((await askShip()).text);
-    s.pull = pull({ draft: true });
-    const r = await pageConfirm(link);
-    expect(r.done).toBe(false);
-    expect(r.message).toContain("draft");
-    expect(writes.map((w) => w.path)).toEqual(["/graphql"]);
-  });
-
-  it.each([
-    ["GitHub answers a GraphQL error", () => jsonResp({ data: null, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }), "didn't mark it ready"],
-    ["GitHub answers an HTTP error", () => jsonResp({ message: "no" }, 502), "didn't mark it ready"],
-    ["it's still a draft afterwards", () => jsonResp({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: true, headRefOid: HEAD_SHA } } } }), "still a draft"],
-    ["the head moved", () => jsonResp({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false, headRefOid: OLD_SHA } } } }), "new head"],
-  ])("a draft factory PR: no link when %s", async (_name, answer, text) => {
-    s.pull = pull({ draft: true });
-    graphql = answer;
-    const r = await askShip();
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain(text);
-    expect(r.text).not.toContain("ship.globalhost.ai/#");
-  });
-
-  it("a draft factory PR without a node ID is refused, not guessed at", async () => {
-    s.pull = { ...pull({ draft: true }), node_id: undefined };
-    const r = await askShip();
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("draft");
     expect(writes).toEqual([]);
+    expect(world.calls.some((c) => c.url.endsWith("/graphql"))).toBe(false);
+  });
+
+  it("a draft factory PR confirms on the page: the attestation and the label, still nothing that un-drafts it", async () => {
+    s.pull = pull({ draft: true });
+    const r = await pageConfirm(linkOf((await askShip()).text));
+    expect(r.done).toBe(true);
+    expect(writes.map((w) => w.path)).toEqual([`/repos/${REPO}/issues/12/comments`, `/repos/${REPO}/issues/12/labels`]);
   });
 
   it("refuses a stranger's issue even if a start label looks direct (not provable until verified live)", async () => {
