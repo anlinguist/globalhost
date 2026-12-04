@@ -736,4 +736,70 @@ describe("cost controls in the dispatch step (ADR-0032)", () => {
     // Nothing was published: no push, no PR, no label.
     expect(cloud.calls.filter((c) => c.method !== "GET" && !c.path.includes("/comments"))).toEqual([]);
   });
+
+  it("re-checks the kill switch just before publishing: a pause after the session ended still publishes nothing", async () => {
+    const cloud = new FakeCloud();
+    cloud.routes.set(`GET /repos/${REPO}`, { default_branch: "main", full_name: REPO, clone_url: `https://github.com/${REPO}.git`, private: false, owner: { login: "anlinguist", id: OWNER.id } });
+    cloud.routes.set(`GET /repos/${REPO}/issues/comments/556`, { id: 556, body: "Revise the plan", user: OWNER });
+    cloud.routes.set(`GET /repos/${REPO}/issues/12`, { title: "A plan" });
+    cloud.comments.push({ issue: 12, body: marker({ role: "planner", session: "sesn_plan", run: "r1", costUsd: 0.5 }) });
+    const session = { status: "idle" as "idle" | "running", costCents: 50, events: [{ type: "user.message" }, { type: "session.status_idle", stopReason: "end_turn" }] as { type: string; stopReason?: string }[] };
+    let cloned = 0;
+    const api = {
+      retrieveSession: async () => ({
+        id: "sesn_plan",
+        status: session.status,
+        costCents: session.costCents,
+        activeSeconds: 1,
+        agent: { id: "a", version: 1 },
+        environmentId: "e",
+        metadata: { globalhost_role: "planner", globalhost_repo: REPO, globalhost_issue: "12", globalhost_base: "2".repeat(40), globalhost_run: "r1", globalhost_model: "m" },
+      }),
+      setBudget: async () => undefined,
+      listEvents: async function* () {
+        yield* session.events;
+      },
+      // The turn finishes by itself: the switch is still off while the session runs.
+      sendMessage: async () => {
+        session.events.push({ type: "user.message" }, { type: "session.status_idle", stopReason: "end_turn" });
+        session.costCents = 70;
+      },
+      streamEvents: async () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) }),
+      interrupt: async () => {
+        throw new Error("no interrupt expected");
+      },
+      // The owner pauses while the harness collects outputs: after the session, before publishing.
+      listOutputFiles: async () => {
+        cloud.objects.set("globalhost-control/state.json", { body: '{"paused":true}', generation: 99 });
+        return [{ id: "f1", filename: "report.json", sizeBytes: 10, createdAt: new Date().toISOString() }];
+      },
+      downloadFile: async () => Buffer.from(JSON.stringify({ outcome: "done", summary: "a plan", acceptanceTests: [], checks: [], questions: [] })),
+    } as unknown as NonNullable<DispatchDeps["api"]>;
+    const cloneRepo = async () => {
+      cloned++;
+      const dir = mkdtempSync(join(tmpdir(), "kill-clone-"));
+      mkdirSync(join(dir, "repo.git"));
+      return { bareDir: join(dir, "repo.git"), bundlePath: join(dir, "repo.bundle"), baseSha: "2".repeat(40) };
+    };
+    const record = await dispatchStep({
+      ...deps(cloud, { ...env, GLOBALHOST_ACTION: "resume", GLOBALHOST_ROLE: "planner", GLOBALHOST_COMMENT: "556" }),
+      api,
+      cloneRepo,
+      stopPollMs: 5,
+    });
+    expect(record).toBeUndefined();
+    expect(cloned).toBe(1); // the resume's clone only; the publisher's never happened
+    expect(cloud.comments.at(-1)).toEqual({ issue: 12, body: expect.stringContaining("paused before this run's results were published") });
+    expect(read(cloud, SPEND())).toMatchObject({ usd: 0.2, reservations: [] });
+    expect(cloud.calls.filter((c) => c.method !== "GET" && !c.path.includes("/comments"))).toEqual([]);
+  });
+
+  it("with GLOBALHOST_GLOBAL_BUDGET=required, refuses before any hold when the owner's limits aren't readable", async () => {
+    const cloud = new FakeCloud();
+    await expect(dispatchStep({ ...deps(cloud, { ...env, GLOBALHOST_GLOBAL_BUDGET: "required" }), api: untouchable() })).rejects.toThrow("global budget is required");
+    expect(read(cloud, SPEND())).toBeUndefined();
+    const denied = new FakeCloud();
+    denied.failing.set("GET storage.googleapis.com/storage/v1/b/globalhost-control/o/budget%2Flimits.json", 403);
+    await expect(dispatchStep({ ...deps(denied, { ...env, GLOBALHOST_GLOBAL_BUDGET: "required" }), api: untouchable() })).rejects.toThrow("HTTP 403");
+  });
 });

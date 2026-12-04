@@ -35,7 +35,7 @@ import {
   type RunRecord,
 } from "@globalhost/runner";
 import { z } from "zod";
-import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, type AccessToken, type GlobalBudget } from "./gcp.js";
+import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, globalBudgetMode, type AccessToken, type GlobalBudget } from "./gcp.js";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { CommentSchema, GitHubClient, GitHubError, PUBLISH_PERMISSIONS, installationToken, latestMarker, listComments } from "./github.js";
 import { checkFixRound } from "./fix-review.js";
@@ -304,7 +304,7 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
   if (spent + config.limits.perRunUsd > config.limits.dailyUsd) {
     return refuse(target, dailyRefusal(spent, config.limits.dailyUsd));
   }
-  const globalBudget: GlobalBudget = await control.globalBudget();
+  const globalBudget: GlobalBudget = await control.globalBudget(globalBudgetMode(env));
   if (!globalBudget.enforced) log(`global budget: not enforced (${globalBudget.why})`);
 
   // Branch claim (PLAN P1-07): one builder per issue. An existing branch is steered through its PR.
@@ -485,6 +485,10 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     }
 
     const issueInfo = await reader.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ title: z.string() }));
+    // The kill switch, once more just before anything is pushed: a pause after the session ended still stops publishing.
+    if (await control.paused()) {
+      return refuse(target, "the factory was paused before this run's results were published, so nothing was published. Its cost is recorded and its outputs are archived. After `globalhost resume`, re-apply the label or comment again.");
+    }
     const base = await (deps.cloneRepo ?? createRepoBundle)(`https://github.com/${repo}.git`, config.git.defaultBranch, env.GITHUB_TOKEN);
     try {
       const { gh, token } = await writer();

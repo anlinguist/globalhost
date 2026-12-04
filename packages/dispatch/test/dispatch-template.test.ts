@@ -32,6 +32,11 @@ describe("globalhost.yml template", () => {
     expect(workflow.slice(0, workflow.indexOf("\njobs:\n"))).not.toContain("concurrency:");
   });
 
+  it("requires the global budget in the dispatch step, as a literal, not a repo variable (ADR-0032)", () => {
+    expect(job("dispatch")).toMatch(/\n {10}GLOBALHOST_GLOBAL_BUDGET: required\n/);
+    expect(workflow).not.toContain("vars.GLOBALHOST_GLOBAL_BUDGET");
+  });
+
   it("never interpolates event data into a shell step or checks out code", () => {
     for (const l of workflow.split("\n").filter((x) => /^\s+(-\s+)?run:/.test(x))) expect(l).not.toContain("${{");
     expect(workflow).not.toMatch(/actions\/checkout/);

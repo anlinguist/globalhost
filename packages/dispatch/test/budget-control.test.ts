@@ -3,7 +3,7 @@
 // on the global budget. Adversarial cases: concurrent starts, corrupt and unreadable ledgers, midnight, exact limits.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_GLOBAL_DAILY_USD, ShadowEntrySchema, type ShadowEntry } from "@globalhost/core";
-import { CONTROL_BUCKET, ControlPlane, GLOBAL_LIMITS_OBJECT, ObjectStore, globalDayObject, type DispatchGuard, type ReviewHead } from "../src/gcp.js";
+import { CONTROL_BUCKET, ControlPlane, GLOBAL_LIMITS_OBJECT, ObjectStore, globalBudgetMode, globalDayObject, type DispatchGuard, type ReviewHead } from "../src/gcp.js";
 import { FakeCloud, REPO } from "./fakes.js";
 
 const token = async () => "gcp-token";
@@ -148,6 +148,40 @@ describe("admitDispatchRun: per-repo concurrency", () => {
       put(yday, { usd: 30, reservations: [] }); // yesterday spent all of it
       expect(await control.admitDispatchRun(REPO, "a", 4, guard)).toMatchObject({ admitted: true, hold: { day: "2026-12-03" } });
     });
+  });
+});
+
+describe("GLOBALHOST_GLOBAL_BUDGET=required (set once the owner has run pulumi up)", () => {
+  const LIMITS = "GET storage.googleapis.com/storage/v1/b/globalhost-control/o/budget%2Flimits.json";
+
+  it("parses only unset, empty or exactly `required`; a typo throws rather than turning the check off", () => {
+    expect(globalBudgetMode({})).toBe("optional");
+    expect(globalBudgetMode({ GLOBALHOST_GLOBAL_BUDGET: "" })).toBe("optional");
+    expect(globalBudgetMode({ GLOBALHOST_GLOBAL_BUDGET: "required" })).toBe("required");
+    for (const v of ["Required", "true", "optional", "off", " required"]) expect(() => globalBudgetMode({ GLOBALHOST_GLOBAL_BUDGET: v })).toThrow();
+  });
+
+  it("refuses when the job can't read the limits (403), instead of skipping the check", async () => {
+    const { control, cloud } = setup();
+    cloud.failing.set(LIMITS, 403);
+    await expect(control.globalBudget("required")).rejects.toThrow(/required.*HTTP 403/);
+  });
+
+  it("refuses when the owner hasn't set the limits (no object), instead of applying the default", async () => {
+    const { control } = setup();
+    await expect(control.globalBudget("required")).rejects.toThrow("doesn't exist");
+  });
+
+  it.each([500, 503])("refuses on any other read error (HTTP %i)", async (status) => {
+    const { control, cloud } = setup();
+    cloud.failing.set(LIMITS, status);
+    await expect(control.globalBudget("required")).rejects.toThrow(`HTTP ${status}`);
+  });
+
+  it("applies the owner's limit when it's there", async () => {
+    const { control } = setup();
+    await control.setGlobalDailyUsd(40);
+    expect(await control.globalBudget("required")).toEqual({ enforced: true, dailyUsd: 40, source: "owner" });
   });
 });
 

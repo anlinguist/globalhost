@@ -455,6 +455,35 @@ describe("reviewStep: budgets", () => {
     expect(out.record).toMatchObject({ status: "budget_exhausted", overall: "escalate", costUsd: 0 });
     expect(s.logs).toContain("review: not run (global-budget)");
     expect(daily(s).reservations).toEqual([]);
+    // The posted reason names the factory-wide budget, not the PR's.
+    const body = s.cloud.reviews.at(-1)!.body;
+    expect(body).toContain("the factory's budget for today, across all repos, is used up");
+    expect(body).not.toContain("the PR's review budget");
+  });
+
+  it("names the PR's own budget when that's what refused", async () => {
+    const s = setup({ start: stubRun(output()).fn });
+    s.cloud.objects.set(`${CONTROL_BUCKET}/reviews/${REPO}/pr-${PR}.json`, {
+      body: JSON.stringify({ version: 1, reviewSpendUsd: 7, truncatedSpendUsd: 7, runs: [], reservations: [] }),
+      generation: 1,
+    });
+    await reviewStep(s.deps);
+    const body = s.cloud.reviews.at(-1)!.body;
+    expect(body).toContain("the PR's review budget (`limits.reviewPerPrUsd`) is used up");
+    expect(body).not.toContain("across all repos");
+  });
+
+  it("doesn't post a review the kill switch stopped: settles and archives it, leaves the claim open, no notification", async () => {
+    const run = stubRun(output(), { status: "failed", stopReason: "killed", costUsd: 0.4 });
+    const s = setup({ start: run.fn });
+    const out = await reviewStep(s.deps);
+    if (out.outcome !== "reviewed") throw new Error(out.outcome);
+    expect(out.posted).toBeNull();
+    expect(s.cloud.reviews).toEqual([]);
+    expect(s.logs).toContain("review: stopped by the kill switch; settled and archived, not posting");
+    expect(daily(s)).toMatchObject({ usd: 0.4, reservations: [] });
+    expect(archived(s)).toContain("review.json");
+    expect(claim(s)?.recordPath).toBeNull();
   });
 
   it("holds and settles a review on the global ledger, and hands startReview the kill switch", async () => {

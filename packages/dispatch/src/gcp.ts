@@ -315,6 +315,20 @@ export function globalDayObject(day: string): string {
  */
 export type GlobalBudget = { enforced: true; dailyUsd: number; source: "owner" | "default" } | { enforced: false; why: string };
 
+/** How a job treats the owner's global limits (globalBudgetMode). */
+export type GlobalBudgetMode = "optional" | "required";
+
+/**
+ * GLOBALHOST_GLOBAL_BUDGET: unset or empty is "optional", exactly "required" is required. Anything else throws, so a
+ * typo can't turn the check off.
+ */
+export function globalBudgetMode(env: { [key: string]: string | undefined }): GlobalBudgetMode {
+  const raw = env.GLOBALHOST_GLOBAL_BUDGET;
+  if (raw === undefined || raw === "") return "optional";
+  if (raw === "required") return "required";
+  throw new Error("GLOBALHOST_GLOBAL_BUDGET must be unset or `required`");
+}
+
 /** Per-repo admission limits for a planner or builder session (factory.yaml `limits`). */
 export interface DispatchGuard {
   dailyUsd: number;
@@ -529,18 +543,28 @@ export class ControlPlane {
     });
   }
 
-  /** The global budget that applies to this job (GlobalBudget). A corrupt limits object throws: fail closed. */
-  async globalBudget(): Promise<GlobalBudget> {
+  /**
+   * The global budget that applies to this job (GlobalBudget). A corrupt limits object throws: fail closed.
+   * `mode` "required" (GLOBALHOST_GLOBAL_BUDGET=required, set in the templates once the owner has run `pulumi up`)
+   * refuses on any failure to read the owner's limits: a 403, a missing object or any other error. "optional" (the
+   * variable unset) skips the check on a 403 only, so it stays inert before the grant, and applies the default when
+   * there is no object.
+   */
+  async globalBudget(mode: GlobalBudgetMode = "optional"): Promise<GlobalBudget> {
     let obj: Obj | null;
     try {
       obj = await this.store.read(CONTROL_BUCKET, GLOBAL_LIMITS_OBJECT);
     } catch (err) {
-      if (err instanceof GcsHttpError && err.status === 403) {
+      if (mode === "optional" && err instanceof GcsHttpError && err.status === 403) {
         return { enforced: false, why: "this job can't read the global limits yet (ADR-0032 owner steps)" };
       }
+      if (mode === "required") throw new Error(`the global budget is required, but gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} can't be read: ${(err as Error).message}`, { cause: err });
       throw err;
     }
-    if (!obj) return { enforced: true, dailyUsd: DEFAULT_GLOBAL_DAILY_USD, source: "default" };
+    if (!obj) {
+      if (mode === "required") throw new Error(`the global budget is required, but gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} doesn't exist; run \`globalhost budget set-global\``);
+      return { enforced: true, dailyUsd: DEFAULT_GLOBAL_DAILY_USD, source: "default" };
+    }
     const parsed = GlobalLimitsSchema.safeParse(parseJsonSafe(obj.body));
     if (!parsed.success) throw new Error(`gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} is not valid; fix it by hand or run \`globalhost budget set-global\``);
     return { enforced: true, dailyUsd: parsed.data.dailyUsd, source: "owner" };

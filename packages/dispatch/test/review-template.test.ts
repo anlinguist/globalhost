@@ -90,6 +90,11 @@ describe("globalhost-review.yml template", () => {
     expect(steps).toContain("GLOBALHOST_JOB_STARTED_AT: ${{ steps.started.outputs.at }}");
   });
 
+  it("requires the global budget in the review step, as a literal, not a repo variable (ADR-0032)", () => {
+    expect(job("review")).toMatch(/\n {10}GLOBALHOST_GLOBAL_BUDGET: required\n/);
+    expect(workflow).not.toContain("vars.GLOBALHOST_GLOBAL_BUDGET");
+  });
+
   it("uses the review's own GCP identity and Anthropic federation rule, never the dispatcher's", () => {
     const review = job("review");
     expect(review).toContain("workload_identity_provider: ${{ vars.GLOBALHOST_REVIEW_WIF_PROVIDER }}");

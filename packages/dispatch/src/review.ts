@@ -27,6 +27,7 @@ import {
   ReviewNotStartedError,
   ReviewRunError,
   ReviewRunSchema,
+  KILLED_STOP_REASON,
   anthropicClient,
   createReviewBundle,
   federationIdsFromEnv,
@@ -39,7 +40,7 @@ import {
   type ReviewRun,
 } from "@globalhost/runner";
 import { githubIdEnv, loadConfig, type DispatchDeps, type Env } from "./dispatch.js";
-import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, reviewArchivePrefix, reviewRecordPath, type GlobalBudget, type ReviewHead } from "./gcp.js";
+import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, reviewArchivePrefix, reviewRecordPath, globalBudgetMode, type GlobalBudget, type ReviewHead } from "./gcp.js";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { GitHubClient, GitHubError, REVIEW_PERMISSIONS, reviewInstallationToken } from "./github.js";
 import { notifyOwner, reviewNotification } from "./notify.js";
@@ -58,7 +59,7 @@ import {
   type Screenshots,
 } from "./review-inputs.js";
 import { clearFindingsOutsideDiff, scanReviewInputs } from "./review-harness.js";
-import { postReview, renderReviewBody } from "./review-post.js";
+import { postReview, renderReviewBody, type BudgetRefusal } from "./review-post.js";
 
 export interface ReviewDeps extends DispatchDeps {
   /**
@@ -240,7 +241,7 @@ export async function reviewStep(deps: ReviewDeps): Promise<ReviewStepResult> {
       return { outcome: "paused" };
     }
     // Read before claiming, so corrupt global limits fail here instead of stranding a claim (ADR-0032).
-    const globalBudget = await control.globalBudget();
+    const globalBudget = await control.globalBudget(globalBudgetMode(env));
     if (!globalBudget.enforced) log(`review: global budget not enforced (${globalBudget.why})`);
     // Mint the write token now: an unreadable App key or an App not installed on the repo fails here, before a
     // claim, reservation or session exists, instead of after a paid review that can't be posted.
@@ -358,6 +359,8 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   let primary: unknown;
   let taint: ReviewRecord["taint"] = { tainted: false, reasons: [] };
   let spec: ReviewSpecInputs = { steering: [], steeringIncomplete: false, editedOut: [] };
+  /** Which budget refused the review, for the posted reason's text. */
+  let budgetRefusal: BudgetRefusal | undefined;
 
   try {
     const reserved = await control.reserveReview(head, runId, {
@@ -366,7 +369,10 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
       dailyUsd: limits.dailyUsd,
       ...(c.globalBudget.enforced ? { globalDailyUsd: c.globalBudget.dailyUsd } : {}),
     });
-    if (!reserved.reserved) log(`review: not run (${reserved.reason})`);
+    if (!reserved.reserved) {
+      log(`review: not run (${reserved.reason})`);
+      if (reserved.reason !== "already-recorded") budgetRefusal = reserved.reason;
+    }
     if (!reserved.reserved && reserved.reason === "already-recorded") {
       settle = false;
       return { outcome: "already-recorded" };
@@ -580,13 +586,19 @@ async function runClaimed(c: ClaimedContext): Promise<ReviewStepResult> {
   }
   if (primary !== undefined) throw primary;
   if (!record) throw new Error("review: no record"); // unreachable: archived implies a record
+  if (run?.stopReason === KILLED_STOP_REASON) {
+    // Stopped by the kill switch (ADR-0032): settled and archived, but nothing goes on the PR, and the claim isn't
+    // completed, so a trigger after the stale window can review this head again.
+    log("review: stopped by the kill switch; settled and archived, not posting");
+    return { outcome: "reviewed", record, posted: null };
+  }
 
   if (!(await control.completeReviewClaim(head, runId))) {
     log("review: another run holds this SHA's claim now; not posting");
     return { outcome: "reviewed", record, posted: null };
   }
   const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${head.repo}/actions/runs/${need(env, "GITHUB_RUN_ID")}`;
-  const body = renderReviewBody({ record, summary: run?.output?.summary ?? null, outsideDiff, runUrl });
+  const body = renderReviewBody({ record, summary: run?.output?.summary ?? null, outsideDiff, runUrl, ...(budgetRefusal ? { budgetRefusal } : {}) });
   const posted = await postReview({ gh: await c.writer(), repo: head.repo, pr: target.pr, record, body, botLogin: c.botLogin });
   log(`review: posted review ${posted} (${record.overall})`);
   // Push notifications (ADR-0031): nothing unless GLOBALHOST_NOTIFY_URL is set.
