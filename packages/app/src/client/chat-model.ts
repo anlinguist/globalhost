@@ -80,7 +80,7 @@ export function confirmKindOf(tool: string): "ship" | "share" | null {
 }
 
 export const ERROR_TEXT: Record<string, string> = {
-  not_connected: "G.Host isn't connected to the factory. Connect below.",
+  not_connected: "G.Host isn't connected to the factory.",
   conversation_gone: "This chat ended (15 minutes idle, or the service restarted). Start a new one; nothing was lost from GitHub.",
   busy: "G.Host is still answering. Wait for it to finish.",
   awaiting_confirmation: "Answer the pending confirmation first.",
@@ -94,3 +94,99 @@ export const ERROR_TEXT: Record<string, string> = {
   offline: "You're offline.",
   access_expired: "Your Cloudflare Access session has ended. Reload to sign in.",
 };
+
+// ---- the screen's presentation rules, as data (chat.ts draws them) -------------------------------------------------
+
+/** What an error offers besides its text: start a new chat, put the last message back, reload, or connect. */
+export type ErrorAction = "new" | "retry" | "reload" | "connect" | null;
+
+export function errorAction(code: string): ErrorAction {
+  if (code === "conversation_gone" || code === "turn_cap" || code === "token_cap" || code === "session_cap") return "new";
+  if (code === "upstream" || code === "offline" || code === "budget_unreadable") return "retry";
+  if (code === "access_expired") return "reload";
+  if (code === "not_connected") return "connect";
+  return null;
+}
+
+/** Prompts the empty chat offers. Tapping one only fills the composer; the owner sends it. */
+export const SUGGESTIONS: readonly string[] = ["What needs me today?", "Which pull requests are ready to ship?", "How is the factory doing?"];
+
+const TOOL_NOUN: Record<string, string> = {
+  inbox: "the inbox",
+  item: "an item",
+  products: "your products",
+  status: "the factory's status",
+  ship: "the ship page",
+  share_preview: "the share page",
+};
+
+/** The one quiet line a tool call gets: "Checking the inbox" while it runs, "Checked the inbox" after. */
+export function toolLine(name: string, state: "running" | "done" | "failed"): string {
+  const noun = TOOL_NOUN[name];
+  if (name === "ship" || name === "share_preview") return state === "running" ? `Asking for ${noun}` : state === "done" ? `Asked for ${noun}` : `Couldn't get ${noun}`;
+  if (noun) return state === "running" ? `Checking ${noun}` : state === "done" ? `Checked ${noun}` : `Couldn't check ${noun}`;
+  return state === "running" ? `Running ${name}` : state === "done" ? `Ran ${name}` : `${name}: refused or failed`;
+}
+
+/** Characters that don't show, or reorder or fake what shows: controls, format (incl. bidi and zero-width), separators. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const SHORT_ESCAPE: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+
+/** Makes every invisible character visible: `\n`, `\r`, `\t`, or `\u{…}` in hex. */
+export function revealInvisible(s: string): string {
+  return s.replace(INVISIBLE, (c) => SHORT_ESCAPE[c] ?? `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}}`);
+}
+
+/**
+ * One argument's value for the confirm card, so what's shown is unambiguous: a string in double quotes (an empty or
+ * all-space value, or trailing spaces, can be seen) with `\` and `"` escaped and every invisible character revealed, so
+ * one value can't pose as several lines or hide reordered text; anything else as JSON, invisible characters revealed.
+ */
+export function showArg(v: unknown): string {
+  if (typeof v === "string") return `"${revealInvisible(v.replace(/\\/g, "\\\\").replace(/"/g, '\\"'))}"`;
+  return revealInvisible(JSON.stringify(v) ?? String(v));
+}
+
+/** The confirm card's rows: every argument, in the order the backend sent them, each value shown with showArg. */
+export function argRows(args: Record<string, unknown>): Array<{ key: string; value: string }> {
+  return Object.entries(args).map(([key, v]) => ({ key: revealInvisible(key), value: showArg(v) }));
+}
+
+/**
+ * Runs async tasks one after another. `onBusy(true)` when the first is queued, `onBusy(false)` once the last is done,
+ * whether tasks succeed or throw.
+ */
+export function serialRunner(onBusy: (busy: boolean) => void): (task: () => Promise<void>) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  let queued = 0;
+  return (task) => {
+    if (queued++ === 0) onBusy(true);
+    const run = tail
+      .then(task)
+      .catch(() => undefined)
+      .finally(() => {
+        if (--queued === 0) onBusy(false);
+      });
+    tail = run;
+    return run;
+  };
+}
+
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** The header's spend line: the day's spend against the cap once a turn has reported it, the cap alone before. */
+export function spendLine(s: { limitUsd: number; todayUsd?: number | null; sessionUsd?: number }): { text: string; high: boolean } {
+  if (typeof s.todayUsd === "number") return { text: `${usd(s.todayUsd)} of ${usd(s.limitUsd)} today`, high: s.limitUsd > 0 && s.todayUsd >= 0.8 * s.limitUsd };
+  if (typeof s.sessionUsd === "number") return { text: `${usd(s.sessionUsd)} this chat, ${usd(s.limitUsd)} a day`, high: false };
+  return { text: `Up to ${usd(s.limitUsd)} a day`, high: false };
+}
+
+/** Whether the log is close enough to the bottom that new content should keep it there. */
+export function nearBottom(scrollTop: number, scrollHeight: number, clientHeight: number, slack = 96): boolean {
+  return scrollHeight - (scrollTop + clientHeight) <= slack;
+}
+
+/** Whether the composer's text can be sent now. */
+export function canSend(text: string, busy: boolean, awaitingConfirm: boolean): boolean {
+  return !busy && !awaitingConfirm && text.trim().length > 0;
+}

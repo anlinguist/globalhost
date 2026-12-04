@@ -89,3 +89,7 @@ ADR-0003 had G.Host's chat on an API key in a Cloudflare Worker. ADR-0014 rules 
   - the federation rule;
   - the `app.globalhost.ai` Access application.
 - **The cost of an always-on agent:** the narrowed connector scopes. (The reconnect every 8 hours is gone; see the 2026-12-03 note.)
+
+## Amendment (2026-12-04): the Chat screen's text
+
+The owner, on the first Chat screen: it looked rough. G.Host's own text and each tool result now render the app's markdown subset (ADR-0030, amendment 2026-12-04), which makes no links, buttons, images or headings, so §6's rule holds: nothing G.Host writes or a tool returns is clickable, and a URL stays text. A tool result stays inside its labelled box, with fenced runs in their own "Not written by you" box within it. The confirm card lists the action and every argument exactly as sent. Suggested prompts only fill the composer. The only link in the chat is still the ship or share page button the app builds from the server-matched link.
