@@ -182,3 +182,35 @@ describe("safeLink", () => {
     }
   });
 });
+
+describe("trusted markdown", () => {
+  const tags = (el: FakeElement) => el.all().map((e) => e.tag);
+
+  it("renders headings, bullet lists, bold and code from the server's own text", () => {
+    const el = render("## anlinguist/numu-know\n- plan awaiting **approval**: issue anlinguist/numu-know#61\n  continued line\n- run `factory:build`\n\nA paragraph.", () => {});
+    expect(tags(el)).toEqual(expect.arrayContaining(["h2", "ul", "li", "strong", "code", "p", "button"]));
+    const lis = el.all().filter((e) => e.tag === "li");
+    expect(lis).toHaveLength(2);
+    expect(lis[0]!.textContent).toBe("plan awaiting approval: issue anlinguist/numu-know#61 continued line");
+    expect(el.all().find((e) => e.tag === "h2")!.textContent).toBe("anlinguist/numu-know");
+    expect(el.textContent).not.toContain("##");
+    expect(el.textContent).not.toContain("**");
+  });
+
+  it("never applies markdown inside a fenced block", () => {
+    const el = render(fence("## not a heading\n- not a list\n**not bold** `not code`"));
+    const box = el.all().find((e) => e.className === "untrusted")!;
+    expect(box.all().map((e) => e.tag).filter((t) => ["h2", "h3", "ul", "li", "strong", "code"].includes(t))).toEqual([]);
+    expect(box.textContent).toContain("## not a heading");
+  });
+
+  it("keeps HTML in headings, bullets, bold and code as text", () => {
+    for (const h of HOSTILE) {
+      const el = render(`## ${h}\n- **${h}**\n- \`${h}\``);
+      for (const e of el.all()) {
+        expect(["div", "h2", "h3", "ul", "li", "p", "strong", "code", "a", "button", "pre"]).toContain(e.tag);
+        for (const [name, value] of e.attrs) if (name === "href") expect(value).toMatch(/^https:\/\/(github\.com|[a-z0-9-]+\.globalhost\.ai)\//);
+      }
+    }
+  });
+});

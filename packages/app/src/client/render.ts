@@ -20,7 +20,7 @@ export interface MiniElement extends MiniNode {
   addEventListener(type: "click", listener: () => void): void;
 }
 export interface MiniDocument {
-  createElement(tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong"): MiniElement;
+  createElement(tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h2" | "h3" | "ul" | "li" | "code"): MiniElement;
   createTextNode(text: string): MiniNode;
 }
 
@@ -136,11 +136,13 @@ export interface RenderOptions {
   onRef?: (ref: ItemRef) => void;
 }
 
-/** One trusted run: plain text, with item references as buttons and allowlisted URLs as links. */
-function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): MiniElement {
-  const el = doc.createElement("div");
-  el.className = "tool-text";
+/**
+ * Inline content of one trusted line: allowlisted URLs as links, item references as buttons (with `onRef`), `**bold**`
+ * as <strong> and `` `code` `` as <code>. Everything else is text nodes; no markdown link syntax, images or HTML.
+ */
+function appendInline(doc: MiniDocument, el: MiniElement, text: string, opts: RenderOptions): void {
   const tokens: Array<{ at: number; end: number; node: () => MiniNode }> = [];
+  const free = (at: number, end: number) => !tokens.some((t) => at < t.end && end > t.at);
   for (const m of text.matchAll(LINK)) {
     const href = safeLink(m[0]);
     if (!href) continue;
@@ -161,7 +163,7 @@ function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): Mi
   if (opts.onRef) {
     const onRef = opts.onRef;
     for (const m of text.matchAll(REF)) {
-      if (tokens.some((t) => m.index < t.end && m.index + m[0].length > t.at)) continue;
+      if (!free(m.index, m.index + m[0].length)) continue;
       const ref: ItemRef = { repo: m[1]!, number: Number(m[2]) };
       tokens.push({
         at: m.index,
@@ -177,6 +179,21 @@ function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): Mi
       });
     }
   }
+  for (const [re, tag] of [[BOLD, "strong"], [CODE, "code"]] as const) {
+    for (const m of text.matchAll(re)) {
+      if (!free(m.index, m.index + m[0].length)) continue;
+      const inner = m[1]!;
+      tokens.push({
+        at: m.index,
+        end: m.index + m[0].length,
+        node: () => {
+          const e = doc.createElement(tag);
+          e.textContent = inner;
+          return e;
+        },
+      });
+    }
+  }
   tokens.sort((a, b) => a.at - b.at);
   let pos = 0;
   for (const t of tokens) {
@@ -186,6 +203,59 @@ function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): Mi
     pos = t.end;
   }
   if (pos < text.length) el.append(doc.createTextNode(text.slice(pos)));
+}
+
+const BOLD = /\*\*([^*\n]{1,200})\*\*/g;
+const CODE = /`([^`\n]{1,200})`/g;
+const HEADING = /^(#{1,6})\s+(.*)$/;
+const BULLET = /^\s*[-*]\s+(.*)$/;
+
+/**
+ * One trusted run, as the little markdown the MCP server writes: `#` headings, `-` bullets (consecutive bullets form
+ * one list; an indented line continues the item above), paragraphs, and inline links, references, bold and code.
+ */
+function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): MiniElement {
+  const el = doc.createElement("div");
+  el.className = "tool-text";
+  let list: MiniElement | null = null;
+  let item: MiniElement | null = null;
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") {
+      list = null;
+      item = null;
+      continue;
+    }
+    const h = HEADING.exec(line);
+    if (h) {
+      list = null;
+      item = null;
+      const e = doc.createElement(h[1]!.length <= 2 ? "h2" : "h3");
+      appendInline(doc, e, h[2]!, opts);
+      el.append(e);
+      continue;
+    }
+    const b = BULLET.exec(line);
+    if (b) {
+      if (list === null) {
+        list = doc.createElement("ul");
+        el.append(list);
+      }
+      item = doc.createElement("li");
+      appendInline(doc, item, b[1]!, opts);
+      list.append(item);
+      continue;
+    }
+    if (item !== null && /^\s/.test(line)) {
+      item.append(doc.createTextNode(" "));
+      appendInline(doc, item, line.trim(), opts);
+      continue;
+    }
+    list = null;
+    item = null;
+    const p = doc.createElement("p");
+    appendInline(doc, p, line, opts);
+    el.append(p);
+  }
   return el;
 }
 
