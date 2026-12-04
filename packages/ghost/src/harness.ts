@@ -309,8 +309,10 @@ export class Harness {
       }
       await this.close(oldest);
     }
+    let step = "agent";
     try {
       const { agent, environmentId } = await this.ensureAgent();
+      step = "session";
       const sessionId = await this.d.api.createSession({ agent, environmentId, budgetUsd, title: "G.Host chat", metadata: { globalhost_ghost: "1" } });
       const conv: Conversation = {
         id: convId,
@@ -332,8 +334,8 @@ export class Harness {
       this.convs.set(conv.id, conv);
       this.d.log("INFO", "session", { step: "create", outcome: "ok" });
       return conv;
-    } catch {
-      this.d.log("ERROR", "session", { step: "create", outcome: "error" });
+    } catch (e) {
+      this.d.log("ERROR", "session", { step: "create", outcome: "error", at: step, ...upstreamErrorFields(e) });
       sink({ type: "error", code: "upstream" });
       return undefined;
     }
@@ -586,4 +588,20 @@ export class Harness {
     this.d.log("INFO", "turn", { stop, owner: ownerTurn });
     sink({ type: "done", stop, sessionUsd: conv.costUsd, todayUsd, limitUsd: this.d.budget.limit });
   }
+}
+
+/** Safe, bounded fields from an upstream (Anthropic/GCP) error for the log: class, HTTP status, error type, request id
+ * and the first 300 characters of the provider's own message. Never includes prompt text or tool output. */
+export function upstreamErrorFields(e: unknown): Record<string, string | number> {
+  const o: Record<string, string | number> = {};
+  if (!(e instanceof Error)) return { error: typeof e };
+  o.error = e.name;
+  const r = e as Error & { status?: unknown; request_id?: unknown; requestID?: unknown; error?: { error?: { type?: unknown } } };
+  if (typeof r.status === "number") o.status = r.status;
+  const t = r.error?.error?.type;
+  if (typeof t === "string") o.type = t.slice(0, 80);
+  const id = r.request_id ?? r.requestID;
+  if (typeof id === "string") o.requestId = id.slice(0, 80);
+  o.detail = e.message.replace(/\s+/g, " ").slice(0, 300);
+  return o;
 }
