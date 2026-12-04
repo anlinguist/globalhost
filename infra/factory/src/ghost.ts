@@ -120,8 +120,18 @@ export function ghostLogExclusionFilter(): string {
   ].join(" AND ");
 }
 
+/**
+ * Repository ID → the product's preview-screenshot bucket (`<devProject>-previews`, previews.ts), for briefings' images
+ * (ADR-0024, amendment 2026-12-04). Those buckets are public-read by object already (the PR comment shows the same
+ * images), so this grants nothing: the backend (`GHOST_PREVIEW_BUCKETS`) and the app Worker (`GHOST_SHOT_BUCKETS`) read
+ * them by URL with no credential.
+ */
+export function ghostShotBuckets(previews: readonly { devProject: string; repo: { id: string } }[]): Record<string, string> {
+  return Object.fromEntries(previews.map((p) => [p.repo.id, `${p.devProject}-previews`]));
+}
+
 export interface GhostInputs {
-  config: { project: string; region: string; ghost: GhostConfig; bucketPrincipals: "service-account" | "both" | "per-repo" };
+  config: { project: string; region: string; ghost: GhostConfig; bucketPrincipals: "service-account" | "both" | "per-repo"; previews?: readonly { devProject: string; repo: { id: string } }[] };
   control: gcp.storage.Bucket;
   afterApis: pulumi.CustomResourceOptions;
   /** Required when on: owner emails and the Access team come from the `cloudflare` secret config. */
@@ -212,6 +222,7 @@ export function createGhost({ config, control, afterApis, access, appAud, ghostP
         { name: "GHOST_CONTROL_BUCKET", value: bucket },
         { name: "GHOST_DAILY_USD", value: String(config.ghost.limits.ghostDailyUsd) },
         { name: "GHOST_REPOS", value: JSON.stringify(p.repos) },
+        { name: "GHOST_PREVIEW_BUCKETS", value: JSON.stringify(ghostShotBuckets(config.previews ?? [])) },
         { name: "GHOST_CONNECTORS", value: JSON.stringify(config.ghost.connectors) },
         { name: "ANTHROPIC_ORGANIZATION_ID", value: p.anthropic.organizationId },
         { name: "ANTHROPIC_FEDERATION_RULE_ID", value: p.anthropic.federationRuleId },

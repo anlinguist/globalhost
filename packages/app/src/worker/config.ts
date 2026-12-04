@@ -37,6 +37,8 @@ export interface Env {
   GHOST_CHAT?: string;
   /** The globalhost-ghost Cloud Run URL (Pulumi output `ghostServiceUrl`). */
   GHOST_BACKEND_URL?: string;
+  /** `{"<repo id>": "<bucket>"}`: each product's public preview-screenshot bucket (src/worker/shots.ts). */
+  GHOST_SHOT_BUCKETS?: string;
 }
 
 export class ConfigError extends Error {

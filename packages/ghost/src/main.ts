@@ -15,6 +15,7 @@ import { Harness } from "./harness.js";
 import { jsonLogger as log } from "./log.js";
 import { Memory } from "./memory.js";
 import { createHandler } from "./server.js";
+import { PreviewShots } from "./shots.js";
 
 function main(): void {
   let cfg;
@@ -39,6 +40,7 @@ function main(): void {
     memory: new Memory(store, now),
     conversations: new Conversations(store, now),
     attachments,
+    shots: new PreviewShots(cfg.previewBuckets),
     log,
     now,
   });

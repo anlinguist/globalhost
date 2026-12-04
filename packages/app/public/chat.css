@@ -258,6 +258,30 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .chat-brief-more .btn { flex: 1 1 auto; min-height: 46px; }
 .chat-brief-mark { text-align: center; padding-top: 6px; }
 
+/* A briefing's preview screenshots: a row of phone-shaped thumbnails (top of the page), route under each. */
+.shot-strip {
+  display: flex; gap: 10px; margin: 2px -16px 0; padding: 2px 16px 6px; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scrollbar-width: none;
+}
+.shot-strip::-webkit-scrollbar { display: none; }
+.shot-item { flex: none; display: grid; gap: 6px; width: 112px; scroll-snap-align: start; }
+.shot {
+  display: block; width: 112px; height: 200px; padding: 0; border: 0; border-radius: 14px; overflow: hidden; cursor: zoom-in;
+  background: var(--sunk); box-shadow: 0 0 0 0.5px var(--line);
+}
+.shot:active { opacity: 0.85; }
+.shot-img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.shot-label { font-size: 12.5px; line-height: 1.3; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The screenshot viewer: full width, the page scrolls inside the sheet. */
+.viewer-sheet { height: calc(100dvh - env(safe-area-inset-top) - 12px); }
+.viewer-frame { grid-template-columns: minmax(0, 1fr); }
+.viewer-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52vw; font-family: inherit; }
+.viewer-count { font-size: 15px; color: var(--muted); }
+.viewer-img { display: block; width: 100%; height: auto; border-radius: 12px; background: var(--sunk); box-shadow: 0 0 0 0.5px var(--line); }
+.viewer-note { margin: 0; font-size: 13px; }
+.viewer-nav { position: sticky; bottom: 0; padding: 10px 0 2px; background: var(--ground); }
+
 @media (prefers-reduced-motion: reduce) {
   .chat-dots span, .chat-tool.running .chat-tool-label { animation: none; opacity: 1; }
   .chat-tool summary::before, .chat-send, .att-bar { transition: none; }

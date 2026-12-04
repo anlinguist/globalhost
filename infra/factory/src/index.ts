@@ -114,3 +114,5 @@ export const ghostServiceUrl = out.ghostServiceUrl;
 /** sa:globalhost-ghost: the identity the Anthropic Console federation rule for G.Host matches (ADR-0014). */
 export const ghostServiceAccount = out.ghostServiceAccount;
 export const ghostServiceAccountUniqueId = out.ghostServiceAccountUniqueId;
+/** Preview-screenshot buckets by repository ID: goes into packages/app/wrangler.jsonc GHOST_SHOT_BUCKETS. */
+export const ghostShotBuckets = out.ghostShotBuckets;

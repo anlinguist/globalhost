@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { DEFAULT_MODEL } from "@globalhost/roles";
+import { PreviewBucketsSchema } from "./shots.js";
 
 export class ConfigError extends Error {
   override name = "ConfigError";
@@ -75,6 +76,8 @@ export interface GhostConfig {
   model: string;
   limits: Limits;
   repos: readonly GhostRepo[];
+  /** Repository ID → its public preview-screenshot bucket (`GHOST_PREVIEW_BUCKETS`, from Pulumi's `previews`). */
+  previewBuckets: ReadonlyMap<string, string>;
   connectors: Connectors;
   /** The role's skill directory in the image (skills/ghost), inlined into the system prompt; empty: none. */
   skillDir: string | null;
@@ -175,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): GhostConfig {
     model: env.GHOST_MODEL ? field("GHOST_MODEL", z.string().regex(/^claude-[a-z0-9-]{1,60}$/)) : DEFAULT_MODEL,
     limits,
     repos,
+    previewBuckets: new Map(Object.entries(json(env, "GHOST_PREVIEW_BUCKETS", PreviewBucketsSchema, {}))),
     connectors: json(env, "GHOST_CONNECTORS", ConnectorsSchema, {}),
     skillDir,
   };

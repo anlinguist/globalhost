@@ -23,7 +23,7 @@ export interface MiniElement extends MiniNode {
 }
 export interface MiniDocument {
   createElement(
-    tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h1" | "h2" | "h3" | "ul" | "li" | "code" | "section" | "details" | "summary" | "dl" | "dt" | "dd" | "nav" | "ol" | "table" | "thead" | "tbody" | "tr" | "th" | "td",
+    tag: "div" | "span" | "p" | "pre" | "a" | "button" | "img" | "strong" | "h1" | "h2" | "h3" | "ul" | "li" | "code" | "section" | "details" | "summary" | "dl" | "dt" | "dd" | "nav" | "ol" | "table" | "thead" | "tbody" | "tr" | "th" | "td",
   ): MiniElement;
   createTextNode(text: string): MiniNode;
 }

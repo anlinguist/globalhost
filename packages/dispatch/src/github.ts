@@ -204,8 +204,9 @@ export const PullSchema = z.object({
   head: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
   base: z.object({ ref: z.string() }),
   html_url: z.string(),
+  body: z.string().nullable().optional(),
 });
-export type Pull = z.infer<typeof PullSchema>;
+export type Pull =z.infer<typeof PullSchema>;
 
 /** Pages of 100 that listComments and listNewestComments read (listNewestComments may read one more). */
 export const MAX_COMMENT_PAGES = 3;

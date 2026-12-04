@@ -45,7 +45,10 @@
     // G.Host chat (ADR-0024): "on" forwards /api/ghost/* to the globalhost-ghost service. Off until the owner has done
     // the steps in packages/ghost/README.md; then set this to "on" and GHOST_BACKEND_URL to Pulumi's `ghostServiceUrl`.
     "GHOST_CHAT": "on",
-    "GHOST_BACKEND_URL": "https://globalhost-ghost-ekprfglota-uc.a.run.app"
+    "GHOST_BACKEND_URL": "https://globalhost-ghost-ekprfglota-uc.a.run.app",
+    // Preview screenshots under briefings (/api/ghost/shot/*): GitHub repository ID -> the product's public screenshot
+    // bucket, `<devProject>-previews` (Pulumi output `ghostShotBuckets`). An ID not listed here serves nothing.
+    "GHOST_SHOT_BUCKETS": "{\"338675328\":\"numu-know-dev-previews\"}"
   },
   // The Worker's own log lines (fixed fields, no tokens or tool text) are kept. Invocation logs are off: their request
   // metadata would store each request's Access JWT, a bearer credential for this app.
