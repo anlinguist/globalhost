@@ -188,6 +188,9 @@ export const PullSchema = z.object({
   state: z.string(),
   draft: z.boolean().optional(),
   merged: z.boolean().optional(),
+  /** On the list endpoint: when a closed PR was merged and closed. */
+  merged_at: z.string().nullable().optional(),
+  closed_at: z.string().nullable().optional(),
   mergeable: z.boolean().nullable().optional(),
   html_url: z.string(),
   user: UserSchema.nullable(),
@@ -254,6 +257,11 @@ export class GitHubReader {
   /** Subrequest budget per tool call: Workers' free plan allows 50 per request. */
   private remaining = 40;
   private renewed = false;
+
+  /** Requests this reader may still make in this tool call. */
+  get remainingCalls(): number {
+    return Math.max(0, this.remaining);
+  }
 
   constructor(
     private token: string,

@@ -15,8 +15,8 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import { b64url, constantTimeEqual, fromB64url, randomToken, sha256b64url, utf8, type FetchLike, type LogEntry, type WebKey } from "./util.js";
 
-/** Tools the app's screens use (Inbox, Item, Actions, and status for the header). Everything else is refused here. */
-export const APP_TOOLS = ["inbox", "item", "status", "plan", "build", "steer", "ship", "share_preview", "revoke_share"] as const;
+/** Tools the app's screens use (Inbox, Item and its actions, status). Everything else is refused here (ADR-0030 §1). */
+export const APP_TOOLS = ["inbox", "item", "status", "plan", "build", "steer", "fix_review", "discard", "ship", "share_preview", "revoke_share"] as const;
 export type AppTool = (typeof APP_TOOLS)[number];
 export const isAppTool = (name: unknown): name is AppTool => typeof name === "string" && (APP_TOOLS as readonly string[]).includes(name);
 
@@ -75,7 +75,7 @@ interface Flow {
 export type DisconnectReason = "none" | "expired" | "revoked" | "uncertain" | "refresh_failed";
 
 export type CallOutcome =
-  | { kind: "ok"; text: string; isError: boolean }
+  | { kind: "ok"; text: string; isError: boolean; structured?: Record<string, unknown> }
   | { kind: "not_connected"; reason: DisconnectReason }
   | { kind: "upstream"; status?: number };
 
@@ -458,6 +458,10 @@ export class GrantLogic {
       .map((c) => c.text as string)
       .join("\n");
     this.deps.log({ event: "tool", tool: name, outcome: answer.result.isError ? "refused" : "ok" });
-    return { kind: "ok", text, isError: answer.result.isError === true };
+    // structuredContent (inbox and item, when asked): passed through as data; the browser validates it and shows every
+    // string in it as text. Anything but a plain object is dropped.
+    const sc: unknown = answer.result.structuredContent;
+    const structured = typeof sc === "object" && sc !== null && !Array.isArray(sc) ? (sc as Record<string, unknown>) : undefined;
+    return { kind: "ok", text, isError: answer.result.isError === true, ...(structured ? { structured } : {}) };
   }
 }

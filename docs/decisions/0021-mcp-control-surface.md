@@ -80,6 +80,7 @@ The trust gate only counts an approval whose GitHub `sender` is the owner, so th
    | `plan`, `build` | add `factory:plan` / `factory:build` | none |
    | `steer` | comment on a factory issue or PR (the redirect path) | none |
    | `discard` | close an issue or PR | none |
+   | `fix_review` | add `factory:fix-review` to a factory PR the factory reviewed at its head (added 2026-12-03, ADR-0027 §3, ADR-0030) | none |
    | `ship` | guarded merge (§6) | passkey, out of band |
 
    Pausing, budgets and new products are separate tools, reviewed when built. ADR-0023 covers new products.

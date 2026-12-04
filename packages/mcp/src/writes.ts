@@ -1,4 +1,4 @@
-// The write tools (ADR-0021 §4, P25-03): file_idea, plan, build, steer, discard. Each is one GitHub operation as
+// The write tools (ADR-0021 §4, P25-03): file_idea, plan, build, steer, discard, fix_review (ADR-0027 §3). Each is one GitHub operation as
 // the owner, through the globalhost-owner App, so GitHub records `performed_via_github_app` and the dispatcher
 // marks what follows as tainted (ADR-0015 §7): the trust gate still starts work, but nothing made this way is
 // ever L3-eligible.
@@ -10,15 +10,15 @@
 //   4. the repo is a product: it's in the owner's globalhost-owner installation repository list, and its
 //      default branch has a valid factory.yaml (reading the file alone isn't proof: public repos are readable);
 //   5. the target fits the tool: plan/build on open issues the owner or the bot opened, or that an owner put in the
-//      factory; steer/discard only on open factory issues or PRs; title and bodies defanged (no mentions or
-//      cross-repo references);
+//      factory; steer/discard only on open factory issues or PRs; fix_review only on an open factory PR whose current
+//      head the factory has reviewed; title and bodies defanged (no mentions or cross-repo references);
 //   6. the shared write budget (30 an hour, in the Durable Object, §8);
 //   7. exactly one GitHub write.
 // Results are fixed text with numbers only: nothing GitHub returns, and none of the input text, is echoed.
 import { isMachineRecord } from "@globalhost/core";
 import { z } from "zod";
-import { FACTORY_BRANCH, readFactoryYaml, type ProductInfo } from "./factory.js";
-import { GitHubReader, IssueSchema, PullSchema, TokenExpiredError } from "./github.js";
+import { FACTORY_BRANCH, latestReview, readFactoryYaml, type ProductInfo } from "./factory.js";
+import { GitHubReader, IssueSchema, PullSchema, ReviewSchema, TokenExpiredError } from "./github.js";
 import type { Ctx } from "./oauth.js";
 
 export const WRITES_PER_HOUR = 30;
@@ -41,6 +41,7 @@ export const WRITE_ARGS = {
   build: z.strictObject({ repo: repoArg, number: numberArg }),
   steer: z.strictObject({ repo: repoArg, number: numberArg, body: text(1, 8000).refine((t) => t.trim().length > 0, "empty") }),
   discard: z.strictObject({ repo: repoArg, number: numberArg }),
+  fix_review: z.strictObject({ repo: repoArg, number: numberArg }),
 } as const;
 export type WriteTool = keyof typeof WRITE_ARGS;
 export const isWriteTool = (name: string): name is WriteTool => Object.hasOwn(WRITE_ARGS, name);
@@ -94,6 +95,14 @@ export const WRITE_TOOLS = [
     description: "Close a factory issue or PR (as not planned). It can be reopened on GitHub.",
     inputSchema: { type: "object", properties: { repo: REPO_SCHEMA, number: NUMBER_SCHEMA }, required: ["repo", "number"], additionalProperties: false },
     annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+  },
+  {
+    name: "fix_review",
+    title: "Fix the review",
+    description:
+      "Add factory:fix-review to an open factory PR, so the builder makes one round on the findings of the factory's review of the PR's current head (ADR-0027). Refused for a PR the factory hasn't reviewed at its current head. The factory removes the label when the round ends.",
+    inputSchema: { type: "object", properties: { repo: REPO_SCHEMA, number: NUMBER_SCHEMA }, required: ["repo", "number"], additionalProperties: false },
+    annotations: { ...WRITE, idempotentHint: true },
   },
 ] as const;
 
@@ -219,13 +228,20 @@ async function openIssue(gh: GitHubReader, repo: string, number: number) {
   return issue;
 }
 
+/** An open PR from a same-repo factory/issue-<n> branch, opened by the factory's bot. */
+async function factoryPr(gh: GitHubReader, repo: string, number: number, botLogin: string): Promise<z.infer<typeof PullSchema>> {
+  const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);
+  const factory = FACTORY_BRANCH.test(pr.head.ref) && pr.head.repo?.full_name === repo && pr.user?.type === "Bot" && pr.user.login === botLogin;
+  if (!factory) throw new WriteRefused("not_factory", `${repo}#${number} isn't a factory PR.`);
+  if (pr.state !== "open") throw new WriteRefused("not_open", `${repo}#${number} isn't open.`);
+  return pr;
+}
+
 /** An open issue carrying a factory label, or an open PR from a same-repo factory/issue-<n> branch by the bot. */
 async function assertFactoryItem(gh: GitHubReader, repo: string, number: number, botLogin: string): Promise<"issue" | "pr"> {
   const issue = await openIssue(gh, repo, number);
   if (issue.pull_request) {
-    const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);
-    const factory = FACTORY_BRANCH.test(pr.head.ref) && pr.head.repo?.full_name === repo && pr.user?.type === "Bot" && pr.user.login === botLogin;
-    if (!factory) throw new WriteRefused("not_factory", `${repo}#${number} isn't a factory PR.`);
+    await factoryPr(gh, repo, number, botLogin);
     return "pr";
   }
   if (!labelNames(issue.labels).some((l) => FACTORY_ISSUE_LABELS.has(l))) {
@@ -283,6 +299,32 @@ export async function runWrite(ctx: Ctx, gh: GitHubReader, tool: WriteTool, args
       await spendWrite(ctx);
       await gh.send("PATCH", `/repos/${repo}/issues/${number}`, kind === "pr" ? { state: "closed" } : { state: "closed", state_reason: "not_planned" }, Ok);
       return `Closed ${kind === "pr" ? "PR" : "issue"} ${repo}#${number}. It can be reopened on GitHub.`;
+    }
+    case "fix_review": {
+      // ADR-0027 §3: the dispatcher checks all of this again with its own reads (and the review's archived record);
+      // refusing here saves the owner a label that would only come back off with a refusal comment.
+      const number = args.number as number;
+      const issue = await openIssue(gh, repo, number);
+      if (!issue.pull_request) throw new WriteRefused("not_pr", `${repo}#${number} is an issue; fix_review applies to factory PRs.`);
+      const pr = await factoryPr(gh, repo, number, ctx.cfg.botLogin);
+      if (labelNames(issue.labels).includes("factory:fix-review")) {
+        throw new WriteRefused("already_fixing", `${repo}#${number} already has factory:fix-review. Nothing was changed; if no fix round started, remove the label on GitHub and try again.`);
+      }
+      const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
+      const review = latestReview(reviews, ctx.cfg.botLogin);
+      if (!review) throw new WriteRefused("no_review", `${repo}#${number} has no factory review yet, so there are no findings to fix. Nothing was changed.`);
+      if (review.sha !== pr.head.sha) {
+        throw new WriteRefused(
+          "review_stale",
+          `The factory hasn't reviewed the current head of ${repo}#${number} yet; its last review is of an older commit. Nothing was changed; try again once the new review is posted.`,
+        );
+      }
+      if (review.verdict === "pass" && !review.escalations) {
+        throw new WriteRefused("review_passed", `The factory's review of ${repo}#${number} passed, so there's nothing to fix. Nothing was changed; steer it to ask for a change.`);
+      }
+      await spendWrite(ctx);
+      await gh.send("POST", `/repos/${repo}/issues/${number}/labels`, { labels: ["factory:fix-review"] }, z.array(Ok));
+      return `Added factory:fix-review to PR ${repo}#${number}. The builder makes one round on the review's findings if the factory accepts it, and the label comes off when that ends. ${TAINT_NOTE}`;
     }
   }
 }

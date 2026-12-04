@@ -60,6 +60,8 @@ export interface ReviewVerdict {
   sha: string;
   verdict: "pass" | "changes" | "escalate";
   escalations: boolean;
+  /** The review's text, as the bot posted it: show it only as untrusted (it can quote the diff). */
+  body: string;
 }
 
 /** The newest factory review (by the bot, with a valid marker and verdict line). Verdicts are a closed set. */
@@ -72,7 +74,7 @@ export function latestReview(reviews: readonly Review[], botLogin: string): Revi
     if (!v) continue;
     try {
       const marker = z.object({ sha: z.string() }).parse(JSON.parse(m[1]!));
-      return { sha: marker.sha, verdict: v[1] as ReviewVerdict["verdict"], escalations: r.body.includes("\n**Needs the owner:**\n") };
+      return { sha: marker.sha, verdict: v[1] as ReviewVerdict["verdict"], escalations: r.body.includes("\n**Needs the owner:**\n"), body: r.body };
     } catch {
       continue;
     }

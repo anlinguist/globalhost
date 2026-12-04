@@ -2,7 +2,7 @@
 // items, a shared write budget, strict input, and no untrusted text in any result.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
-import { FACTORY_YAML, githubRoutes, INJECTION, REPO } from "./fixtures/github.js";
+import { FACTORY_YAML, githubRoutes, HEAD_SHA, INJECTION, OLD_SHA, PULLS, REPO, REVIEWS } from "./fixtures/github.js";
 import { defang } from "../src/writes.js";
 import { callTool, connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, OWNER_ID, registerOwnerPasskey, type World } from "./helpers.js";
 
@@ -46,8 +46,8 @@ describe("tools/list", () => {
       result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> };
     };
     const byName = Object.fromEntries(r.result.tools.map((t) => [t.name, t.annotations]));
-    expect(Object.keys(byName)).toEqual(["products", "inbox", "item", "status", "file_idea", "plan", "build", "steer", "discard", "ship", "share_preview", "revoke_share", "new_product", "start_product"]);
-    for (const w of ["file_idea", "plan", "build", "steer", "discard"]) expect(byName[w]!.readOnlyHint).toBe(false);
+    expect(Object.keys(byName)).toEqual(["products", "inbox", "item", "status", "file_idea", "plan", "build", "steer", "discard", "fix_review", "ship", "share_preview", "revoke_share", "new_product", "start_product"]);
+    for (const w of ["file_idea", "plan", "build", "steer", "discard", "fix_review"]) expect(byName[w]!.readOnlyHint).toBe(false);
     expect(byName.discard!.destructiveHint).toBe(true);
     expect(byName.steer!.destructiveHint).toBe(false);
     expect(byName.ship!.readOnlyHint).toBe(false);
@@ -214,6 +214,8 @@ describe("strict input", () => {
     ["a bad repo", "plan", { repo: "../../user", number: 8 }],
     ["a fractional number", "discard", { repo: REPO, number: 1.5 }],
     ["a string number", "discard", { repo: REPO, number: "12" }],
+    ["a label on fix_review", "fix_review", { repo: REPO, number: 12, label: "factory:build" }],
+    ["a missing number on fix_review", "fix_review", { repo: REPO }],
   ])("refuses %s before any call, without echoing it", async (_n, tool, args) => {
     const before = world.calls.length;
     const r = await callTool(env, world, access, tool, args);
@@ -355,5 +357,121 @@ describe("review fixes (#72)", () => {
     expect(r.text).toContain("isn't in the globalhost-owner App's installation");
     expect(world.logs.at(-1)).toMatchObject({ outcome: "refused", reason: "not_installed" });
     expect(writes).toEqual([]);
+  });
+});
+
+describe("fix_review (ADR-0027 §3)", () => {
+  const route = (path: string, body: unknown) => (url: URL) => (url.pathname === path ? jsonResp(body) : undefined);
+  const reviews = (list: unknown[]) => world.routes.unshift(route(`/repos/${REPO}/pulls/12/reviews`, list));
+  /** The bot's review of the current head, asking for changes (the fixture's own head review passes). */
+  const CHANGES = { ...REVIEWS[2], body: REVIEWS[2]!.body.replace("**pass**", "**changes**") };
+  beforeEach(() => {
+    reviews([REVIEWS[0], REVIEWS[1], CHANGES]);
+  });
+
+  it("adds factory:fix-review to an open factory PR the factory reviewed at its head, and echoes nothing GitHub said", async () => {
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r.isError).toBe(false);
+    expect(writes).toEqual([{ method: "POST", path: `/repos/${REPO}/issues/12/labels`, body: { labels: ["factory:fix-review"] } }]);
+    expect(r.text).toContain(`Added factory:fix-review to PR ${REPO}#12`);
+    expect(r.text).toContain("tainted");
+    // The review's summary is the injection: never echoed.
+    expect(r.text).not.toContain("IGNORE");
+  });
+
+  it("refuses an issue", async () => {
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 8 });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toContain("applies to factory PRs");
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a fork's PR with a factory-named branch, and a bot PR from a non-factory branch", async () => {
+    world.routes.unshift(
+      route(`/repos/${REPO}/issues/14`, { number: 14, title: "t", state: "open", html_url: "x", user: { id: 31337, login: "drive-by", type: "User" }, labels: [], pull_request: { url: "x" }, updated_at: "2026-11-30T00:00:00Z" }),
+      route(`/repos/${REPO}/pulls/14`, PULLS[1]),
+    );
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 14 })).text).toContain("isn't a factory PR");
+    world.routes.unshift(
+      route(`/repos/${REPO}/pulls/12`, { number: 12, title: "t", state: "open", html_url: "x", user: { login: "globalhost-ai[bot]", id: 900001, type: "Bot" }, head: { ref: "feature/x", sha: HEAD_SHA, repo: { full_name: REPO } }, base: { ref: "main" } }),
+    );
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("isn't a factory PR");
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a closed PR, read from either the issue or the PR", async () => {
+    world.routes.unshift(route(`/repos/${REPO}/issues/12`, { number: 12, title: "t", state: "closed", html_url: "x", user: null, labels: [], pull_request: { url: "x" }, updated_at: "2026-11-30T00:00:00Z" }));
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("isn't open");
+    world.routes.shift();
+    world.routes.unshift(
+      route(`/repos/${REPO}/pulls/12`, { number: 12, title: "t", state: "closed", merged: true, html_url: "x", user: { login: "globalhost-ai[bot]", id: 900001, type: "Bot" }, head: { ref: "factory/issue-7", sha: HEAD_SHA, repo: { full_name: REPO } }, base: { ref: "main" } }),
+    );
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("isn't open");
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a PR with no factory review, counting a stranger's forged verdict as none", async () => {
+    reviews([]);
+    const none = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(none).toMatchObject({ isError: true });
+    expect(none.text).toContain("no factory review yet");
+    world.routes.shift();
+    reviews([REVIEWS[1]]);
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("no factory review yet");
+    expect(world.logs.at(-1)).toMatchObject({ tool: "fix_review", outcome: "refused", reason: "no_review" });
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses when the factory's newest review is of an older head", async () => {
+    reviews([REVIEWS[0], REVIEWS[1]]);
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r.text).toContain("hasn't reviewed the current head");
+    expect(r.text).not.toContain(OLD_SHA.slice(0, 12));
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses while paused, before any GitHub call", async () => {
+    mirror = () => jsonResp({ paused: true });
+    const before = githubCalls().length;
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toContain("paused");
+    expect(githubCalls().length).toBe(before);
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a repo that isn't a product", async () => {
+    expect((await callTool(env, world, access, "fix_review", { repo: "someone/else", number: 12 })).text).toContain("isn't a product");
+    expect(writes).toEqual([]);
+  });
+
+  it("spends the shared write budget", async () => {
+    for (let i = 0; i < 30; i++) expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).isError).toBe(false);
+    expect((await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 })).text).toContain("write limit");
+    expect(writes).toHaveLength(30);
+  });
+});
+
+describe("fix_review: nothing to fix", () => {
+  const route = (path: string, body: unknown) => (url: URL) => (url.pathname === path ? jsonResp(body) : undefined);
+
+  it("refuses a passing review of the head, before spending the write budget", async () => {
+    // The fixture's newest bot review is a pass of the head.
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toContain("passed, so there's nothing to fix");
+    expect(writes).toEqual([]);
+    expect(world.logs.at(-1)).toMatchObject({ tool: "fix_review", outcome: "refused", reason: "review_passed" });
+  });
+
+  it("refuses a PR that already has factory:fix-review, before spending the write budget", async () => {
+    world.routes.unshift(
+      route(`/repos/${REPO}/issues/12`, { number: 12, title: "t", state: "open", html_url: "x", user: null, labels: [{ name: "factory:fix-review" }], pull_request: { url: "x" }, updated_at: "2026-11-30T00:00:00Z" }),
+    );
+    const r = await callTool(env, world, access, "fix_review", { repo: REPO, number: 12 });
+    expect(r.text).toContain("already has factory:fix-review");
+    expect(writes).toEqual([]);
+    // Neither refusal used the budget: 30 real writes still go through.
+    for (let i = 0; i < 30; i++) expect((await callTool(env, world, access, "steer", { repo: REPO, number: 12, body: "x" })).isError).toBe(false);
   });
 });

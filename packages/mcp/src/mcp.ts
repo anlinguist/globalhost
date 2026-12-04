@@ -25,7 +25,7 @@ const rpcResult = (id: string | number, result: unknown) => json({ jsonrpc: "2.0
 
 // A test (protocol.test.ts) pins these lists to ALL_TOOLS: every tool in one of them, each write tool in WRITE_LIST.
 const READ_LIST = "products, inbox, item, status, new_product";
-const WRITE_LIST = "file_idea, plan, build, steer, discard, ship, share_preview, revoke_share, start_product";
+const WRITE_LIST = "file_idea, plan, build, steer, discard, fix_review, ship, share_preview, revoke_share, start_product";
 
 const INSTRUCTIONS = [
   `globalhost: the owner's software factory. Read tools: ${READ_LIST}.`,

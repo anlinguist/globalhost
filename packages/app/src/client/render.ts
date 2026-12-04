@@ -20,7 +20,9 @@ export interface MiniElement extends MiniNode {
   addEventListener(type: "click", listener: () => void): void;
 }
 export interface MiniDocument {
-  createElement(tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h2" | "h3" | "ul" | "li" | "code"): MiniElement;
+  createElement(
+    tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h1" | "h2" | "h3" | "ul" | "li" | "code" | "section" | "details" | "summary" | "dl" | "dt" | "dd",
+  ): MiniElement;
   createTextNode(text: string): MiniNode;
 }
 

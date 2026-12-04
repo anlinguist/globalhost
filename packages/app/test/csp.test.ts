@@ -67,7 +67,7 @@ describe("every response carries the headers", () => {
       ["405", await h.fetch("/api/connect")],
       ["404 api", await h.fetch("/api/nope")],
       ["callback page", await h.fetch("/oauth/callback?error=x")],
-      ["bad tool", await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name: "discard" }) })],
+      ["bad tool", await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name: "file_idea" }) })],
       ["misconfigured", await (await makeHarness({ ACCESS_AUD: "" })).fetch("/")],
     ];
     for (const [what, r] of cases) expectHeaders(r, what);
@@ -101,11 +101,27 @@ describe("the shell's own files", () => {
     expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">');
   });
 
-  it("the manifest is same-origin and installable", () => {
+  it("the manifest is same-origin and installable, with the PNG icons BRAND.md names", () => {
     const m = JSON.parse(read("public/manifest.webmanifest")) as Record<string, unknown>;
-    expect(m).toMatchObject({ display: "standalone", scope: "/", start_url: "/#/inbox", id: "/" });
-    for (const icon of m.icons as Array<{ src: string }>) expect(icon.src).toMatch(/^\/[a-z-]+\.svg$/);
+    expect(m).toMatchObject({ display: "standalone", scope: "/", start_url: "/#/inbox", id: "/", theme_color: "#14161F", background_color: "#14161F" });
+    const icons = m.icons as Array<{ src: string; sizes: string; type: string; purpose: string }>;
+    for (const icon of icons) expect(icon.src).toMatch(/^\/[a-z0-9-]+\.(svg|png)$/);
+    expect(icons.filter((i) => i.type === "image/png").map((i) => [i.src, i.sizes, i.purpose])).toEqual([
+      ["/icon-192.png", "192x192", "any"],
+      ["/icon-512.png", "512x512", "any"],
+      ["/icon-maskable-512.png", "512x512", "maskable"],
+    ]);
     expect(JSON.stringify(m)).not.toMatch(/https?:\/\//);
+  });
+
+  it("index.html names a PNG apple-touch icon (iOS ignores an SVG one) and the favicons", () => {
+    const html = read("public/index.html");
+    expect(html).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">');
+    expect(html).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+    expect(html).toContain('href="/favicon-32.png"');
+    expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes">');
+    expect(html).toMatch(/<meta name="theme-color" content="#F3F1EC" media="\(prefers-color-scheme: light\)">/);
+    expect(html).toMatch(/<meta name="theme-color" content="#14161F" media="\(prefers-color-scheme: dark\)">/);
   });
 
   it("the stylesheet loads no fonts, images or imports from anywhere", () => {
@@ -139,7 +155,7 @@ describe("the build", () => {
     expect(sw).not.toContain("__GHOST_");
     expect(sw).toMatch(/const BUILD_ID = "[0-9a-f]{16}";/);
     const shell = JSON.parse(/const SHELL = (\[.*\]);/.exec(sw)![1]!) as string[];
-    expect(shell).toEqual(expect.arrayContaining(["/", "/app.js", "/render.js", "/links.js", "/routes.js", "/api.js", "/styles.css", "/manifest.webmanifest", "/icon.svg"]));
+    expect(shell).toEqual(expect.arrayContaining(["/", "/app.js", "/render.js", "/links.js", "/routes.js", "/api.js", "/model.js", "/view.js", "/styles.css", "/manifest.webmanifest", "/icon.svg", "/apple-touch-icon.png", "/icon-192.png"]));
     expect(shell).not.toContain("/sw.js");
     expect(sw).not.toMatch(/^\s*(import|export)\b/m);
     // Never caches the API or the OAuth callback.
@@ -149,5 +165,26 @@ describe("the build", () => {
   it("ships the brand icons from docs/brand unchanged", () => {
     expect(dist("icon.svg")).toBe(readFileSync(new URL("../../docs/brand/g-host-icon.svg", pkg), "utf8"));
     expect(dist("favicon.svg")).toBe(readFileSync(new URL("../../docs/brand/favicon.svg", pkg), "utf8"));
+    expect(dist("mark-ink.svg")).toBe(readFileSync(new URL("../../docs/brand/g-host-mark.svg", pkg), "utf8"));
+    expect(dist("mark-paper.svg")).toBe(dist("mark-ink.svg").replace('fill="#14161F"', 'fill="#F3F1EC"'));
+    for (const f of ["mark-ink.svg", "mark-paper.svg"]) expect(dist(f)).not.toMatch(/<style|<script|href=/);
+  });
+
+  it("renders the PNG icons at their sizes, and a favicon.ico holding the 32px PNG", () => {
+    const bytes = (p: string) => readFileSync(new URL(`dist/public/${p}`, pkg));
+    const size = (p: string) => {
+      const b = bytes(p);
+      expect(b.subarray(0, 8).toString("hex"), p).toBe("89504e470d0a1a0a");
+      return [b.readUInt32BE(16), b.readUInt32BE(20)];
+    };
+    expect(size("icon-192.png")).toEqual([192, 192]);
+    expect(size("icon-512.png")).toEqual([512, 512]);
+    expect(size("icon-maskable-512.png")).toEqual([512, 512]);
+    expect(size("apple-touch-icon.png")).toEqual([180, 180]);
+    expect(size("favicon-32.png")).toEqual([32, 32]);
+    expect(size("favicon-dark-32.png")).toEqual([32, 32]);
+    const ico = bytes("favicon.ico");
+    expect([ico.readUInt16LE(0), ico.readUInt16LE(2), ico.readUInt16LE(4), ico.readUInt32LE(18)]).toEqual([0, 1, 1, 22]);
+    expect(ico.subarray(22).equals(bytes("favicon-32.png"))).toBe(true);
   });
 });
