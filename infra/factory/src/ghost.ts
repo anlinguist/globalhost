@@ -4,13 +4,13 @@
 //     matches its Google identity token, so no API key exists. Its only Google grants are below.
 //   - A KMS key that only it may use, sealing the owner's MCP grant, and the Secret Manager secret that holds the
 //     sealed grant (it adds versions and destroys old ones; nobody else is granted anything on it).
-//   - Object access in globalhost-control limited to `ghost/` (memory summaries) and `ghost-state/` (the usage ledger
-//     and the refresh lease), with lifecycle rules on both.
+//   - Object access in globalhost-control limited to `ghost/` (memory summaries, chat transcripts and attachments, all
+//     possibly private-product data) and `ghost-state/` (the usage ledger and the refresh lease), with lifecycle rules on both.
 //   - Once `ghost.image` is set: the Cloud Run service, public like the token broker because the app Worker can't
 //     mint Google ID tokens. It is its own gate: the owner's Access JWT, the app's Origin (packages/ghost access.ts).
 //     One instance at most, scale to zero, 4xx request logs excluded from ingestion.
 // The nightly and cleanup identities read the whole control bucket; while G.Host is on, their read grant gains a
-// condition leaving `ghost/` out, so private products' summaries are read by G.Host alone.
+// condition leaving `ghost/` out, so private products' summaries, chat transcripts and attachments are read by G.Host alone.
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import { z } from "zod";
@@ -23,7 +23,7 @@ export const GHOST_GRANT_SECRET = "globalhost-ghost-mcp-grant";
 export const GHOST_MEMORY_PREFIX = "ghost/";
 export const GHOST_STATE_PREFIX = "ghost-state/";
 export const GHOST_USAGE_PREFIX = "ghost-state/usage/";
-/** Memory is a cache rebuilt from GitHub: a summary untouched this long goes. */
+/** Everything under `ghost/` (memory summaries, chat transcripts, attachments) goes this long after its last write. */
 export const GHOST_MEMORY_RETENTION_DAYS = 90;
 /** Usage records are spend, kept as long as the factory's (SPEND_RETENTION_DAYS). */
 export const GHOST_USAGE_RETENTION_DAYS = 400;

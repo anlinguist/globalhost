@@ -48,7 +48,11 @@ async function start() {
       decideMemory: async () => "kept" as const,
       end: async () => true,
       sweep: async () => void calls.push("sweep"),
+      conversationList: async () => [],
+      history: async () => null,
+      deleteConversation: async () => "deleted" as const,
     },
+    attachments: { upload: async () => ({ ok: false as const, status: 415 as const, error: "unsupported_type" as const }), get: async () => null },
     log: silentLogger,
     now: () => NOW * 1000,
   });

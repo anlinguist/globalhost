@@ -138,6 +138,10 @@ export function toolDefinitions(connectors: Connectors): ToolDef[] {
 
 /** "*": the session has read data of a product the backend can't place, so it may write nowhere. */
 export const UNKNOWN = "*";
+/** Persisted with the taint set: the conversation includes files the owner attached (ADR-0024, 2026-12-04). */
+export const OWNER_ATTACHED = "owner-attached";
+/** The line a Confirm card carries for a public write in a conversation with attachments. */
+export const ATTACHMENT_WARNING = "This conversation includes your attachments. This posts to a public repo.";
 
 export class Directory {
   private readonly byName = new Map<string, GhostRepo>();
@@ -146,6 +150,9 @@ export class Directory {
   }
   get(name: string): GhostRepo | undefined {
     return this.byName.get(name.toLowerCase());
+  }
+  all(): GhostRepo[] {
+    return [...this.byName.values()];
   }
   privateRepos(): string[] {
     return [...this.byName.values()].filter((r) => r.visibility === "private").map((r) => r.name.toLowerCase());
@@ -157,7 +164,15 @@ export type Refusal = { ok: false; code: "unknown_repo" | "tainted" | "bad_args"
 /** The products whose data a session has read. Writes are checked against it. */
 export class Taint {
   private readonly repos = new Set<string>();
+  /** The owner attached a file in this conversation: its content may be anything, private data included. */
+  private attached = false;
+  /** Repos the owner named in their own typed text in this conversation (lowercased owner/name). */
+  private readonly named = new Set<string>();
   constructor(private readonly dir: Directory) {}
+
+  get ownerAttached(): boolean {
+    return this.attached;
+  }
 
   get size(): number {
     return this.repos.size;
@@ -165,8 +180,52 @@ export class Taint {
   has(repo: string): boolean {
     return this.repos.has(repo.toLowerCase());
   }
+  /** The private products read (and UNKNOWN). */
   list(): string[] {
     return [...this.repos].sort();
+  }
+  /** What a transcript keeps: list() plus OWNER_ATTACHED when set. */
+  saved(): string[] {
+    return this.attached ? [...this.list(), OWNER_ATTACHED] : this.list();
+  }
+
+  /** A message carried owner attachments. */
+  noteAttachments(): void {
+    this.attached = true;
+  }
+
+  /**
+   * The owner's own typed text (never model text, tool output or file content): each configured repo it names, as
+   * owner/name or by its bare name, may receive a public write despite attachments.
+   */
+  noteOwnerText(text: string): void {
+    const t = text.toLowerCase();
+    for (const r of this.dir.all()) {
+      const full = r.name.toLowerCase();
+      const short = full.split("/")[1]!;
+      if (t.includes(full) || containsWord(t, short)) this.named.add(full);
+    }
+  }
+
+  /** The Confirm card's warning for this write, if any. */
+  warningFor(repo: string): string | undefined {
+    const r = this.dir.get(repo);
+    return this.attached && r?.visibility === "public" ? ATTACHMENT_WARNING : undefined;
+  }
+
+  /**
+   * A resumed conversation's saved set (conversations.ts). An entry that no longer names a configured private product
+   * (the config changed, or the transcript is odd) becomes UNKNOWN: fail closed, no writes at all.
+   */
+  restore(saved: readonly string[]): void {
+    for (const s of saved) {
+      if (s === OWNER_ATTACHED) {
+        this.attached = true;
+        continue;
+      }
+      const r = s === UNKNOWN ? undefined : this.dir.get(s);
+      this.repos.add(r && r.visibility === "private" ? r.name.toLowerCase() : UNKNOWN);
+    }
   }
 
   /** Before a read: unconfigured repos aren't read at all. */
@@ -223,13 +282,34 @@ export class Taint {
   checkWrite(repo: string): { ok: true } | Refusal {
     const r = this.dir.get(repo);
     if (!r) return { ok: false, code: "unknown_repo", text: `${repo} isn't one of the products G.Host is configured for.` };
-    if (this.repos.size === 0) return { ok: true };
-    if (this.repos.size === 1 && this.repos.has(r.name.toLowerCase())) return { ok: true };
+    if (this.repos.size === 0 || (this.repos.size === 1 && this.repos.has(r.name.toLowerCase()))) return this.checkAttached(r);
     const why = this.repos.has(UNKNOWN)
       ? "this conversation has read data from a product G.Host can't place"
       : `this conversation has read private data from ${this.list().join(", ")}`;
     return { ok: false, code: "tainted", text: `Refused: ${why}, so it can write only to that one private product's repo. Start a new chat to act on ${r.name}.` };
   }
+
+  /** With owner attachments, a public repo gets a write only if the owner named it in their own text here. */
+  private checkAttached(r: GhostRepo): { ok: true } | Refusal {
+    if (!this.attached || r.visibility !== "public" || this.named.has(r.name.toLowerCase())) return { ok: true };
+    return {
+      ok: false,
+      code: "tainted",
+      text: `Refused: this conversation includes the owner's attachments, so it writes to a public repo only when the owner has named that repo (${r.name}) in their own message. Ask the owner.`,
+    };
+  }
+}
+
+/** `word` in `text` with no repo-name character on either side. */
+function containsWord(text: string, word: string): boolean {
+  const edge = /[a-z0-9._/-]/;
+  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + 1)) {
+    const before = at === 0 ? "" : text[at - 1]!;
+    const after = text[at + word.length] ?? "";
+    // A trailing "." ends a sentence, so it doesn't join the name.
+    if (!edge.test(before) && (after === "" || after === "." || !edge.test(after))) return true;
+  }
+  return false;
 }
 
 /** Every string under a `repo` key, at any depth (bounded). */
