@@ -42,6 +42,15 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/ship-page/**", "$TURBO_ROOT$/.github/workflows/ship-page.yml"]
     },
+    "@globalhost/app#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["src/**", "public/**", "scripts/**", "tsconfig*.json", "package.json", "$TURBO_ROOT$/docs/brand/**"],
+      "outputs": ["dist/**"]
+    },
+    "@globalhost/app#test": {
+      "dependsOn": ["^build", "build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/mcp/src/**", "$TURBO_ROOT$/packages/mcp/wrangler.jsonc", "$TURBO_ROOT$/docs/brand/**"]
+    },
     "@globalhost/assess#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/profiles/web-app/test/fixtures/**"]

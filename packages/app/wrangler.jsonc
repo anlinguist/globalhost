@@ -1,0 +1,49 @@
+// The G.Host app Worker (ADR-0030). The owner deploys it: `pnpm build` at the repo root, then
+// `npx wrangler@4.162.0 deploy` from this directory, only after Pulumi has created the app.globalhost.ai Access
+// application (`ghostApp: on`, infra/factory). No secrets or account IDs here: the two secrets are set with
+// `wrangler secret put` (README.md), and the account comes from the owner's Wrangler login.
+{
+  "$schema": "https://unpkg.com/wrangler@4.162.0/config-schema.json",
+  "name": "globalhost-app",
+  "main": "dist/worker/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // As for the MCP server: the custom domain makes the DNS record and certificate, and the more specific zone route
+  // beats the preview router's `*.globalhost.ai/*` route for this host.
+  "routes": [
+    { "pattern": "app.globalhost.ai", "custom_domain": true },
+    { "pattern": "app.globalhost.ai/*", "zone_name": "globalhost.ai" }
+  ],
+  // The shell's static files. run_worker_first: every request, assets included, passes the Worker's Access check and
+  // gets its headers (CSP, Trusted Types, Permissions-Policy) from the Worker.
+  "assets": {
+    "directory": "dist/public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "none",
+    "html_handling": "auto-trailing-slash"
+  },
+  // The one Durable Object that holds the app's MCP grant (sealed under GRANT_ENC_KEY). SQLite-backed: the free plan's kind.
+  "durable_objects": {
+    "bindings": [{ "name": "STATE", "class_name": "AppState" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AppState"] }],
+  // The MCP server Worker, called directly rather than over the public internet from inside the zone.
+  "services": [{ "binding": "MCP", "service": "globalhost-mcp" }],
+  "vars": {
+    "APP_ORIGIN": "https://app.globalhost.ai",
+    "MCP_ORIGIN": "https://mcp.globalhost.ai",
+    // This app's pre-registered client on the MCP server: the "ghost-app" entry in MCP_CLIENTS (packages/mcp/wrangler.jsonc),
+    // whose only redirect URI is https://app.globalhost.ai/oauth/callback.
+    "OAUTH_CLIENT_ID": "ghost-app",
+    // The Access team (ADR-0007).
+    "ACCESS_TEAM_DOMAIN": "broken-haze-4579.cloudflareaccess.com",
+    // The app.globalhost.ai Access application's AUD tag: the Pulumi output `ghostAppAccessAud` once `ghostApp: on` is
+    // applied. Until it's set, every request is refused with 403.
+    "ACCESS_AUD": ""
+  },
+  // The Worker's own log lines (fixed fields, no tokens or tool text) are kept. Invocation logs are off: their request
+  // metadata would store each request's Access JWT, a bearer credential for this app.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

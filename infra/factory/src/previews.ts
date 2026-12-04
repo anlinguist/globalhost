@@ -13,6 +13,7 @@ import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import * as tls from "@pulumi/tls";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
+import { createGhostAppAccess } from "./ghost-app.js";
 import { evalKeyForRouter, hopKeyForRouter, SHARE_CRON, SHARE_EVAL_LABEL, SHARES_KV_TITLE } from "./sharing.js";
 
 /** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
@@ -313,6 +314,7 @@ export function createPreviews({
     previews: pulumi.all(products.map((x) => x.outputs)),
     previewProjectNumbers: pulumi.all(products.map((x) => x.projectNumber)),
     previewSharesKvNamespaceId: edge?.sharing?.kvNamespaceId,
+    ghostAppAccessAud: edge?.ghostAppAud,
   };
 
   function createEdge(c: pulumi.Output<CloudflareConfig>) {
@@ -358,9 +360,9 @@ export function createPreviews({
       includes: [{ serviceToken: { tokenId: token.id } }],
     });
     // One application and one CI token for every preview host. With a second product, a product's screenshot
-    // token would open the other's previews too: give each product its own application and token then. The future
-    // app.globalhost.ai PWA must get its own application (a different AUD) so a preview's JWT can't be replayed
-    // there, and a route that excludes it from the Worker.
+    // token would open the other's previews too: give each product its own application and token then. The
+    // app.globalhost.ai PWA gets its own application (a different AUD) so a preview's JWT can't be replayed there
+    // (`ghostApp`, src/ghost-app.ts), and its Worker's more specific route takes the host from this Worker.
     const app = new cloudflare.ZeroTrustAccessApplication("previews", {
       accountId: c.accountId,
       name: "globalhost previews",
@@ -433,8 +435,11 @@ export function createPreviews({
       autoRedirectToIdentity: true,
       policies: [{ id: guestGate.id, precedence: 1 }],
     });
+    // The G.Host app (ADR-0030): its own application and AUD for app.<zone>, as the note above the previews' one asks.
+    const ghostApp = config.ghostApp === "on" ? createGhostAppAccess(c) : undefined;
     return {
       sharing,
+      ghostAppAud: ghostApp?.aud,
       aud: app.aud,
       guestAud: guestApp.aud,
       teamDomain: c.teamDomain,

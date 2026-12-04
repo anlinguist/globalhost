@@ -1,0 +1,87 @@
+# ADR-0030: The G.Host app shell holds its own MCP grant until the G.Host backend exists
+
+- Status: proposed
+- Date: 2026-12-03
+- Amends (once accepted): ADR-0024 §3–4 (for the shell, the grant lives in the app's own Worker, not the Cloud Run backend), PLAN Phase 3 ("Cloudflare Pages + Worker")
+- Builds: ADR-0021 (the MCP server and its client allowlist), ADR-0025 §4 and ADR-0026 §3 (the ship page confirms ships and shares), ADR-0016 (Access identities)
+
+## Context
+
+The owner wants requests and approvals to happen inside the G.Host app (2026-12-03). Approvals should show the `ship.globalhost.ai` page in an in-app sheet unless a later ADR decides otherwise. ADR-0024 puts the app behind a Cloud Run backend, `globalhost-ghost`, that holds the owner's MCP grant and runs the chat agent. That backend doesn't exist yet. The first slice of the app needs no agent: an inbox, an item view and the action buttons, all over the existing MCP tools.
+
+Three facts about the MCP server shape where the grant can live:
+
+- It rotates refresh tokens. It treats a rotated-out token coming back as theft: it revokes the grant and deletes the owner's GitHub sign-in (ADR-0021 §3, amended 2026-12-03), which cuts off Claude's connector too. A client that retries a refresh after a lost answer, or lets two requests refresh at once, would trigger that.
+- It keeps one live grant per client.
+- A browser `Origin` on `/mcp` is refused unless allowlisted, and `/mcp` sends no CORS headers.
+
+## Decision
+
+1. **A Worker at `app.globalhost.ai` (`packages/app`) serves the PWA and proxies the MCP tools.** The browser talks only to its own origin (`connect-src 'self'`). The Worker calls the MCP Worker through a service binding. The browser never sees an MCP or GitHub token.
+
+2. **The app is a pre-registered OAuth client, `ghost-app`,** added to `MCP_CLIENTS` the way ADR-0021 §2 provides. Its only redirect URI is `https://app.globalhost.ai/oauth/callback`. Connecting uses the MCP server's own GitHub sign-in and consent passkey, on `mcp.globalhost.ai`. The app's side uses PKCE (S256), a single-use state bound to a `__Host-` cookie in the browser that started it, the RFC 9207 `iss` check, and the resource indicator `https://mcp.globalhost.ai/mcp`. Its entry carries `max_grant_s: 28800`, a new optional per-client field: the MCP server ends the grant 8 hours after the code exchange, whatever its refreshes, and issues no access or refresh token that runs past that. Clients without the field (Claude's connector) keep the 7-day rolling refresh.
+
+3. **Until the G.Host backend exists, one Durable Object in the app Worker holds the grant.** This replaces ADR-0024 §4's Secret Manager and KMS for the shell only.
+   - The tokens are sealed with AES-256-GCM under the Worker secret `GRANT_ENC_KEY`, as the MCP Worker seals the GitHub tokens.
+   - **Refresh discipline:**
+     - token acquisition is serialized;
+     - the grant is marked in flight before a refresh goes out, and only a definite answer clears the mark;
+     - a lost or unreadable answer, or a mark found after an eviction, drops the grant: the owner reconnects rather than the app presenting the token again;
+     - a 401 from `/mcp` drops the grant without refreshing;
+     - the MCP server's own `slow_down` (sent before it reads the token) is the one retryable answer.
+   - **Lifetime:** the grant ends 8 hours after the consent, as ADR-0024 §4 first said. ADR-0024's 2026-12-03 note drops that cap for the G.Host backend, since the MCP server now renews the owner's GitHub token itself; the shell keeps it on purpose, because its grant sits in a Worker that only Access guards. Both sides enforce it: the app drops the grant at 8 hours from just before its code exchange, and the MCP server refuses any refresh at or past 8 hours from that exchange (`max_grant_s`, item 2). A grant the app drops early (a lost answer, a disconnect) isn't revoked at the server, which has no revocation endpoint for one client; it is left unused there and lapses at its 8-hour cap, so it can't keep the owner's GitHub sign-in alive past that.
+   - **Migration:** when the backend is built, it takes over the client ID and this Durable Object goes. The browser-facing API stays.
+
+4. **Cloudflare Access is the session.**
+   - Pulumi creates an `app.<zone>` Access application for the owner only, behind the flag `ghostApp` (default `off`). It has its own AUD, so a preview host's JWT, which travels next to untrusted code, can't be replayed here. It has no service token and no bypass.
+   - The Worker checks the JWT again on every path, static files included (`run_worker_first`): RS256 under the team's keys, issuer, this AUD and an owner email (a Worker secret, since the email stays out of the repo).
+   - Writes also need the app's own `Origin` and `Sec-Fetch-Site: same-origin`, as ADR-0024 §3 asks of the backend. The app has no session cookie of its own.
+
+5. **Untrusted text is data on screen too.** Every response carries these headers:
+   - **CSP:** `default-src 'none'`, scripts, styles and images from `'self'` only, no frames either way, `form-action` and `base-uri` `'none'`;
+   - **Trusted Types:** `require-trusted-types-for 'script'`, with one policy, `ghost-sw`, which allows only `/sw.js` for the service worker registration;
+   - **`Permissions-Policy`:** WebAuthn is off (`publickey-credentials-get=()`, `-create=()`).
+
+   No third-party scripts, fonts or images; the icons are the `docs/brand` files.
+
+   Tool text is parsed into trusted runs and `<untrusted>` blocks exactly as `packages/sanitize` writes them. A block is shown as plain text in a box marked "Not written by you", and nothing in it becomes a link or button. An unterminated or malformed fence makes the rest untrusted. Only the server's own text gets links, to GitHub and `*.globalhost.ai` over https.
+
+6. **Approvals happen on `ship.globalhost.ai`, opened from the app.**
+   - `ship` and `share_preview` return a link. The app accepts it only if:
+     - it comes from the trusted text;
+     - it is exactly the ship page's origin, with path `/` or `/share/` and a `v=1` fragment;
+     - it is the only such link in the answer.
+   - The sheet shows the server's text, then opens the link as a new top-level page. In the installed iOS app that is an in-app browser sheet.
+   - The app never runs a passkey ceremony itself:
+     - WebAuthn is off on its origin;
+     - the ship page refuses a cross-origin frame;
+     - the passkey's RP ID is `ship.globalhost.ai`.
+
+   ADR-0024 §5's related-origins passkey stays unbuilt. A later ADR decides whether the app gets one.
+
+7. **The service worker caches the shell only.** `/api` and `/oauth` responses are never cached, so no factory text stays on the device. Hooks are left for the notifications track:
+   - its `push` and `notificationclick` listeners go in `packages/app/src/sw/sw.ts`, the one service worker, at scope `/`;
+   - its subscribe page is served from `/notifications/` (a static file under `public/notifications/`, under the same CSP);
+   - its endpoints go under `/api/push/`, which the Worker reserves (404 until then).
+
+8. **Deployment follows the MCP Worker.** The owner deploys the Worker with Wrangler (`packages/app/wrangler.jsonc`), which handles its Durable Object migration and static assets. Pulumi manages the Access application. Nothing is applied or deployed by this change.
+
+## Consequences
+
+- **New identities**, in ARCHITECTURE §5.1:
+  - the `ghost-app` grant;
+  - the app Worker's secrets (`GRANT_ENC_KEY`, `OWNER_EMAILS`);
+  - the `app.<zone>` Access application.
+- **Connections:** the owner reconnects every 8 hours, and after any lost refresh answer, with one consent passkey (plus GitHub sign-in if the MCP server needs one). Connecting from a second device replaces the first device's grant, since there's one per client.
+- **Exposure while the shell is the client:** taking over the app Worker or its Durable Object (its storage plus `GRANT_ENC_KEY`) gets an MCP grant that lasts at most until 8 hours after the owner connected: the MCP server refuses refreshes past that, whoever presents them. That allows the MCP tools, never a ship or share without the ship passkey. The Cloudflare account already reaches the MCP Worker's own state, which is worth more.
+- **MCP server change:** the optional `max_grant_s` field in `MCP_CLIENTS` (item 2). It only shortens a client's grant; ADR-0021's other rules are unchanged.
+- **Cost:** $0 at this volume (Workers, one Durable Object, static assets).
+- **Owner setup:**
+  - `ghostApp: on`;
+  - the AUD into `wrangler.jsonc`;
+  - deploying the MCP Worker with the new client;
+  - two `wrangler secret put` commands;
+  - `wrangler deploy` (`packages/app/README.md`).
+- **Still open:**
+  - the PNG icons BRAND.md names (192, 512, maskable, apple-touch 180) need a rasterizer the repo doesn't have, so the manifest lists the SVG icon only. Check installability on iOS when deploying;
+  - whether Access lets the browser fetch the manifest and icons for installation, with `crossorigin="use-credentials"`, needs a live check.

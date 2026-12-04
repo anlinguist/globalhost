@@ -407,7 +407,7 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
     if (!CODE_SHAPE.test(code)) return refused("bad_code", "The code is invalid, expired or already used.");
     const resource = canonicalResource(ctx, f.get("resource"));
     if (resource === undefined) return refused("invalid_target", "The resource doesn't name this server.", "invalid_target");
-    const r = await ctx.state.redeemCode(code, { clientId, redirectUri: f.get("redirect_uri") ?? "", codeVerifier: f.get("code_verifier") ?? "", resource });
+    const r = await ctx.state.redeemCode(code, { clientId, redirectUri: f.get("redirect_uri") ?? "", codeVerifier: f.get("code_verifier") ?? "", resource, maxGrantS: client.max_grant_s ?? null });
     if (!r.ok) {
       revokeDropped(ctx, r.droppedGitHub);
       return refused(`code_${r.reason}`, "The code is invalid, expired, already used, or doesn't match this request.");

@@ -1,0 +1,14 @@
+{
+  "name": "G.Host",
+  "short_name": "G.Host",
+  "description": "The owner's globalhost factory: inbox, items and actions.",
+  "id": "/",
+  "start_url": "/#/inbox",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F3F1EC",
+  "theme_color": "#14161F",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

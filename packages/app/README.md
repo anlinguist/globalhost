@@ -1,0 +1,57 @@
+# packages/app: the G.Host app shell
+
+A minimal installable PWA at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): three screens over the MCP server's tools, no chat agent yet.
+
+- **Inbox**: the `inbox` tool. Item references in the server's own text open the item.
+- **Item**: the `item` tool. Text the owner didn't write is shown as plain text in a box marked "Not written by you".
+- **Actions**: `plan` and `build` on issues; `steer` on both; `ship`, `share_preview` and `revoke_share` on PRs. Every write asks first. `ship` and `share_preview` only return a link: the app opens it on `ship.globalhost.ai` in a new top-level page (an in-app browser sheet in the iOS PWA), where the owner checks it and confirms with the ship passkey. The app never runs a passkey ceremony; its `Permissions-Policy` turns WebAuthn off on this origin.
+
+```
+browser (PWA, same origin only) ──/api──▶ app Worker ──service binding──▶ MCP Worker ──▶ GitHub (as the owner)
+            ▲                               │  Access JWT (this app's AUD, owner email) on every request
+            └── Cloudflare Access ──────────┘  Durable Object: the app's MCP grant, sealed (GRANT_ENC_KEY)
+```
+
+## How it holds the grant
+
+The app is the pre-registered OAuth client `ghost-app` on the MCP server (ADR-0021 §2): no dynamic registration, one redirect URI, `https://app.globalhost.ai/oauth/callback`. Connecting goes through the MCP server's own pages (GitHub sign-in if needed, then its consent passkey), with PKCE (S256), a state bound to a `__Host-` cookie in the browser that started it, and the RFC 9207 `iss` check.
+
+The tokens never reach the browser. One Durable Object keeps them, sealed with AES-256-GCM. Each refresh token is presented at most once, because the MCP server treats a rotated-out one as theft and wipes the owner's GitHub sign-in. So:
+
+- token refreshes are serialized, and the grant is marked in flight before one goes out;
+- a lost answer drops the grant and asks the owner to reconnect, instead of retrying;
+- a 401 from `/mcp` drops the grant without refreshing.
+
+The grant ends 8 hours after connecting (ADR-0024 §4). The MCP server enforces the same cap (`max_grant_s: 28800` on the `ghost-app` entry), so a copy of the tokens can't be refreshed past it, and a grant the app drops early lapses at the server by then.
+
+## Files
+
+| Path | What |
+|---|---|
+| `src/worker/` | The Worker: Access check, `/api`, the OAuth callback, the Durable Object (`AppState`), the headers (CSP, Trusted Types, Permissions-Policy) |
+| `src/client/` | The browser modules, compiled to `dist/public/*.js` and served as-is (no bundler). `render.ts` turns tool text into DOM nodes with text only |
+| `src/sw/sw.ts` | The service worker: an offline copy of the shell; never caches `/api` or `/oauth` |
+| `public/` | `index.html`, `styles.css`, `manifest.webmanifest`. The icons come from `docs/brand/` at build time |
+| `scripts/build-assets.mjs` | Assembles `dist/public` and fills the service worker's build id and shell list |
+
+## Owner setup (not done yet)
+
+All of this is outward-facing, so the owner does it, in this order:
+
+1. **Access application:** `ghostApp: on` in `infra/factory` and `pulumi up` (`infra/factory/README.md`, "G.Host app"). Put the `ghostAppAccessAud` output into `ACCESS_AUD` in `wrangler.jsonc`.
+2. **MCP client:** deploy the MCP Worker with the `ghost-app` entry now in `MCP_CLIENTS` (`packages/mcp`: `pnpm build`, then `npx wrangler@4.162.0 deploy`).
+3. **Secrets**, from `packages/app` (each command prompts for its value):
+   ```
+   npx wrangler@4.162.0 secret put OWNER_EMAILS    # the Access owner email(s), comma-separated
+   npx wrangler@4.162.0 secret put GRANT_ENC_KEY   # 32 random bytes, base64: openssl rand -base64 32
+   ```
+4. **Deploy:** from the repo root run `pnpm i && pnpm build`, then from `packages/app` run `npx wrangler@4.162.0 deploy`. The custom domain creates the `app.globalhost.ai` record and certificate; the zone route `app.globalhost.ai/*` takes the host from the preview router.
+5. **Check:**
+   - `https://app.globalhost.ai/` asks for the Access login, then shows "Connect";
+   - a request without the Access cookie, for example `curl -sI https://app.globalhost.ai/`, gets Access's redirect, not the app;
+   - Connect shows the MCP consent page naming "G.Host app" and the `app.globalhost.ai` redirect host, then the inbox;
+   - `status` in Claude lists two grants, Claude and G.Host app;
+   - "Add to Home Screen" installs it.
+6. **Ship from the app:** Actions → Ship… → "Open the ship page" opens `ship.globalhost.ai` with the PR and commit. Confirm there with the ship passkey.
+
+To end the app's access at once: `/admin/revoke-all` on the MCP server (it revokes every client), or delete the Worker.
