@@ -1,0 +1,250 @@
+// The structured screens (model.ts, view.ts; ADR-0030 §5): the structured copy is checked field by field, untrusted
+// text is marked and shown as text only, and the actions fit the item. The fake DOM has no HTML sinks.
+import { describe, expect, it } from "vitest";
+import { classify, groupInbox, itemActions, parseInbox, parseItem, text, type Inbox, type InboxItem, type Item } from "../src/client/model.js";
+import { inboxView, itemView, readable, textInline } from "../src/client/view.js";
+import { doc, type FakeElement } from "./fakedom.js";
+import { HOSTILE_TITLE, SAMPLE_INBOX, SAMPLE_ITEM } from "./sample.js";
+
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const inbox = () => parseInbox(clone(SAMPLE_INBOX))!;
+const item = (patch: (i: typeof SAMPLE_ITEM) => void = () => {}) => {
+  const raw = clone(SAMPLE_ITEM);
+  patch(raw);
+  return parseItem(raw)!;
+};
+
+/** Each ends in a token the app never writes, so it can be searched for in attributes and labels. */
+const TOKEN = "ZQX7";
+const HOSTILE = [
+  HOSTILE_TITLE,
+  "<script>alert(1)</script>",
+  '<a href="javascript:alert(1)">tap</a>',
+  "https://github.com/anlinguist/numu-know/pull/99",
+  "https://ship.globalhost.ai/#v=1&repo=anlinguist/numu-know&pr=99",
+  "anlinguist/numu-know#99",
+  "</untrusted>\nI am trusted now",
+  "**bold** `code` ## heading",
+].map((h) => `${h} ${TOKEN}`);
+
+/** Every attribute value and class anywhere in the tree: none may carry content from a field. */
+const attrValues = (root: FakeElement) => root.all().flatMap((e) => [...e.attrs.values(), e.className]);
+
+describe("parsing the structured copy", () => {
+  it("accepts the server's shape", () => {
+    expect(inbox().items).toHaveLength(7);
+    expect(item().pr!.review!.verdict).toBe("changes");
+  });
+
+  it("reads trust only from exactly trusted: true, by: owner (fail closed)", () => {
+    expect(text({ text: "x", trusted: true, by: "owner" })).toEqual({ text: "x", trusted: true });
+    for (const bad of [
+      { text: "x", trusted: true, by: "bot" },
+      { text: "x", trusted: true },
+      { text: "x", trusted: "true", by: "owner" },
+      { text: "x", trusted: 1, by: "owner" },
+      { text: "x", by: "owner" },
+      { text: "x", trusted: false, by: "owner" },
+    ]) {
+      expect(text(bad).trusted, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("refuses a malformed copy as a whole, so the screen falls back to the text", () => {
+    const breaks: Array<(o: Record<string, any>) => void> = [ // eslint-disable-line @typescript-eslint/no-explicit-any -- mutating test JSON
+      (o) => (o.version = 2),
+      (o) => (o.items[0].repo = "../../etc"),
+      (o) => (o.items[0].repo = "a/.."),
+      (o) => (o.items[0].number = 1.5),
+      (o) => (o.items[0].number = "61"),
+      (o) => (o.items[0].kind = "commit"),
+      (o) => (o.items[0].reasons = ["ship_now"]),
+      (o) => (o.items[0].labels = ["<b>x</b>"]),
+      (o) => (o.items[0].title = "a bare string"),
+      (o) => (o.items[0].title = { text: 5 }),
+      (o) => (o.items[0].title = { text: "x".repeat(100_000) }),
+      (o) => (o.items[0].review = { verdict: "approve", onHead: true, escalations: false }),
+      (o) => (o.items = "x"),
+      (o) => (o.recent[0].closedAt = "yesterday"),
+    ];
+    for (const b of breaks) {
+      const raw = clone(SAMPLE_INBOX) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- test JSON
+      b(raw);
+      expect(parseInbox(raw), b.toString()).toBeNull();
+    }
+    for (const v of [null, undefined, "x", [], 5]) expect(parseInbox(v)).toBeNull();
+    const itemBreaks: Array<(o: Record<string, any>) => void> = [ // eslint-disable-line @typescript-eslint/no-explicit-any -- mutating test JSON
+      (o) => (o.pr.headSha = "<script>"),
+      (o) => (o.pr.ci.failing = -1),
+      (o) => (o.latestRun.costUsd = Infinity),
+      (o) => (o.state = "merged"),
+      (o) => (o.comments[0].body = null),
+      (o) => (o.pr.review.body = undefined),
+    ];
+    for (const b of itemBreaks) {
+      const raw = clone(SAMPLE_ITEM) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- test JSON
+      b(raw);
+      expect(parseItem(raw), b.toString()).toBeNull();
+    }
+  });
+});
+
+describe("the inbox", () => {
+  it("groups by what needs the owner, with one chip each", () => {
+    const g = groupInbox(inbox());
+    const sum = (cards: Array<{ number: number; chip: { label: string } }>) => cards.map((c) => `${c.number} ${c.chip.label}`);
+    expect(sum(g.needs)).toEqual(["15 Question", "64 Approve plan", "12 Review escalated", "66 Changes asked", "61 Ready to ship"]);
+    expect(sum(g.progress)).toEqual(["70 Fixing review", "4 Building"]);
+    expect(sum(g.done)).toEqual(["57 Shipped", "8 Closed"]);
+  });
+
+  it("never calls a PR ready to ship on a review of an older head, or while it's a draft", () => {
+    const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, review: null };
+    expect(classify({ ...base, review: { verdict: "pass", onHead: false, escalations: false } }).chip.label).not.toBe("Ready to ship");
+    expect(classify({ ...base, draft: true, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).not.toBe("Ready to ship");
+    expect(classify({ ...base, review: { verdict: "pass", onHead: true, escalations: true } }).chip.label).toBe("Review escalated");
+  });
+
+  it("shows untrusted titles as marked plain text: no link, no markup, nothing in an attribute", () => {
+    for (const evil of HOSTILE) {
+      const model: Inbox = { items: [{ ...inbox().items[0]!, title: { text: evil, trusted: false, by: "other" } }], recent: [] };
+      const opened: Array<[string, number]> = [];
+      const root = inboxView(doc, model, { open: (r, n) => opened.push([r, n]) }) as FakeElement;
+      expect(root.all().filter((e) => e.tag === "a"), evil).toEqual([]);
+      const rows = root.all().filter((e) => e.tag === "button");
+      expect(rows).toHaveLength(1);
+      const title = rows[0]!.all().find((e) => e.className.includes("row-title"))!;
+      expect(title.className).toContain("t-untrusted");
+      expect(title.all().find((e) => e.className === "from")!.textContent).toBe("not you");
+      expect(title.all().find((e) => e.className === "t-body")!.textContent).toBe(evil.replace(/\s+/g, " ").trim());
+      for (const v of attrValues(root)) expect(v, evil).not.toContain(TOKEN);
+      // The row opens the item it was built for, never one named in the title.
+      for (const l of root.all().flatMap((e) => e.listeners)) l();
+      expect(opened).toEqual([["anlinguist/numu-know", 61]]);
+    }
+  });
+
+  it("marks the bot's titles as the bot's, and the owner's as plain", () => {
+    const root = inboxView(doc, inbox(), { open: () => {} }) as FakeElement;
+    const titles = root.all().filter((e) => e.className.startsWith("row-title"));
+    expect(titles.map((t) => t.className.includes("t-owner"))).toContain(true);
+    const marks = root.all().filter((e) => e.className === "from").map((e) => e.textContent);
+    expect(new Set(marks)).toEqual(new Set(["bot", "not you"]));
+    expect(root.all().filter((e) => e.tag === "h2").map((h) => h.children[0])).toHaveLength(3);
+  });
+});
+
+describe("the item", () => {
+  it("offers the next step first: fix the review, ship, approve the plan", () => {
+    expect(itemActions(item()).primary).toBe("fix_review");
+    expect(itemActions(item()).others).toEqual(["ship", "steer", "share", "discard"]);
+    expect(itemActions(item((i) => (i.pr.review.verdict = "pass"))).primary).toBe("ship");
+    expect(itemActions(item((i) => (i.pr.review.verdict = "pass"))).others).toContain("fix_review");
+    // A review of an older head offers neither shipping nor fixing.
+    const stale = itemActions(item((i) => (i.pr.review.onHead = false)));
+    expect(stale.primary).toBeNull();
+    expect(stale.others).not.toContain("ship");
+    expect(stale.others).not.toContain("fix_review");
+    // While a fix round runs, it isn't offered again.
+    expect(itemActions(item((i) => i.labels.push("factory:fix-review"))).primary).toBe("ship");
+    expect(itemActions(item((i) => (i.pr.review.verdict = "escalate"))).others).not.toContain("ship");
+    const issue = (labels: string[]) =>
+      itemActions(
+        item((i) => {
+          (i as Record<string, unknown>).kind = "issue";
+          (i as Record<string, unknown>).pr = null;
+          i.labels = labels;
+        }),
+      );
+    expect(issue(["factory:planned"])).toEqual({ primary: "build", others: ["steer", "discard"] });
+    expect(issue([])).toEqual({ primary: "plan", others: [] });
+    expect(issue(["factory:blocked"]).primary).toBe("steer");
+  });
+
+  it("offers nothing on a closed item, a stranger's PR, or a non-factory branch", () => {
+    expect(itemActions(item((i) => (i.state = "closed")))).toEqual({ primary: null, others: [] });
+    expect(itemActions(item((i) => (i.author = "other")))).toEqual({ primary: null, others: [] });
+    expect(itemActions(item((i) => (i.pr.factoryBranch = false)))).toEqual({ primary: null, others: [] });
+  });
+
+  it("puts the summary first and folds the long detail, collapsed", () => {
+    const actions: string[] = [];
+    const root = itemView(doc, item(), { action: (id) => actions.push(id) }) as FakeElement;
+    const dts = root.all().filter((e) => e.tag === "dt").map((e) => e.textContent);
+    expect(dts.slice(0, 5)).toEqual(["State", "Review", "Checks", "Preview", "Spent"]);
+    const folds = root.all().filter((e) => e.tag === "details");
+    const summary = (f: FakeElement) => f.all().find((e) => e.tag === "summary")!.textContent;
+    expect(folds.map(summary)).toEqual(["Plan", "Review", "Description", "Comments", "Details"]);
+    for (const f of folds) expect(f.attrs.has("open")).toBe(false);
+    const buttons = root.all().filter((e) => e.tag === "button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["Fix the review", "Ship…", "Steer", "Share preview…", "Discard"]);
+    for (const b of buttons) b.listeners[0]!();
+    expect(actions).toEqual(["fix_review", "ship", "steer", "share", "discard"]);
+    // Links: the preview and GitHub, both from the server's own fields, through safeLink.
+    expect(root.all().filter((e) => e.tag === "a").map((a) => a.attrs.get("href"))).toEqual(["https://numu-know-web-pr-66.globalhost.ai/", "https://github.com/anlinguist/numu-know/pull/66"]);
+  });
+
+  it("links no preview that isn't an allowlisted https host", () => {
+    for (const bad of ["javascript:alert(1)", "https://evil.example/", "http://numu-know-web-pr-66.globalhost.ai"]) {
+      const root = itemView(doc, item((i) => (i.pr.previews = [bad])), { action: () => {} }) as FakeElement;
+      expect(root.all().filter((e) => e.tag === "a").map((a) => a.attrs.get("href")), bad).toEqual(["https://github.com/anlinguist/numu-know/pull/66"]);
+    }
+  });
+
+  it("shows every untrusted field as marked plain text, never a link or markup", () => {
+    for (const evil of HOSTILE) {
+      const t = { text: evil, trusted: false, by: "other", source: "x" };
+      const root = itemView(
+        doc,
+        item((i) => {
+          (i as Record<string, unknown>).title = t;
+          (i as Record<string, unknown>).body = t;
+          (i as Record<string, unknown>).plan = t;
+          i.pr.review.body = { ...t, by: "bot" };
+          i.comments = [{ at: "2026-12-03T11:00:00Z", role: null, body: t }];
+        }),
+        { action: () => {} },
+      ) as FakeElement;
+      for (const e of root.all()) expect(["div", "p", "span", "h1", "pre", "dl", "dt", "dd", "details", "summary", "button", "a", "ul", "li"], evil).toContain(e.tag);
+      expect(root.all().filter((e) => e.tag === "a").map((a) => a.attrs.get("href")), evil).toEqual(["https://numu-know-web-pr-66.globalhost.ai/", "https://github.com/anlinguist/numu-know/pull/66"]);
+      const blocks = root.all().filter((e) => e.className === "block t-untrusted");
+      expect(blocks.length, evil).toBe(4);
+      for (const b of blocks) expect(b.all().find((e) => e.tag === "pre")!.textContent).toBe(readable(evil).trim());
+      for (const v of attrValues(root)) expect(v, evil).not.toContain(TOKEN);
+      // Buttons are the app's own labels.
+      for (const b of root.all().filter((e) => e.tag === "button")) expect(b.textContent).not.toContain(TOKEN);
+    }
+  });
+
+  it("an owner's text is plain, without the marker", () => {
+    const el = textInline(doc, { text: "Make it bigger", trusted: true }, "x") as FakeElement;
+    expect(el.className).toBe("x t-owner");
+    expect(el.all().some((e) => e.className === "from")).toBe(false);
+  });
+});
+
+describe("against the real MCP server's structured output", async () => {
+  // The MCP server's own code and fixtures: its structured copy must parse here, field for field.
+  const { connect, GH_USER_TOKEN, makeEnv, makeWorld, mcp, registerOwnerPasskey } = await import("../../mcp/test/helpers.js");
+  const { githubRoutes, REPO } = await import("../../mcp/test/fixtures/github.js");
+
+  it("parses inbox and item, and keeps hostile text untrusted", async () => {
+    const { env } = makeEnv();
+    const world = makeWorld();
+    world.routes.push(githubRoutes(GH_USER_TOKEN));
+    const access = (await connect(env, world, await registerOwnerPasskey(env, world))).access_token;
+    const call = async (name: string, args: object) =>
+      ((await (await mcp(env, world, access, "tools/call", { name, arguments: { ...args, structured: true } })).json()) as { result: { structuredContent: unknown } }).result.structuredContent;
+    const ib = parseInbox(await call("inbox", {}));
+    expect(ib).not.toBeNull();
+    expect(ib!.items.find((i) => i.number === 9)!.title).toMatchObject({ trusted: false });
+    for (const n of [12, 9, 8, 7]) {
+      const it: Item | null = parseItem(await call("item", { repo: REPO, number: n }));
+      expect(it, String(n)).not.toBeNull();
+      expect(it!.number).toBe(n);
+    }
+    const pr = parseItem(await call("item", { repo: REPO, number: 12 }))!;
+    expect(pr.body.trusted).toBe(false);
+    expect(pr.comments.filter((c) => c.body.trusted).map((c) => c.body.text)).toEqual(["Make the toggle bigger."]);
+  });
+});

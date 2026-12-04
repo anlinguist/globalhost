@@ -137,6 +137,9 @@ importers:
       '@globalhost/sanitize':
         specifier: workspace:*
         version: link:../sanitize
+      '@resvg/resvg-wasm':
+        specifier: 2.6.2
+        version: 2.6.2
 
   packages/assess:
     dependencies:
@@ -754,6 +757,10 @@ packages:
 
   '@pulumi/tls@5.6.3':
     resolution: {integrity: sha512-glAX4KYmsEGOXPz7yFKcErSogfknYB/4h2/EdeVXifZGW8ic47HCjNI5zPHF4+0DcwmNdLGA7fm2qQz69wS9EA==}
+
+  '@resvg/resvg-wasm@2.6.2':
+    resolution: {integrity: sha512-FqALmHI8D4o6lk/LRWDnhw95z5eO+eAa6ORjVg09YRR7BkcM6oPHU9uyC0gtQG5vpFLvgpeU4+zEAz2H8APHNw==}
+    engines: {node: '>= 10'}
 
   '@rolldown/binding-android-arm-eabi@1.2.15':
     resolution: {integrity: sha512-aLcgK9gIJ3YRvrrtfSBbRa27F5WrpiTaPulnFpsHPxpUHgFlSgnU4854MHwoRGEBhfRJDWCS2WQ7lIjskE9Olw==}
@@ -3047,6 +3054,8 @@ snapshots:
       - supports-color
       - ts-node
       - typescript
+
+  '@resvg/resvg-wasm@2.6.2': {}
 
   '@rolldown/binding-android-arm-eabi@1.2.15':
     optional: true

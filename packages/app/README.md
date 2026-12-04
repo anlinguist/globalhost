@@ -1,11 +1,13 @@
 # packages/app: the G.Host app shell
 
-The owner's one installable app, at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): three screens over the MCP server's tools and a Notifications screen (ADR-0031), no chat agent yet.
+The owner's one installable app, at `app.globalhost.ai` (ADR-0030, PLAN Phase 3): an inbox, an item view with its actions, and Settings (the connection and push notifications, ADR-0031), over the MCP server's tools. No chat agent yet.
 
-- **Inbox**: the `inbox` tool. Item references in the server's own text open the item.
-- **Item**: the `item` tool. Text the owner didn't write is shown as plain text in a box marked "Not written by you".
-- **Actions**: `plan` and `build` on issues; `steer` on both; `ship`, `share_preview` and `revoke_share` on PRs. Every write asks first. `ship` and `share_preview` only return a link: the app opens it on `ship.globalhost.ai` in a new top-level page (an in-app browser sheet in the iOS PWA), where the owner checks it and confirms with the ship passkey. The app never runs a passkey ceremony; its `Permissions-Policy` turns WebAuthn off on this origin.
-- **Notifications** (`#/notifications`, from the inbox): turns push notifications on or off for this device. The MCP Worker sends them (ADR-0031); see "Push notifications" below.
+- **Inbox**: `inbox` with `structured: true`, grouped into Needs you, In progress and Done this week. One row per item: its title, the repo and number, one status chip. Tap to open.
+- **Item**: `item` with `structured: true`. A summary (state, the review of the head, checks, preview link, spend), the next step as the primary button, the other actions under it, and the plan, review, description, comments and details folded (closed until tapped).
+- **Actions** (on the item, each only where it fits): Ask for a plan / Approve plan and build (`plan`, `build`), Steer or Reply (`steer`), Fix the review (`fix_review`: adds `factory:fix-review`, ADR-0027), Ship… (`ship`), Share preview… / End shares… (`share_preview`, `revoke_share`), Discard (`discard`). Every write asks first in a sheet. `ship` and `share_preview` only return a link: the app opens it on `ship.globalhost.ai` in a new top-level page (an in-app browser sheet in the iOS PWA), where the owner checks it and confirms with the ship passkey. The app never runs a passkey ceremony; its `Permissions-Policy` turns WebAuthn off on this origin.
+- **Settings** (`#/notifications`, top right): the connection (until when, Disconnect) and push notifications for this device. The MCP Worker sends them (ADR-0031); see "Push notifications" below.
+
+**Text the owner didn't write** (titles, bodies, comments, the plan, the review) comes as fields marked untrusted in the structured output. It's shown as plain text only, never a link, button or markup: titles after a small dashed "bot" or "not you" tag, longer text behind a dashed rule under "Not written by you". If the structured copy is missing or malformed (an older MCP Worker), the screens show the tool's text as before, with untrusted blocks in a box marked "Not written by you".
 
 ```
 browser (PWA, same origin only) ──/api──▶ app Worker ──service binding──▶ MCP Worker ──▶ GitHub (as the owner)
@@ -45,10 +47,10 @@ Notifications screen ──/api/push/subscribe──▶ app Worker ──POST /p
 | Path | What |
 |---|---|
 | `src/worker/` | The Worker: Access check, `/api`, the OAuth callback, the Durable Object (`AppState`), the headers (CSP, Trusted Types, Permissions-Policy) |
-| `src/client/` | The browser modules, compiled to `dist/public/*.js` and served as-is (no bundler). `render.ts` turns tool text into DOM nodes with text only |
+| `src/client/` | The browser modules, compiled to `dist/public/*.js` and served as-is (no bundler). `model.ts` checks the structured output and decides groups and actions; `view.ts` builds the Inbox and Item screens from it; `render.ts` turns tool text into DOM nodes (sheets, fallback). Text only, everywhere |
 | `src/sw/sw.ts` | The service worker: an offline copy of the shell (never caches `/api` or `/oauth`), and the push and notification-click handlers |
 | `public/` | `index.html`, `styles.css`, `manifest.webmanifest`. The icons come from `docs/brand/` at build time |
-| `scripts/build-assets.mjs` | Assembles `dist/public` and fills the service worker's build id and shell list |
+| `scripts/build-assets.mjs` | Assembles `dist/public`: copies the brand SVGs, renders the PNG icons (192, 512, maskable 512, apple-touch 180, 32 px favicons, `favicon.ico`) with `@resvg/resvg-wasm`, and fills the service worker's build id and shell list |
 
 ## Owner setup (not done yet)
 
@@ -69,6 +71,6 @@ All of this is outward-facing, so the owner does it, in this order:
    - `status` in Claude lists two grants, Claude and G.Host app;
    - "Add to Home Screen" installs it.
 6. **Ship from the app:** Actions → Ship… → "Open the ship page" opens `ship.globalhost.ai` with the PR and commit. Confirm there with the ship passkey.
-7. **Notifications** (optional, once the MCP Worker's push is on: `packages/mcp/README.md`, "Push notifications: rollout", steps 1–2): on the phone, open G.Host from the home screen (iOS delivers Web Push only to home-screen apps), connect, then Inbox → Notifications → Turn on notifications. A test notification arrives within seconds. Each device is registered from its own home-screen app; the MCP Worker keeps at most 10.
+7. **Notifications** (optional, once the MCP Worker's push is on: `packages/mcp/README.md`, "Push notifications: rollout", steps 1–2): on the phone, open G.Host from the home screen (iOS delivers Web Push only to home-screen apps), connect, then Settings → Turn on notifications. A test notification arrives within seconds. Each device is registered from its own home-screen app; the MCP Worker keeps at most 10.
 
 To end the app's access at once: `/admin/revoke-all` on the MCP server (it revokes every client), or delete the Worker.

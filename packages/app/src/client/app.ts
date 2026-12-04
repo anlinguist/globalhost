@@ -1,5 +1,5 @@
-// The G.Host app shell (ADR-0030): Inbox, Item and Actions over the MCP tools, through the app Worker. No chat agent
-// yet. Every string reaches the page as text (render.ts); the CSP's Trusted Types refuse any HTML sink anyway.
+// The G.Host app shell (ADR-0030): Inbox, Item and its actions over the MCP tools, through the app Worker. No chat
+// agent yet. Every string reaches the page as text (render.ts, view.ts); the CSP's Trusted Types refuse any HTML sink.
 import {
   callTool,
   disconnect,
@@ -14,8 +14,10 @@ import {
   type ToolResult,
 } from "./api.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
+import { fallbackActions, parseInbox, parseItem, type ActionId } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
+import { ACTION_LABEL, inboxView, itemView } from "./view.js";
 
 /** Must match TT_POLICY in the Worker's CSP (`trusted-types ghost-sw`). */
 const TT_POLICY = "ghost-sw";
@@ -35,7 +37,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-function button(label: string, onClick: () => void, cls = "btn"): HTMLButtonElement {
+function button(label: string, onClick: () => void, cls = "btn primary"): HTMLButtonElement {
   const b = el("button", cls, label);
   b.type = "button";
   b.addEventListener("click", onClick);
@@ -51,8 +53,14 @@ function heading(text: string): HTMLHeadingElement {
   return el("h1", "title", text);
 }
 
-function loading(what: string): void {
-  show(heading(what), el("p", "muted", "Loading…"));
+function back(): HTMLButtonElement {
+  return button("Inbox", () => go({ screen: "inbox" }), "back");
+}
+
+function loading(what: string, withBack = false): void {
+  const skeleton = el("div", "skeleton");
+  for (let i = 0; i < 4; i++) skeleton.append(el("div", "skeleton-row"));
+  show(...(withBack ? [back()] : []), heading(what), skeleton);
 }
 
 // ---- connection and errors ------------------------------------------------------------------------------------------
@@ -76,47 +84,33 @@ function renderConnect(reason: string): void {
       }
     });
   });
-  show(
-    heading("Connect"),
-    el("p", undefined, REASON_TEXT[reason] ?? REASON_TEXT.none),
+  const card = el("div", "panel");
+  card.append(
+    el("p", "lead", REASON_TEXT[reason] ?? REASON_TEXT.none),
     el("p", "muted", "Connecting opens the globalhost MCP server: sign in with GitHub if asked, then approve with your passkey there. The connection lasts 8 hours."),
     go,
   );
+  show(heading("Connect"), card);
   void refreshStatus();
 }
 
 function renderProblem(r: Exclude<ToolResult, { ok: true }>): void {
   if (r.error === "not_connected") return renderConnect(r.reason);
-  if (r.error === "access_expired") {
-    show(heading("Signed out"), el("p", undefined, "Your Cloudflare Access session has ended."), button("Reload to sign in", () => location.reload()));
-    return;
-  }
-  if (r.error === "offline") {
-    show(heading("Offline"), el("p", undefined, "You're offline. The factory can't be reached until you're back online."), button("Try again", () => route()));
-    return;
-  }
-  show(heading("Something went wrong"), el("p", undefined, "The factory didn't answer. Try again in a moment."), button("Try again", () => route()));
+  const panel = (lead: string, action: HTMLButtonElement) => {
+    const p = el("div", "panel");
+    p.append(el("p", "lead", lead), action);
+    return p;
+  };
+  if (r.error === "access_expired") return show(heading("Signed out"), panel("Your Cloudflare Access session has ended.", button("Reload to sign in", () => location.reload())));
+  if (r.error === "offline") return show(heading("Offline"), panel("You're offline. The factory can't be reached until you're back online.", button("Try again", () => route())));
+  show(heading("Something went wrong"), panel("The factory didn't answer. Try again in a moment.", button("Try again", () => route())));
 }
 
+/** The header's one line of connection state: empty while all is well. */
 async function refreshStatus(): Promise<void> {
   const s = await getSession();
-  if (typeof s === "string") {
-    statusEl.replaceChildren(el("span", "muted", s === "offline" ? "Offline" : ""));
-    return;
-  }
-  if (!s.connected || s.endsAt === undefined) {
-    statusEl.replaceChildren(el("span", "muted", "Not connected"));
-    return;
-  }
-  const until = new Date(s.endsAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const off = button(
-    "Disconnect",
-    () => {
-      void disconnect().then(() => renderConnect("none"));
-    },
-    "link",
-  );
-  statusEl.replaceChildren(el("span", "muted", `Connected until ${until} · `), off);
+  if (typeof s === "string") statusEl.textContent = s === "offline" ? "Offline" : "";
+  else statusEl.textContent = s.connected ? "" : "Not connected";
 }
 
 // ---- screens --------------------------------------------------------------------------------------------------------
@@ -125,38 +119,96 @@ function go(r: Route): void {
   location.hash = routeHash(r);
 }
 
+const openItem = (repo: string, number: number) => go({ screen: "item", repo, number });
+
 async function renderInbox(): Promise<void> {
   loading("Inbox");
-  const r = await callTool("inbox", {});
+  const r = await callTool("inbox", { structured: true });
   if (!r.ok) return renderProblem(r);
-  const out = renderToolText(doc, r.text, { onRef: (ref) => go({ screen: "item", repo: ref.repo, number: ref.number }) }) as unknown as Node;
-  const row = el("div", "row");
-  row.append(button("Refresh", () => void renderInbox(), "btn secondary"), button("Notifications", () => go({ screen: "notifications" }), "btn secondary"));
-  show(heading("Inbox"), out, row);
+  const top = el("div", "screen-head");
+  top.append(heading("Inbox"), button("Refresh", () => void renderInbox(), "btn quiet small"));
+  const model = r.isError ? null : parseInbox(r.structured);
+  // Without a structured copy (an older MCP server, or a refusal): the tool's text, as before.
+  const body = model ? inboxView(doc, model, { open: openItem }) : renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) });
+  show(top, body as unknown as Node);
 }
 
 async function renderItem(repo: string, number: number): Promise<void> {
-  loading(`${repo}#${number}`);
-  const r = await callTool("item", { repo, number });
+  loading(`${repo.split("/")[1]} #${number}`, true);
+  const r = await callTool("item", { repo, number, structured: true });
   if (!r.ok) return renderProblem(r);
-  const out = renderToolText(doc, r.text, { onRef: (ref) => go({ screen: "item", repo: ref.repo, number: ref.number }) }) as unknown as Node;
-  const nav = el("div", "row");
-  nav.append(button("Back to inbox", () => go({ screen: "inbox" }), "btn secondary"));
-  if (!r.isError) nav.append(button("Actions", () => go({ screen: "actions", repo, number })));
-  show(heading(`${repo}#${number}`), out, nav);
+  const model = r.isError ? null : parseItem(r.structured);
+  if (model && model.repo === repo && model.number === number) {
+    const isPr = model.kind === "pr";
+    const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr) });
+    show(back(), view as unknown as Node);
+    return;
+  }
+  // The text, with every action of its kind (the server refuses whichever doesn't fit).
+  const out = renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node;
+  const kind = r.isError ? null : itemKind(stripPreamble(r.text));
+  const parts: Child[] = [back(), heading(`${repo.split("/")[1]} #${number}`)];
+  if (kind) {
+    const row = el("div", "actions-more");
+    for (const id of fallbackActions(kind)) row.append(button(ACTION_LABEL[id][kind === "issue" ? "issue" : "pr"], () => runAction(id, repo, number, kind === "pull request"), "btn quiet"));
+    parts.push(row);
+  }
+  show(...parts, out);
+}
+
+// ---- actions --------------------------------------------------------------------------------------------------------
+
+const ACTION_TEXT: Record<"plan" | "build" | "fix_review" | "discard", (ref: string) => string> = {
+  plan: (ref) => `Adds factory:plan to ${ref}, so the planner writes a plan for you to approve.`,
+  build: (ref) => `Adds factory:build to ${ref}, so the builder implements its plan and opens a PR.`,
+  fix_review: (ref) => `Adds factory:fix-review to ${ref}. The builder makes one round on the findings of the factory's review of the current head, then the label comes off.`,
+  discard: (ref) => `Closes ${ref}. It can be reopened on GitHub.`,
+};
+
+function runAction(id: ActionId, repo: string, number: number, isPr: boolean): void {
+  const ref = `${repo}#${number}`;
+  const label = ACTION_LABEL[id][isPr ? "pr" : "issue"].replace(/…$/, "");
+  switch (id) {
+    case "plan":
+    case "build":
+    case "fix_review":
+    case "discard":
+      return confirmWrite(label, ACTION_TEXT[id](ref), id, { repo, number }, id === "discard" ? "Discard" : label, id === "discard");
+    case "steer":
+      return steerSheet(repo, number, isPr);
+    case "ship":
+      return confirmOnShipPage(`Ship ${ref}`, "ship", { repo, pr: number }, "ship");
+    case "share":
+      return shareSheet(repo, number);
+    case "revoke":
+      return revokeSheet(repo, number);
+  }
+}
+
+function sheetBody(title: string, ...children: Child[]): HTMLDivElement {
+  const body = el("div", "sheet-content");
+  body.append(el("div", "grabber"), el("h2", "sheet-title", title), ...children);
+  return body;
+}
+
+function sheetButtons(...buttons: HTMLElement[]): HTMLDivElement {
+  const row = el("div", "sheet-actions");
+  row.append(...buttons);
+  return row;
 }
 
 /** A sheet asking to confirm a write, then showing the tool's answer. */
-function confirmWrite(title: string, detail: string, tool: ToolName, args: Record<string, unknown>): void {
-  const body = el("div", "sheet-content");
-  const confirm = button("Confirm", () => {
-    confirm.disabled = true;
-    void callTool(tool, args).then((r) => showResult(title, r));
-  });
-  const actions = el("div", "row");
-  actions.append(button("Cancel", () => sheet.close(), "btn secondary"), confirm);
-  body.append(el("h2", "title", title), el("p", undefined, detail), actions);
-  openSheet(body);
+function confirmWrite(title: string, detail: string, tool: ToolName, args: Record<string, unknown>, confirmLabel = "Confirm", danger = false): void {
+  const confirm = button(
+    confirmLabel,
+    () => {
+      confirm.disabled = true;
+      confirm.textContent = "Working…";
+      void callTool(tool, args).then((r) => showResult(title, r));
+    },
+    danger ? "btn primary danger" : "btn primary",
+  );
+  openSheet(sheetBody(title, el("p", undefined, detail), sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), confirm)));
 }
 
 function showResult(title: string, r: ToolResult): void {
@@ -165,9 +217,88 @@ function showResult(title: string, r: ToolResult): void {
     renderProblem(r);
     return;
   }
-  const body = el("div", "sheet-content");
-  body.append(el("h2", "title", r.isError ? `${title}: not done` : title), renderToolText(doc, r.text) as unknown as Node, button("Close", () => sheet.close(), "btn secondary"));
-  openSheet(body);
+  const done = button(
+    "Done",
+    () => {
+      sheet.close();
+      if (!r.isError) route();
+    },
+    "btn quiet",
+  );
+  openSheet(sheetBody(r.isError ? `${title}: not done` : title, renderToolText(doc, r.text) as unknown as Node, sheetButtons(done)));
+}
+
+function field(label: string, input: HTMLInputElement | HTMLTextAreaElement, hint?: string): HTMLLabelElement {
+  const l = el("label", "field");
+  l.append(el("span", "field-label", label), input);
+  if (hint) l.append(el("span", "field-hint", hint));
+  return l;
+}
+
+function steerSheet(repo: string, number: number, isPr: boolean): void {
+  const ref = `${repo}#${number}`;
+  const body = el("textarea");
+  body.maxLength = 8000;
+  body.rows = 5;
+  const send = button("Send", () => {
+    const text = body.value.trim();
+    if (!text) return body.focus();
+    send.disabled = true;
+    void callTool("steer", { repo, number, body: text }).then((r) => showResult(isPr ? "Steer" : "Reply", r));
+  });
+  openSheet(
+    sheetBody(
+      isPr ? "Steer" : "Reply",
+      field("Comment as you", body, isPr ? `Posted on ${ref}. On a factory PR it redirects the builder.` : `Posted on ${ref}. A reply to a plan revises it.`),
+      sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), send),
+    ),
+  );
+  body.focus();
+}
+
+function shareSheet(repo: string, number: number): void {
+  const email = el("input");
+  email.type = "email";
+  email.autocomplete = "off";
+  email.maxLength = 254;
+  const days = el("input");
+  days.type = "number";
+  days.min = "1";
+  days.max = "30";
+  days.placeholder = "Until the PR closes";
+  const next = button("Continue", () => {
+    const addr = email.value.trim();
+    if (!addr) return email.focus();
+    const n = days.value === "" ? undefined : Number(days.value);
+    const args: Record<string, unknown> = { repo, number, email: addr, ...(n !== undefined && Number.isInteger(n) ? { days: n } : {}) };
+    confirmOnShipPage(`Share ${repo}#${number}`, "share_preview", args, "share");
+  });
+  openSheet(
+    sheetBody(
+      "Share preview",
+      field("Guest's email", email),
+      field("Days", days, "Optional. You confirm the share on the ship page with your passkey."),
+      sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), next),
+    ),
+  );
+}
+
+function revokeSheet(repo: string, number: number): void {
+  const email = el("input");
+  email.type = "email";
+  email.autocomplete = "off";
+  email.maxLength = 254;
+  email.placeholder = "Every guest";
+  const end = button(
+    "End shares",
+    () => {
+      const addr = email.value.trim();
+      end.disabled = true;
+      void callTool("revoke_share", { repo, number, ...(addr ? { email: addr } : {}) }).then((r) => showResult("End shares", r));
+    },
+    "btn primary danger",
+  );
+  openSheet(sheetBody("End shares", field("Guest's email", email, "Leave empty to end every guest's share of this PR."), sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), end)));
 }
 
 /**
@@ -175,9 +306,7 @@ function showResult(title: string, r: ToolResult): void {
  * page as a top-level window, where the owner checks it and uses the ship passkey. Nothing is confirmed in the app.
  */
 function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: Record<string, unknown>, kind: ConfirmKind): void {
-  const body = el("div", "sheet-content");
-  body.append(el("h2", "title", title), el("p", "muted", "Asking the factory…"));
-  openSheet(body);
+  openSheet(sheetBody(title, el("p", "muted", "Asking the factory…")));
   void callTool(tool, args).then((r) => {
     if (!r.ok) {
       sheet.close();
@@ -185,20 +314,17 @@ function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: 
       return;
     }
     const link = r.isError ? null : findConfirmLink(r.text, kind);
-    const next = el("div", "sheet-content");
-    next.append(el("h2", "title", link ? title : `${title}: not ready`), renderToolText(doc, r.text) as unknown as Node);
+    const parts: Child[] = [renderToolText(doc, r.text) as unknown as Node];
+    const buttons: HTMLElement[] = [button("Close", () => sheet.close(), "btn quiet")];
     if (link) {
-      const a = el("a", "btn", kind === "ship" ? "Open the ship page" : "Open the share page");
+      const a = el("a", "btn primary", kind === "ship" ? "Open the ship page" : "Open the share page");
       a.href = link.url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      next.append(
-        el("p", undefined, "Nothing has happened yet. Check what the page shows, then confirm there with your ship passkey."),
-        a,
-      );
+      parts.push(el("p", "note", "Nothing has happened yet. Check what the page shows, then confirm there with your ship passkey."));
+      buttons.push(a);
     }
-    next.append(button("Close", () => sheet.close(), "btn secondary"));
-    openSheet(next);
+    openSheet(sheetBody(link ? title : `${title}: not ready`, ...parts, sheetButtons(...buttons)));
   });
 }
 
@@ -207,98 +333,10 @@ function openSheet(content: Node): void {
   if (!sheet.open) sheet.showModal();
 }
 
-function field(label: string, input: HTMLInputElement | HTMLTextAreaElement): HTMLLabelElement {
-  const l = el("label", "field");
-  l.append(el("span", undefined, label), input);
-  return l;
-}
-
-async function renderActions(repo: string, number: number): Promise<void> {
-  loading(`Actions · ${repo}#${number}`);
-  const r = await callTool("item", { repo, number });
-  if (!r.ok) return renderProblem(r);
-  const kind = r.isError ? null : itemKind(stripPreamble(r.text));
-  const ref = `${repo}#${number}`;
-  const parts: Child[] = [heading(`Actions · ${ref}`)];
-  if (kind === null) {
-    parts.push(renderToolText(doc, r.text) as unknown as Node);
-    show(...parts, button("Back", () => go({ screen: "item", repo, number }), "btn secondary"));
-    return;
-  }
-
-  if (kind === "issue") {
-    const row = el("div", "row");
-    row.append(
-      button("Ask for a plan", () => confirmWrite("Ask for a plan", `Add factory:plan to ${ref}, so the planner writes a plan.`, "plan", { repo, number })),
-      button("Approve the build", () => confirmWrite("Approve the build", `Add factory:build to ${ref}, so the builder implements its plan.`, "build", { repo, number })),
-    );
-    parts.push(el("h2", "subtitle", "Plan and build"), row);
-  }
-
-  const steerText = el("textarea");
-  steerText.maxLength = 8000;
-  steerText.rows = 4;
-  const steer = el("form", "card");
-  steer.append(
-    el("h2", "subtitle", "Steer"),
-    el("p", "muted", kind === "issue" ? "A comment as you: a reply to a plan revises it." : "A comment as you: on a factory PR it redirects the builder."),
-    field("Comment", steerText),
-    button("Send", () => {
-      const body = steerText.value.trim();
-      if (body) confirmWrite("Steer", `Comment on ${ref} as you.`, "steer", { repo, number, body });
-    }),
-  );
-  steer.addEventListener("submit", (e) => e.preventDefault());
-  parts.push(steer);
-
-  if (kind === "pull request") {
-    parts.push(el("h2", "subtitle", "Ship"), button("Ship…", () => confirmOnShipPage(`Ship ${ref}`, "ship", { repo, pr: number }, "ship")));
-
-    const email = el("input");
-    email.type = "email";
-    email.autocomplete = "off";
-    email.maxLength = 254;
-    const days = el("input");
-    days.type = "number";
-    days.min = "1";
-    days.max = "30";
-    days.placeholder = "until the PR closes";
-    const share = el("form", "card");
-    share.append(
-      el("h2", "subtitle", "Share the preview"),
-      field("Guest's email", email),
-      field("Days (optional)", days),
-      button("Share…", () => {
-        const addr = email.value.trim();
-        if (!addr) return;
-        const n = days.value === "" ? undefined : Number(days.value);
-        const args: Record<string, unknown> = { repo, number, email: addr, ...(n !== undefined && Number.isInteger(n) ? { days: n } : {}) };
-        confirmOnShipPage(`Share ${ref}`, "share_preview", args, "share");
-      }),
-    );
-    share.addEventListener("submit", (e) => e.preventDefault());
-
-    const revokeEmail = el("input");
-    revokeEmail.type = "email";
-    revokeEmail.autocomplete = "off";
-    revokeEmail.maxLength = 254;
-    revokeEmail.placeholder = "every guest";
-    const revoke = el("form", "card");
-    revoke.append(
-      el("h2", "subtitle", "Revoke shares"),
-      field("Guest's email (optional)", revokeEmail),
-      button("Revoke…", () => {
-        const addr = revokeEmail.value.trim();
-        confirmWrite("Revoke shares", addr ? `End this guest's share of ${ref}.` : `End every guest's share of ${ref}.`, "revoke_share", { repo, number, ...(addr ? { email: addr } : {}) });
-      }),
-    );
-    revoke.addEventListener("submit", (e) => e.preventDefault());
-    parts.push(share, revoke);
-  }
-
-  parts.push(button("Back", () => go({ screen: "item", repo, number }), "btn secondary"));
-  show(...parts);
-}
+// Tapping the backdrop closes the sheet (the dialog element itself is the backdrop's hit target).
+sheet.addEventListener("click", (e) => {
+  if (e.target === sheet) sheet.close();
+});
 
 // ---- push notifications (ADR-0031) ------------------------------------------------------------------------------------
 // The MCP Worker sends them; this screen subscribes the device and hands the subscription to the app Worker, which relays
@@ -332,28 +370,51 @@ function subscriptionJson(s: PushSubscription): SubscriptionJson | null {
   return j.endpoint && j.keys?.p256dh && j.keys.auth ? { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } } : null;
 }
 
+/** The connection: when it ends, and Disconnect. */
+async function connectionPanel(): Promise<HTMLElement> {
+  const p = el("div", "panel");
+  const s = await getSession();
+  if (typeof s === "string" || !s.connected || s.endsAt === undefined) {
+    p.append(el("p", "lead", typeof s === "string" && s === "offline" ? "Offline." : "Not connected."), button("Connect", () => renderConnect("none")));
+    return p;
+  }
+  const until = new Date(s.endsAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  p.append(
+    el("p", "lead", `Connected until ${until}.`),
+    el("p", "muted", "The connection lasts 8 hours from when you approved it with your passkey."),
+    button("Disconnect", () => void disconnect().then(() => renderConnect("none")), "btn quiet danger"),
+  );
+  return p;
+}
+
+/** Settings (`#/notifications`, ADR-0031): the connection, then push notifications for this device. */
 async function renderNotifications(): Promise<void> {
-  loading("Notifications");
-  const back = button("Back to inbox", () => go({ screen: "inbox" }), "btn secondary");
+  loading("Settings", true);
+  const conn = await connectionPanel();
   const intro = el("p", undefined, "Get a notification on this device when a plan is ready, a factory PR opens or gets a new preview, a review is posted, or a run fails. Notifications carry only a product name, a number and a link to GitHub.");
+  const settings = (...parts: Child[]) => {
+    const panel = el("div", "panel");
+    panel.append(intro, ...parts);
+    show(back(), heading("Settings"), el("h2", "group-title", "Connection"), conn, el("h2", "group-title", "Notifications"), panel);
+  };
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    show(heading("Notifications"), intro, el("p", undefined, "This browser can't get notifications here. On iPhone: Share, then Add to Home Screen, then open G.Host from the home screen."), back);
+    settings(el("p", "muted", "This browser can't get notifications here. On iPhone: Share, then Add to Home Screen, then open G.Host from the home screen."));
     return;
   }
   const key = await getPushKey();
   if (!key.ok) {
     if (key.error === "not_connected" || key.error === "access_expired") return renderProblem(key.error === "not_connected" ? { ok: false, error: "not_connected", reason: key.reason ?? "none" } : { ok: false, error: "access_expired" });
-    show(heading("Notifications"), intro, el("p", undefined, PUSH_TEXT[key.error]), back);
+    settings(el("p", "muted", PUSH_TEXT[key.error]));
     return;
   }
   if (!key.value.enabled || !key.value.vapidPublicKey) {
-    show(heading("Notifications"), intro, el("p", undefined, PUSH_TEXT.disabled), back);
+    settings(el("p", "muted", PUSH_TEXT.disabled));
     return;
   }
   const serverKey = b64urlToBytes(key.value.vapidPublicKey);
   const reg = await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
-  const msg = el("p", undefined, "");
+  const msg = el("p", "note", "");
   msg.setAttribute("role", "status");
   const say = (t: string) => {
     msg.textContent = t;
@@ -411,12 +472,12 @@ async function renderNotifications(): Promise<void> {
         }
       })();
     },
-    "btn secondary",
+    "btn quiet",
   );
   off.hidden = !sub;
-  const row = el("div", "row");
+  const row = el("div", "actions-more");
   row.append(on, off);
-  show(heading("Notifications"), intro, el("p", "muted", sub ? "This device is subscribed." : "This device isn't subscribed."), row, msg, back);
+  settings(el("p", "muted", sub ? "This device is subscribed." : "This device isn't subscribed."), row, msg);
 }
 
 // ---- routing, service worker ----------------------------------------------------------------------------------------
@@ -426,8 +487,8 @@ function route(): void {
   const r = parseRoute(location.hash);
   if (r.screen === "inbox") void renderInbox();
   else if (r.screen === "notifications") void renderNotifications();
-  else if (r.screen === "item") void renderItem(r.repo, r.number);
-  else void renderActions(r.repo, r.number);
+  // `#/actions/…` (older links and notifications) opens the item: its actions are on it now.
+  else void renderItem(r.repo, r.number);
 }
 
 interface TrustedTypesFactory {

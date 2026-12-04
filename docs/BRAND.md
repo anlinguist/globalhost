@@ -12,9 +12,9 @@ A draped bedsheet ghost: a round head, sides that flare out as they fall, a soft
 
 | File | Use |
 |---|---|
-| `brand/g-host-mark.svg` | The mark on its own, ink on transparent. Eyes are holes, so it works on any ground. |
-| `brand/g-host-icon.svg` | App icon: paper ghost on an ink rounded square. The PWA's manifest icons (192, 512, maskable, apple-touch 180) are rendered from this at build time. |
-| `brand/favicon.svg` | Browser tab. Slightly larger eyes for 16 px, and it switches to paper in dark mode. |
+| `brand/g-host-mark.svg` | The mark on its own, ink on transparent. Eyes are holes, so it works on any ground. The app's header shows it, with a paper copy made at build time for dark mode. |
+| `brand/g-host-icon.svg` | App icon: paper ghost on an ink rounded square. The PWA's manifest icons (192, 512, maskable, apple-touch 180) are rendered from this at build time (`packages/app/scripts/build-assets.mjs`); the maskable and apple-touch ones from a full-bleed copy (corners not rounded, since the OS masks them), the ghost already inside the maskable safe zone. |
+| `brand/favicon.svg` | Browser tab. Slightly larger eyes for 16 px, and it switches to paper in dark mode. The app also ships 32 px PNGs of it (ink and paper, picked by color scheme) and a `favicon.ico`, rendered at build time. |
 | `brand/g-host-mark-glance.svg` | Alternate kept for later: the same ghost glancing to the side, for an "agent is looking at something" state. Not in use. |
 
 **Keep it draped.** A flat-sided body with even, regular scallops is the arcade (Pac-Man) ghost, and a rounded blob with oval eyes is close to other software marks. Edits to the mark shouldn't drift toward either.

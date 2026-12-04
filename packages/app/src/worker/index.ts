@@ -159,7 +159,7 @@ const methodNotAllowed = (allow: string) => withSecurityHeaders(new Response(nul
 function toolResponse(o: CallOutcome): Response {
   switch (o.kind) {
     case "ok":
-      return json({ ok: true, text: o.text, isError: o.isError });
+      return json({ ok: true, text: o.text, isError: o.isError, ...(o.structured ? { structured: o.structured } : {}) });
     case "not_connected":
       return json({ ok: false, error: "not_connected", reason: o.reason }, 401);
     case "upstream":

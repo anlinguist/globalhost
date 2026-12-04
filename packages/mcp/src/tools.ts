@@ -1,6 +1,11 @@
 // The read-only tools (ADR-0021 §4): products, inbox, item, status. Each maps to GitHub reads with the owner's
 // user token (status reads only server state and the public pause mirror). Text not written by the owner is
 // sanitized and fenced as untrusted (§5); owner text is sanitized and can't open or close a fence.
+//
+// `inbox` and `item` also return `structuredContent` when asked (`structured: true`, for the G.Host app, ADR-0030 §5):
+// the same facts as fields, so the app needn't parse prose. Their text output is unchanged. Every free-text field in it
+// is a StructuredText: sanitized like the text output, and marked `trusted: false` unless the owner wrote it; the app
+// shows those as plain text only.
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
 import { FACTORY_BRANCH, INBOX_KINDS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
@@ -55,7 +60,10 @@ export const TOOLS = [
       "What needs the owner across products (or one repo): factory PRs to review, needs:owner-approval, plans awaiting approval, blocked questions and failed runs.",
     inputSchema: {
       type: "object",
-      properties: { repo: { type: "string", description: "owner/name; omit for every product", pattern: REPO.source } },
+      properties: {
+        repo: { type: "string", description: "owner/name; omit for every product", pattern: REPO.source },
+        structured: { type: "boolean", description: "Also return structuredContent (for the G.Host app). The text is the same either way." },
+      },
       additionalProperties: false,
     },
     annotations: READ_ONLY,
@@ -66,7 +74,11 @@ export const TOOLS = [
     description: "One issue or PR: title, state, labels, body and recent comments; for a PR also its preview links, CI on the head, the factory's review verdict and run cost.",
     inputSchema: {
       type: "object",
-      properties: { repo: { type: "string", pattern: REPO.source }, number: { type: "integer", minimum: 1 } },
+      properties: {
+        repo: { type: "string", pattern: REPO.source },
+        number: { type: "integer", minimum: 1 },
+        structured: { type: "boolean", description: "Also return structuredContent (for the G.Host app). The text is the same either way." },
+      },
       required: ["repo", "number"],
       additionalProperties: false,
     },
@@ -102,15 +114,23 @@ export type ToolName = (typeof TOOLS)[number]["name"];
 
 const ARGS = {
   products: z.strictObject({}),
-  inbox: z.strictObject({ repo: repoArg.optional() }),
-  item: z.strictObject({ repo: repoArg, number: z.number().int().min(1).max(9_999_999_999) }),
+  inbox: z.strictObject({ repo: repoArg.optional(), structured: z.boolean().optional() }),
+  item: z.strictObject({ repo: repoArg, number: z.number().int().min(1).max(9_999_999_999), structured: z.boolean().optional() }),
   status: z.strictObject({}),
 } as const;
 
 export interface ToolResult {
   content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
+
+/**
+ * A free-text field in structuredContent. `trusted` only when the owner wrote it; otherwise it's the same text the
+ * text output would fence (sanitized, fence tags neutralized), and `by` says whether the factory's bot or someone
+ * else wrote it. The app shows untrusted text as plain text, never as links or markup.
+ */
+export type StructuredText = { text: string; trusted: true; by: "owner" } | { text: string; trusted: false; by: "bot" | "other"; source: string };
 
 /** Builds a tool's text and remembers whether any untrusted block went in, to add the standing instruction once. */
 class Out {
@@ -136,6 +156,18 @@ class Out {
     return fenceUntrusted({ source, author: user?.login ?? "unknown", text: text ?? "" }, { maxLength });
   }
 
+  /** The same text as a structured field: sanitized either way, trusted only if the owner wrote it. */
+  stext(source: string, user: { id: number; login: string; type: string } | null | undefined, text: string | null | undefined, maxLength = 4000): StructuredText {
+    const clean = neutralizeFenceTags(sanitizeUntrusted(text ?? "", { maxLength }));
+    if (this.isOwner(user)) return { text: clean, trusted: true, by: "owner" };
+    return { text: clean, trusted: false, by: user?.type === "Bot" && user.login === this.botLogin ? "bot" : "other", source };
+  }
+
+  /** Text with no single author (check names), as a structured field: never trusted. */
+  sUntrusted(source: string, text: string, maxLength = 2000, by: "bot" | "other" = "other"): StructuredText {
+    return { text: neutralizeFenceTags(sanitizeUntrusted(text, { maxLength })), trusted: false, by, source };
+  }
+
   /** Text with no single author (check names, labels): always fenced. */
   untrusted(source: string, text: string, maxLength = 2000): string {
     this.fenced = true;
@@ -149,10 +181,10 @@ class Out {
     return "not the owner";
   }
 
-  result(isError = false): ToolResult {
+  result(isError = false, structured?: Record<string, unknown>): ToolResult {
     const body = this.lines.join("\n");
     const text = this.fenced ? `${UNTRUSTED_PREAMBLE}\n\n${body}` : body;
-    return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
+    return { content: [{ type: "text", text }], ...(structured ? { structuredContent: structured } : {}), ...(isError ? { isError: true } : {}) };
   }
 
   get bot(): string {
@@ -183,7 +215,7 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
     ctx.deps.log({ event: "tool", tool, outcome: "refused", reason: "bad_args" });
     return textResult(`Invalid arguments for ${tool}.`, true);
   }
-  const a = args.data as { repo?: string; number?: number; pr?: number };
+  const a = args.data as { repo?: string; number?: number; pr?: number; structured?: boolean };
   const log = (outcome: "ok" | "refused" | "error" | "expired" | "rate_limited", reason?: string, status?: number) =>
     ctx.deps.log({ event: "tool", tool, repo: a.repo, number: a.number ?? a.pr, outcome, reason, status });
 
@@ -263,11 +295,12 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       log("ok");
       return textResult(text);
     }
+    let structured: Record<string, unknown> | undefined;
     if (tool === "products") await products(gh, out);
-    else if (tool === "inbox") await inbox(gh, out, a.repo);
-    else await item(ctx, gh, out, a.repo!, a.number!);
+    else if (tool === "inbox") structured = await inbox(gh, out, a.repo, a.structured === true, ctx.deps.now());
+    else structured = await item(ctx, gh, out, a.repo!, a.number!, a.structured === true);
     log("ok");
-    return out.result();
+    return out.result(false, structured);
   } catch (err) {
     if (err instanceof WriteRefused) {
       log(err.reason === "rate_limited" ? "rate_limited" : "refused", err.reason);
@@ -346,26 +379,91 @@ async function products(gh: GitHubReader, out: Out): Promise<void> {
 
 const labelNames = (i: Issue): string[] => i.labels.map((l) => (typeof l === "string" ? l : l.name));
 
-async function inbox(gh: GitHubReader, out: Out, repo: string | undefined): Promise<void> {
+/** Why an inbox entry is there: a factory PR, or one of INBOX_KINDS' labels. */
+const INBOX_REASONS: Record<(typeof INBOX_KINDS)[number]["label"], string> = {
+  "needs:owner-approval": "needs_approval",
+  "factory:blocked": "blocked",
+  "factory:planned": "plan_ready",
+  "factory:failed": "failed",
+};
+/** Factory PRs per repo whose review the structured inbox reads (one GitHub call each). */
+const MAX_REVIEWED_PRS = 10;
+/** Recently closed factory PRs the structured inbox lists, per repo, and how far back. */
+const MAX_RECENT = 5;
+const RECENT_DAYS = 7;
+
+interface ReviewSummary {
+  verdict: "pass" | "changes" | "escalate";
+  onHead: boolean;
+  escalations: boolean;
+}
+
+async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, structured: boolean, now: number): Promise<Record<string, unknown> | undefined> {
   const repos = repo ? [repo] : (await listProducts(gh)).map((p) => p.repo);
   let total = 0;
+  const sItems: Array<Record<string, unknown> & { repo: string; number: number; reasons: string[] }> = [];
+  const sRecent: Array<Record<string, unknown>> = [];
   for (const r of repos) {
     const [issues, pulls] = [
       await gh.get(`/repos/${r}/issues?state=open&per_page=100&sort=updated`, z.array(IssueSchema)),
       await gh.get(`/repos/${r}/pulls?state=open&per_page=50&sort=updated`, z.array(PullSchema)),
     ];
     const entries: string[] = [];
-    const factoryPrs = pulls.filter(
-      (p) => FACTORY_BRANCH.test(p.head.ref) && p.head.repo?.full_name === r && p.user?.type === "Bot" && p.user.login === out.bot,
-    );
-    for (const p of factoryPrs) {
+    const isFactoryPr = (p: z.infer<typeof PullSchema>) =>
+      FACTORY_BRANCH.test(p.head.ref) && p.head.repo?.full_name === r && p.user?.type === "Bot" && p.user.login === out.bot;
+    const factoryPrs = pulls.filter(isFactoryPr);
+    const factoryLabels = (n: number) => {
+      const i = issues.find((x) => x.number === n);
+      return i ? labelNames(i).filter((l) => FACTORY_LABEL.test(l)) : [];
+    };
+    const sEntry = (number: number, init: () => Record<string, unknown>) => {
+      let e = sItems.find((x) => x.repo === r && x.number === number);
+      if (!e) {
+        e = { repo: r, number, reasons: [], ...init() };
+        sItems.push(e);
+      }
+      return e;
+    };
+    for (const [n, p] of factoryPrs.entries()) {
       const branch = FACTORY_BRANCH.exec(p.head.ref)!;
       entries.push(`- factory PR ${p.draft ? "(draft) " : ""}for issue #${branch[1]}: ${r}#${p.number}\n${out.text("pull-request-title", p.user, p.title, 300)}`);
+      if (!structured) continue;
+      let review: ReviewSummary | null = null;
+      if (n < MAX_REVIEWED_PRS && SHA.test(p.head.sha)) {
+        const v = latestReview(await gh.get(`/repos/${r}/pulls/${p.number}/reviews?per_page=100`, z.array(ReviewSchema)), out.bot);
+        if (v) review = { verdict: v.verdict, onHead: v.sha === p.head.sha, escalations: v.escalations };
+      }
+      const e = sEntry(p.number, () => ({
+        kind: "pr",
+        title: out.stext("pull-request-title", p.user, p.title, 300),
+        labels: factoryLabels(p.number),
+      }));
+      Object.assign(e, { factoryPr: true, draft: p.draft === true, forIssue: Number(branch[1]), review });
+      e.reasons.push("factory_pr");
     }
     for (const { label, kind } of INBOX_KINDS) {
       for (const i of issues.filter((x) => labelNames(x).includes(label))) {
         const what = i.pull_request ? "PR" : "issue";
-        entries.push(`- ${kind}: ${what} ${r}#${i.number}\n${out.text(`${what === "PR" ? "pull-request" : "issue"}-title`, i.user, i.title, 300)}`);
+        const source = `${what === "PR" ? "pull-request" : "issue"}-title`;
+        entries.push(`- ${kind}: ${what} ${r}#${i.number}\n${out.text(source, i.user, i.title, 300)}`);
+        if (!structured) continue;
+        const e = sEntry(i.number, () => ({
+          kind: i.pull_request ? "pr" : "issue",
+          title: out.stext(source, i.user, i.title, 300),
+          labels: labelNames(i).filter((l) => FACTORY_LABEL.test(l)),
+        }));
+        e.reasons.push(INBOX_REASONS[label]);
+      }
+    }
+    if (structured) {
+      // Recently closed factory PRs, for the app's "Done" list. Not in the text: nothing there needs the owner.
+      const closed = await gh.get(`/repos/${r}/pulls?state=closed&per_page=20&sort=updated&direction=desc`, z.array(PullSchema));
+      const since = now - RECENT_DAYS * 86_400_000;
+      const recent = closed
+        .filter((p) => p.state === "closed" && isFactoryPr(p) && typeof p.closed_at === "string" && ISO_TIME.test(p.closed_at) && Date.parse(p.closed_at) >= since)
+        .slice(0, MAX_RECENT);
+      for (const p of recent) {
+        sRecent.push({ repo: r, number: p.number, kind: "pr", merged: typeof p.merged_at === "string", closedAt: p.closed_at, title: out.stext("pull-request-title", p.user, p.title, 300) });
       }
     }
     if (entries.length === 0) continue;
@@ -375,14 +473,17 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined): Prom
     out.line();
   }
   if (total === 0) out.line(repo ? `Nothing in ${repo} needs the owner.` : "Nothing needs the owner.");
+  return structured ? { version: 1, items: sItems.map((e) => ({ factoryPr: false, draft: false, forIssue: null, review: null, ...e })), recent: sRecent } : undefined;
 }
 
 // ---- item --------------------------------------------------------------------------------------------------
 
 const RECENT_COMMENTS = 10;
 
-async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: number): Promise<void> {
+async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: number, structured: boolean): Promise<Record<string, unknown> | undefined> {
   const issue = await gh.get(`/repos/${repo}/issues/${number}`, IssueSchema);
+  // The structured copy (ADR-0030 §5): built next to the text, from the same reads.
+  const s: Record<string, unknown> = { version: 1, repo, number };
   const isPr = !!issue.pull_request;
   const comments = await gh.get(`/repos/${repo}/issues/${number}/comments?per_page=100`, z.array(CommentSchema));
 
@@ -397,6 +498,16 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
   if (other.length) out.line(out.untrusted("labels", other.join("\n"), 1000));
   out.line("Title:");
   out.line(out.text(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300));
+  Object.assign(s, {
+    kind: isPr ? "pr" : "issue",
+    state: issue.state === "open" || issue.state === "closed" ? issue.state : "unknown",
+    author: out.isOwner(issue.user) ? "owner" : issue.user?.type === "Bot" && issue.user.login === out.bot ? "bot" : "other",
+    url: `https://github.com/${repo}/${isPr ? "pull" : "issues"}/${number}`,
+    labels: known,
+    otherLabels: other.length,
+    title: out.stext(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300),
+    pr: null,
+  });
 
   let runComments: Comment[] = comments;
   if (isPr) {
@@ -408,13 +519,24 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     out.line(`Head: ${factoryIssue ? `\`${pr.head.ref}\`` : "a non-factory branch (name below)"} at \`${sha.slice(0, 12)}\`${pr.draft ? ", draft" : ""}${pr.merged ? ", merged" : ""}`);
     if (!factoryIssue) out.line(out.untrusted("head-branch", `${pr.head.repo?.full_name ?? "unknown repo"}:${pr.head.ref}`, 300));
     if (pr.mergeable === false) out.line("Mergeable: no (conflict)");
+    const sPr: Record<string, unknown> = {
+      factoryBranch: !!factoryIssue,
+      forIssue: factoryIssue ? Number(factoryIssue[1]) : null,
+      headSha: sha.slice(0, 12),
+      draft: pr.draft === true,
+      merged: pr.merged === true,
+      mergeable: pr.mergeable ?? null,
+    };
+    s.pr = sPr;
 
     const yaml = await gh.getText(`/repos/${repo}/contents/factory.yaml`, 64 * 1024);
     const info = yaml === undefined ? undefined : readFactoryYaml(yaml);
     const links = info ? previewLinks(info, number) : [];
     out.line(links.length ? `Preview: ${links.join(", ")} (live once the preview workflow has deployed this PR)` : "Preview: none for this product");
     // Guest shares (ADR-0026): owner-facing only, from KV; never written to GitHub.
-    if (factoryIssue) for (const l of await shareLines(ctx, repo, number)) out.line(l);
+    const shares = factoryIssue ? await shareLines(ctx, repo, number) : [];
+    for (const l of shares) out.line(l);
+    Object.assign(sPr, { previews: links, shares });
 
     const checks = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
     const runs = checks.check_runs;
@@ -426,14 +548,25 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
     }
+    sPr.ci = {
+      total: runs.length,
+      passed,
+      failing: failing.length,
+      pending,
+      failingNames: failing.length ? out.sUntrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")) : null,
+    };
 
     const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
     const review = latestReview(reviews, out.bot);
     if (review) {
       const onHead = review.sha === sha ? "on the current head" : `on an older head \`${review.sha.slice(0, 12)}\``;
       out.line(`Factory review: ${review.verdict} ${onHead}${review.escalations ? "; needs the owner (escalations)" : ""}`);
+      // The review's text is the bot's, and can quote the diff: untrusted. Its leading marker line isn't shown.
+      const shown = review.body.replace(/^<!-- globalhost:review [^\n]* -->\n/, "");
+      sPr.review = { verdict: review.verdict, onHead: review.sha === sha, escalations: review.escalations, body: out.sUntrusted("review", shown, 8000, "bot") };
     } else {
       out.line("Factory review: none");
+      sPr.review = null;
     }
     if (factoryIssue) {
       const issueComments = await gh.get(`/repos/${repo}/issues/${factoryIssue[1]}/comments?per_page=100`, z.array(CommentSchema));
@@ -443,6 +576,10 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
 
   const run = latestRunMarker(runComments, out.bot);
   if (run) out.line(`Latest run: ${run.role}, run \`${run.run}\`, $${run.costUsd.toFixed(2)} session total (${time(run.at)})`);
+  s.latestRun = run ? { role: run.role, run: run.run, costUsd: run.costUsd, at: time(run.at) } : null;
+  // The plan: the bot's newest planner comment (on the issue, or a factory PR's issue). Planner-written: untrusted.
+  const planComment = [...runComments].reverse().find((c) => c.user?.type === "Bot" && c.user.login === out.bot && latestRunMarker([c], out.bot)?.role === "planner");
+  s.plan = planComment ? out.stext("plan", planComment.user, stripRunMarker(planComment.body ?? ""), 12000) : null;
 
   out.line();
   out.line("Body:");
@@ -456,6 +593,20 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       out.line(out.text("comment", c.user, c.body ?? "", 2000));
     }
   }
+  if (!structured) return undefined;
+  s.body = out.stext(isPr ? "pull-request-body" : "issue-body", issue.user, issue.body ?? "", 6000);
+  s.commentCount = comments.length;
+  s.comments = recent.map((c) => ({
+    at: time(c.created_at),
+    role: c.user?.type === "Bot" && c.user.login === out.bot ? (latestRunMarker([c], out.bot)?.role ?? null) : null,
+    body: out.stext("comment", c.user, stripRunMarker(c.body ?? ""), 2000),
+  }));
+  return s;
+}
+
+/** A bot comment without its hidden run marker (an HTML comment the app would otherwise show as text). */
+function stripRunMarker(body: string): string {
+  return body.replace(/\n*<!-- globalhost:run \{[^\n]{1,500}\} -->\n*/g, "\n").trim();
 }
 
 // ---- status ------------------------------------------------------------------------------------------------

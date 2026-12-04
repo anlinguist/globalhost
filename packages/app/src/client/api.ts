@@ -1,10 +1,10 @@
 // The browser side of the app Worker's /api (same origin only: the CSP's connect-src is 'self'). The browser never
 // holds an MCP or GitHub token; the Worker's Durable Object does.
 
-export type ToolName = "inbox" | "item" | "status" | "plan" | "build" | "steer" | "ship" | "share_preview" | "revoke_share";
+export type ToolName = "inbox" | "item" | "status" | "plan" | "build" | "steer" | "fix_review" | "discard" | "ship" | "share_preview" | "revoke_share";
 
 export type ToolResult =
-  | { ok: true; text: string; isError: boolean }
+  | { ok: true; text: string; isError: boolean; structured?: unknown }
   | { ok: false; error: "not_connected"; reason: string }
   | { ok: false; error: "access_expired" | "offline" | "upstream" | "refused" };
 
@@ -66,7 +66,8 @@ export async function callTool(name: ToolName, args: Record<string, unknown>): P
   if (r === "offline" || r === "access_expired") return { ok: false, error: r };
   const body: unknown = await r.json().catch(() => null);
   if (!isObject(body)) return { ok: false, error: "upstream" };
-  if (body.ok === true && typeof body.text === "string") return { ok: true, text: body.text, isError: body.isError === true };
+  // `structured` stays unknown here: model.ts checks it field by field before a screen uses it.
+  if (body.ok === true && typeof body.text === "string") return { ok: true, text: body.text, isError: body.isError === true, structured: body.structured };
   if (body.error === "not_connected") return { ok: false, error: "not_connected", reason: typeof body.reason === "string" ? body.reason : "none" };
   if (body.error === "tool_not_allowed") return { ok: false, error: "refused" };
   return { ok: false, error: "upstream" };

@@ -188,6 +188,9 @@ export const PullSchema = z.object({
   state: z.string(),
   draft: z.boolean().optional(),
   merged: z.boolean().optional(),
+  /** On the list endpoint: when a closed PR was merged and closed. */
+  merged_at: z.string().nullable().optional(),
+  closed_at: z.string().nullable().optional(),
   mergeable: z.boolean().nullable().optional(),
   html_url: z.string(),
   user: UserSchema.nullable(),

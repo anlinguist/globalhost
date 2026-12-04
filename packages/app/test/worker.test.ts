@@ -112,7 +112,7 @@ describe("the tool proxy", () => {
     h.setMcp(() => {
       throw new Error("must not reach MCP");
     });
-    for (const name of ["file_idea", "discard", "products", "Inbox", "inbox ", "__proto__", "toString", 1, null]) {
+    for (const name of ["file_idea", "new_product", "start_product", "products", "Inbox", "inbox ", "fix-review", "__proto__", "toString", 1, null]) {
       const r = await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name, arguments: {} }) });
       expect(r.status, String(name)).toBe(400);
     }
@@ -135,6 +135,24 @@ describe("the tool proxy", () => {
       expect(r.status).toBeLessThan(500);
     }
     expect(h.mcpCalls).toEqual([]);
+  });
+
+  it("passes structuredContent through as data, and drops it unless it's a plain object", async () => {
+    await connect(h);
+    const structured = { version: 1, items: [{ repo: "anlinguist/numu-know", number: 7, title: { text: "<img src=x onerror=alert(1)>", trusted: false, by: "other", source: "issue-title" } }], recent: [] };
+    const answer = (body: string, sc: unknown) => {
+      const id = (JSON.parse(body) as { id: string }).id;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "t" }], structuredContent: sc } }), { headers: { "content-type": "application/json" } });
+    };
+    h.setMcp((_path, init) => answer(String(init.body), structured));
+    const r = await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name: "inbox", arguments: { structured: true } }) });
+    expect(await r.json()).toEqual({ ok: true, text: "t", isError: false, structured });
+    expect(JSON.parse(String(h.mcpCalls.at(-1)!.body)).params).toEqual({ name: "inbox", arguments: { structured: true } });
+    for (const bad of [[1, 2], "x", 3, null]) {
+      h.setMcp((_path, init) => answer(String(init.body), bad));
+      const b = await h.fetch("/api/tool", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ name: "inbox", arguments: {} }) });
+      expect(await b.json()).toEqual({ ok: true, text: "t", isError: false });
+    }
   });
 
   it("calls tools/call with the grant's token and returns the text", async () => {

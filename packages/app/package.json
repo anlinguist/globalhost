@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@globalhost/mcp": "workspace:*",
-    "@globalhost/sanitize": "workspace:*"
+    "@globalhost/sanitize": "workspace:*",
+    "@resvg/resvg-wasm": "2.6.2"
   }
 }
