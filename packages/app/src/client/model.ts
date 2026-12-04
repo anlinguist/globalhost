@@ -309,6 +309,8 @@ export interface Derived {
   /** null: not something the inbox lists (a plain issue, say). */
   group: Group | null;
   chip: Chip;
+  /** The rule's one-liner in Ghost's voice. */
+  line: string;
   /** Order within a group: lower first. */
   rank: number;
   primary: ActionId | null;
@@ -339,6 +341,8 @@ interface Rule {
   when: (s: Situation) => boolean;
   group: Group | null;
   chip: Chip;
+  /** One short line in Ghost's voice: what the owner reads in the inbox (never a label name). */
+  line: string;
   rank: number;
   primary: ActionId | null | ((s: Situation) => ActionId | null);
 }
@@ -350,44 +354,44 @@ const c = (label: string, tone: Tone): Chip => ({ label, tone });
  * ship, demoted and needs:owner-approval (approved:* and review don't change what the owner sees).
  */
 export const STATE_RULES: readonly Rule[] = [
-  { name: "merged", when: (s) => s.state === "merged", group: "done", chip: c("Shipped", "done"), rank: 0, primary: null },
-  { name: "closed", when: (s) => s.state === "closed", group: "done", chip: c("Closed", "done"), rank: 0, primary: null },
-  { name: "unknown", when: (s) => s.state === "unknown", group: null, chip: c("Unknown", "calm"), rank: 0, primary: null },
+  { name: "merged", when: (s) => s.state === "merged", group: "done", chip: c("Shipped", "done"), line: "Shipped.", rank: 0, primary: null },
+  { name: "closed", when: (s) => s.state === "closed", group: "done", chip: c("Closed", "done"), line: "Closed.", rank: 0, primary: null },
+  { name: "unknown", when: (s) => s.state === "unknown", group: null, chip: c("Unknown", "calm"), line: "I couldn't read where this stands.", rank: 0, primary: null },
   // An issue with its factory PR open is past planning, whatever labels it still carries: the PR is the thing to open.
-  { name: "issue-has-pr", when: (s) => isIssue(s) && s.hasFactoryPr, group: "progress", chip: c("PR open", "calm"), rank: 20, primary: null },
-  { name: "blocked", when: (s) => has(s, "factory:blocked"), group: "needs", chip: c("Question for you", "act"), rank: 0, primary: "steer" },
-  { name: "fixing", when: (s) => isPr(s) && has(s, "factory:fix-review"), group: "progress", chip: c("Fixing review", "calm"), rank: 10, primary: null },
-  { name: "shipping", when: (s) => isPr(s) && has(s, "factory:ship"), group: "progress", chip: c("Shipping", "calm"), rank: 11, primary: null },
-  { name: "escalated", when: (s) => isPr(s) && escalated(s), group: "needs", chip: c("Review escalated", "warn"), rank: 2, primary: "fix_review" },
+  { name: "issue-has-pr", when: (s) => isIssue(s) && s.hasFactoryPr, group: "progress", chip: c("PR open", "calm"), line: "Built. The pull request is where it stands now.", rank: 20, primary: null },
+  { name: "blocked", when: (s) => has(s, "factory:blocked"), group: "needs", chip: c("Question for you", "act"), line: "A question for you.", rank: 0, primary: "steer" },
+  { name: "fixing", when: (s) => isPr(s) && has(s, "factory:fix-review"), group: "progress", chip: c("Fixing review", "calm"), line: "Fixing the review, nothing to do.", rank: 10, primary: null },
+  { name: "shipping", when: (s) => isPr(s) && has(s, "factory:ship"), group: "progress", chip: c("Shipping", "calm"), line: "Shipping, nothing to do.", rank: 11, primary: null },
+  { name: "escalated", when: (s) => isPr(s) && escalated(s), group: "needs", chip: c("Review escalated", "warn"), line: "The review needs your call.", rank: 2, primary: "fix_review" },
   {
     name: "needs-approval",
     when: (s) => has(s, "needs:owner-approval"),
     group: "needs",
     chip: c("Needs approval", "warn"),
-    rank: 3,
+    line: "Waiting on your approval.", rank: 3,
     primary: (s) => (!isPr(s) ? null : onHead(s)?.verdict === "changes" ? "fix_review" : shippable(s) ? "ship" : null),
   },
-  { name: "pr-failed", when: (s) => isPr(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: "steer" },
+  { name: "pr-failed", when: (s) => isPr(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), line: "The last run failed.", rank: 4, primary: "steer" },
   // A failed run on an issue: build again if it has an approved plan, otherwise ask for the plan again.
-  { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
-  { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), rank: 5, primary: "fix_review" },
-  { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), rank: 6, primary: "ship" },
+  { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), line: "The last run failed.", rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
+  { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), line: "The review asked for changes.", rank: 5, primary: "fix_review" },
+  { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), line: "Ready to ship.", rank: 6, primary: "ship" },
   // Someone else's draft with a passing review (a factory draft is shippable above: the ship action un-drafts it).
-  { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), rank: 12, primary: null },
-  { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), rank: 13, primary: null },
-  { name: "pr-building", when: (s) => isPr(s) && (has(s, "factory:building") || has(s, "factory:build")), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },
-  { name: "re-reviewing", when: (s) => isPr(s) && s.review !== null, group: "progress", chip: c("Re-reviewing", "calm"), rank: 15, primary: null },
-  { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), rank: 16, primary: null },
+  { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), line: "A draft, nothing to do yet.", rank: 12, primary: null },
+  { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), line: "I couldn't check its review yet.", rank: 13, primary: null },
+  { name: "pr-building", when: (s) => isPr(s) && (has(s, "factory:building") || has(s, "factory:build")), group: "progress", chip: c("Building", "calm"), line: "Building, nothing to do.", rank: 14, primary: null },
+  { name: "re-reviewing", when: (s) => isPr(s) && s.review !== null, group: "progress", chip: c("Re-reviewing", "calm"), line: "Being reviewed again, nothing to do.", rank: 15, primary: null },
+  { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), line: "Waiting for its review, nothing to do.", rank: 16, primary: null },
   // Issues without a PR (yet). A plan stops awaiting approval once it's building or in review.
   // Still labelled in review, but its factory PR is known to be gone (closed without merging): build it again.
-  { name: "issue-pr-closed", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && !s.hasFactoryPr, group: "needs", chip: c("PR closed", "warn"), rank: 4, primary: "rebuild" },
-  { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), rank: 17, primary: null },
-  { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },
-  { name: "plan-ready", when: (s) => has(s, "factory:planned"), group: "needs", chip: c("Approve plan", "act"), rank: 1, primary: "build" },
-  { name: "planning", when: (s) => has(s, "factory:plan"), group: "progress", chip: c("Planning", "calm"), rank: 18, primary: null },
-  { name: "demoted", when: (s) => has(s, "factory:demoted"), group: "needs", chip: c("Autonomy lowered", "warn"), rank: 4, primary: null },
-  { name: "factory-issue", when: (s) => [...s.labels].some((l) => l.startsWith("factory:")), group: "progress", chip: c("Open", "calm"), rank: 19, primary: null },
-  { name: "new-issue", when: () => true, group: null, chip: c("Not started", "calm"), rank: 0, primary: "plan" },
+  { name: "issue-pr-closed", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && !s.hasFactoryPr, group: "needs", chip: c("PR closed", "warn"), line: "Its pull request was closed without shipping.", rank: 4, primary: "rebuild" },
+  { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), line: "In review, nothing to do.", rank: 17, primary: null },
+  { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), line: "Building, nothing to do.", rank: 14, primary: null },
+  { name: "plan-ready", when: (s) => has(s, "factory:planned"), group: "needs", chip: c("Approve plan", "act"), line: "Needs your call on the plan.", rank: 1, primary: "build" },
+  { name: "planning", when: (s) => has(s, "factory:plan"), group: "progress", chip: c("Planning", "calm"), line: "Planning, nothing to do.", rank: 18, primary: null },
+  { name: "demoted", when: (s) => has(s, "factory:demoted"), group: "needs", chip: c("Autonomy lowered", "warn"), line: "The factory lowered its autonomy here.", rank: 4, primary: null },
+  { name: "factory-issue", when: (s) => [...s.labels].some((l) => l.startsWith("factory:")), group: "progress", chip: c("Open", "calm"), line: "Open, nothing to do.", rank: 19, primary: null },
+  { name: "new-issue", when: () => true, group: null, chip: c("Not started", "calm"), line: "Not started.", rank: 0, primary: "plan" },
 ];
 
 export function derive(s: Situation): Derived {
@@ -395,7 +399,7 @@ export function derive(s: Situation): Derived {
   let primary = typeof r.primary === "function" ? r.primary(s) : r.primary;
   // Only the factory's own PRs take actions, and nothing closed does.
   if ((isPr(s) && !s.factoryPr) || s.state !== "open") primary = null;
-  return { group: r.group, chip: r.chip, rank: r.rank, primary, rule: r.name };
+  return { group: r.group, chip: r.chip, line: r.line, rank: r.rank, primary, rule: r.name };
 }
 
 /** What each inbox reason says, as the label it comes from (an older server may send a reason without its labels). */
@@ -432,9 +436,9 @@ export function itemSituation(item: Item): Situation {
 }
 
 /** Where an inbox item goes and the one status it shows. Anything the inbox lists that the table doesn't place is "In progress". */
-export function classify(i: InboxItem): { group: Group; chip: Chip; rank: number } {
+export function classify(i: InboxItem): { group: Group; chip: Chip; line: string; rank: number } {
   const d = derive(inboxSituation(i));
-  return { group: d.group ?? "progress", chip: d.chip, rank: d.rank };
+  return { group: d.group ?? "progress", chip: d.chip, line: d.line, rank: d.rank };
 }
 
 /**
@@ -463,17 +467,19 @@ export interface Card {
   number: number;
   title: Text;
   chip: Chip;
+  /** What Ghost says about it in one line (the rule's line). */
+  line: string;
 }
 
 export function groupInbox(inbox: Inbox): Record<Group, Card[]> {
   const out: Record<Group, Array<Card & { rank: number }>> = { needs: [], progress: [], done: [] };
   for (const i of mergeInbox(inbox).items) {
     const c = classify(i);
-    out[c.group].push({ repo: i.repo, number: i.number, title: i.title, chip: c.chip, rank: c.rank });
+    out[c.group].push({ repo: i.repo, number: i.number, title: i.title, chip: c.chip, line: c.line, rank: c.rank });
   }
   for (const g of ["needs", "progress"] as const) out[g].sort((a, b) => a.rank - b.rank);
-  for (const r of inbox.recent) out.done.push({ repo: r.repo, number: r.number, title: r.title, chip: { label: r.merged ? "Shipped" : "Closed", tone: "done" }, rank: 0 });
-  const strip = (cards: Array<Card & { rank: number }>): Card[] => cards.map((x) => ({ repo: x.repo, number: x.number, title: x.title, chip: x.chip }));
+  for (const r of inbox.recent) out.done.push({ repo: r.repo, number: r.number, title: r.title, chip: { label: r.merged ? "Shipped" : "Closed", tone: "done" }, line: r.merged ? "Shipped." : "Closed.", rank: 0 });
+  const strip = (cards: Array<Card & { rank: number }>): Card[] => cards.map((x) => ({ repo: x.repo, number: x.number, title: x.title, chip: x.chip, line: x.line }));
   return { needs: strip(out.needs), progress: strip(out.progress), done: strip(out.done) };
 }
 

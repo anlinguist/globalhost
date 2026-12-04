@@ -24,6 +24,7 @@ import { fenceUntrusted } from "@globalhost/sanitize";
 import { ghostRoleDefinition } from "@globalhost/roles";
 import { readSkillFiles, type GhostAgentsApi, type GhostEvent, type MessageBlock } from "./agents.js";
 import { infoOf, isImage, MAX_PDF_PAGES, pdfPages, type Attachments, type LoadedAttachment } from "./attachments.js";
+import { briefInstruction, briefKey, type BriefAction } from "./briefing.js";
 import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import { scrubItem, seedText, titleOf, type Conversations, type Item, type Summary, type Transcript } from "./conversations.js";
@@ -41,10 +42,14 @@ export type ChatEvent =
   | { type: "memory"; id: string; repo: string; before: string[]; after: string[] }
   | { type: "notice"; code: string; text: string }
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
+  | { type: "brief"; repo: string; number: number; cached: boolean }
+  | { type: "suggest"; action: BriefAction }
   | { type: "error"; code: ErrorCode };
 
 export type ErrorCode =
   | "not_connected"
+  | "not_configured"
+  | "item_unavailable"
   | "conversation_gone"
   | "busy"
   | "awaiting_confirmation"
@@ -59,6 +64,11 @@ export type ErrorCode =
   | "upstream";
 
 export type Sink = (e: ChatEvent) => void;
+
+/** What a turn carries: the owner's message, or a briefing the app asked for (with the item the backend read). */
+type TurnInput =
+  | { kind: "owner"; text: string; attachmentIds: readonly string[] }
+  | { kind: "brief"; repo: string; number: number; offered: BriefAction[]; read: { text: string; structured?: Record<string, unknown> }; title: string; again: boolean };
 
 interface PendingWrite {
   action: string;
@@ -98,6 +108,10 @@ interface Conversation {
   createdAt: string;
   /** What the owner sees in history, in stream shapes; written to the transcript after each turn. */
   items: Item[];
+  /** The inbox item this conversation is about, and the buttons last offered under its briefing (suggest_action's ids). */
+  subject: { repo: string; number: number; offered: BriefAction[] } | undefined;
+  /** True during a briefing turn: no writes, no preferences, reads of the item's own repo only. */
+  briefing: boolean;
 }
 
 export interface HarnessDeps {
@@ -232,14 +246,66 @@ export class Harness {
   // ---- entry points -------------------------------------------------------------------------------------------------
 
   async chat(conversationId: string | undefined, text: string, sink: Sink, attachmentIds: readonly string[] = []): Promise<void> {
+    await this.run(conversationId, { kind: "owner", text, attachmentIds }, sink);
+  }
+
+  /**
+   * A briefing on one inbox item (ADR-0024, amendment 2026-12-04 "Briefings"), only when the owner opens it in the app.
+   * The backend reads the item itself; if the item's conversation already holds a briefing of this exact state (and
+   * these buttons), it is replayed: `conversation`, then `brief` with `cached: true`, and no model call. Otherwise one
+   * briefing turn runs in that conversation (resumed if needed) or a new one. Over budget, the turn is refused as usual
+   * (`daily_cap` and the rest) and the app shows its own summary instead.
+   */
+  async brief(repo: string, number: number, offered: readonly BriefAction[], sink: Sink): Promise<void> {
+    const r = this.dir.get(repo);
+    if (!r) return sink({ type: "error", code: "not_configured" });
+    if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
+    const o = await this.d.grant.call("item", { repo: r.name, number, structured: true });
+    if (o.kind === "not_connected") return sink({ type: "error", code: "not_connected" });
+    if (o.kind !== "ok") return sink({ type: "error", code: "upstream" });
+    if (o.isError) return sink({ type: "error", code: "item_unavailable" });
+    const key = briefKey(o.structured, o.text, offered);
+    const entry = await this.d.conversations.briefFor(r.name, number).catch(() => null);
+    let existing: string | undefined;
+    if (entry) {
+      const live = this.convs.get(entry.id);
+      const stored = live ? null : await this.d.conversations.load(entry.id).catch(() => null);
+      if (live || stored) {
+        existing = entry.id;
+        // Unchanged, or the conversation can't take a new turn now (answering, or waiting on a Confirm): replay it.
+        if (entry.key === key || live?.busy || live?.pending) {
+          sink({ type: "conversation", id: entry.id });
+          return sink({ type: "brief", repo: r.name, number, cached: true });
+        }
+      }
+    }
+    const titleText = typeof (o.structured?.title as { text?: unknown } | undefined)?.text === "string" ? String((o.structured!.title as { text: string }).text) : "";
+    const ref = `${r.name.split("/")[1]} #${number}`;
+    const done = await this.run(
+      existing,
+      { kind: "brief", repo: r.name, number, offered: [...offered], read: o, title: titleOf(titleText ? `${ref} · ${titleText}` : ref), again: existing !== undefined },
+      sink,
+    );
+    if (!done || done.stop !== "end_turn") return;
+    // Cached only once a briefing was actually written.
+    const at = done.conv.items.map((i) => i.type).lastIndexOf("brief");
+    if (!done.conv.items.slice(at).some((i) => i.type === "text" && i.text.trim())) return;
+    await this.d.conversations.setBrief({ repo: r.name, number, id: done.conv.id, key }).catch(() => this.d.log("WARNING", "brief", { step: "cache", outcome: "error" }));
+  }
+
+  private async run(conversationId: string | undefined, input: TurnInput, sink: Sink): Promise<{ conv: Conversation; stop: string } | undefined> {
     const L = this.d.cfg.limits;
     let conv: Conversation | undefined;
     let resume: Transcript | undefined;
+    const error = (code: ErrorCode): undefined => {
+      sink({ type: "error", code });
+      return undefined;
+    };
     if (conversationId !== undefined) {
       conv = this.convs.get(conversationId);
       if (!conv) {
         // Not live here: a stored conversation is resumed in a new session.
-        if (this.opening.has(conversationId)) return sink({ type: "error", code: "busy" });
+        if (this.opening.has(conversationId)) return error("busy");
         this.opening.add(conversationId);
         try {
           resume = (await this.d.conversations.load(conversationId)) ?? undefined;
@@ -248,46 +314,47 @@ export class Harness {
         }
         if (!resume) {
           this.opening.delete(conversationId);
-          return sink({ type: "error", code: "conversation_gone" });
+          return error("conversation_gone");
         }
         // The conversation's caps carry across resumes.
         const u = resume.usage;
         if (u.turns >= L.sessionMaxTurns || u.inputTokens + u.outputTokens >= L.sessionMaxTokens) {
           this.opening.delete(conversationId);
-          return sink({ type: "error", code: u.turns >= L.sessionMaxTurns ? "turn_cap" : "token_cap" });
+          return error(u.turns >= L.sessionMaxTurns ? "turn_cap" : "token_cap");
         }
       } else {
-        if (conv.busy) return sink({ type: "error", code: "busy" });
-        if (conv.pending) return sink({ type: "error", code: "awaiting_confirmation" });
-        if (conv.turns >= L.sessionMaxTurns) return sink({ type: "error", code: "turn_cap" });
-        if (conv.inputTokens + conv.outputTokens >= L.sessionMaxTokens) return sink({ type: "error", code: "token_cap" });
+        if (conv.busy) return error("busy");
+        if (conv.pending) return error("awaiting_confirmation");
+        if (conv.turns >= L.sessionMaxTurns) return error("turn_cap");
+        if (conv.inputTokens + conv.outputTokens >= L.sessionMaxTokens) return error("token_cap");
         conv.busy = true;
       }
     }
     try {
-      if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
+      if (!(await this.d.grant.connected())) return error("not_connected");
       const holdId = conv?.id ?? conversationId ?? id();
       // Attachments are checked (present, not another conversation's) and loaded before anything is reserved.
       let atts: LoadedAttachment[] = [];
-      if (attachmentIds.length) {
-        const loaded = await this.d.attachments.prepare(attachmentIds, holdId).catch(() => null);
-        if (!loaded) return sink({ type: "error", code: "attachment_unavailable" });
+      if (input.kind === "owner" && input.attachmentIds.length) {
+        const loaded = await this.d.attachments.prepare(input.attachmentIds, holdId).catch(() => null);
+        if (!loaded) return error("attachment_unavailable");
         atts = loaded;
       }
       const seed = resume ? seedText(resume.items) : undefined;
       const grant = await this.reserve(holdId, conv, sink);
-      if (grant === null) return;
-      // Images, PDFs and seeded history cost input tokens: the reservation must cover a conservative estimate.
-      const estimate = inputEstimateUsd(atts, seed?.length ?? 0);
+      if (grant === null) return undefined;
+      // Images, PDFs, seeded history and a briefing's item cost input tokens: the reservation must cover an estimate.
+      const extra = (seed?.length ?? 0) + (input.kind === "brief" ? Math.min(input.read.text.length, MAX_TOOL_TEXT) : 0);
+      const estimate = inputEstimateUsd(atts, extra);
       if (estimate > 0 && grant < estimate + 0.02) {
         await this.d.budget.release(holdId).catch(() => undefined);
-        return sink({ type: "error", code: "attachments_over_budget" });
+        return error("attachments_over_budget");
       }
       if (!conv) {
         const made = await this.open(holdId, grant, sink, resume);
         if (!made) {
           await this.d.budget.release(holdId).catch(() => undefined);
-          return;
+          return undefined;
         }
         conv = made;
         sink({ type: "conversation", id: conv.id });
@@ -297,32 +364,54 @@ export class Harness {
           await this.d.api.setBudget(conv.sessionId, sessionUsd(conv) + grant);
         } catch {
           await this.d.budget.release(holdId).catch(() => undefined);
-          return sink({ type: "error", code: "upstream" });
+          return error("upstream");
         }
       }
       // Bound to this conversation now (compare-and-swap): from here no other conversation can send them.
       if (atts.length && !(await this.d.attachments.bind(atts, conv.id).catch(() => false))) {
         await this.d.budget.release(holdId).catch(() => undefined);
-        return sink({ type: "error", code: "attachment_unavailable" });
+        return error("attachment_unavailable");
       }
       for (const a of atts) if (!conv.attachmentIds.includes(a.meta.id)) conv.attachmentIds.push(a.meta.id);
       conv.grantUsd = grant;
       conv.turns++;
       conv.toolCalls = 0;
       conv.lastActive = this.d.now();
-      // Only the owner's own typed text can name a public repo for a write after attachments.
-      conv.taint.noteOwnerText(text);
-      if (atts.length) conv.taint.noteAttachments();
-      if (!conv.items.some((i) => i.type === "owner")) conv.title = titleOf(text);
-      conv.items.push(scrubItem({ type: "owner", text, attachments: atts.map((a) => infoOf(a.meta)), at: new Date(this.d.now()).toISOString() }));
       const c = conv;
-      const blocks = messageBlocks(text, atts, seed);
+      const rec = this.recording(c, sink);
+      let blocks: MessageBlock[];
+      if (input.kind === "owner") {
+        // Only the owner's own typed text can name a public repo for a write after attachments.
+        c.taint.noteOwnerText(input.text);
+        if (atts.length) c.taint.noteAttachments();
+        if (!c.items.some((i) => i.type === "owner" || i.type === "brief")) c.title = titleOf(input.text);
+        c.items.push(scrubItem({ type: "owner", text: input.text, attachments: atts.map((a) => infoOf(a.meta)), at: new Date(this.d.now()).toISOString() }));
+        blocks = messageBlocks(input.text, atts, seed);
+      } else {
+        // A briefing: the app asked, not the owner. Its item read is shown and taints like any read.
+        if (!c.items.some((i) => i.type === "owner" || i.type === "brief")) c.title = input.title;
+        c.subject = { repo: input.repo, number: input.number, offered: input.offered };
+        c.items.push({ type: "brief", repo: input.repo, number: input.number });
+        sink({ type: "brief", repo: input.repo, number: input.number, cached: false });
+        const call = `brief_${id()}`;
+        rec({ type: "tool", call, name: "item", phase: "start" });
+        c.taint.noteRead("item", { repo: input.repo }, input.read.structured);
+        rec({ type: "tool_result", call, name: "item", text: input.read.text, isError: false });
+        blocks = [
+          ...(seed ? [{ type: "text" as const, text: seed }] : []),
+          { type: "text", text: briefInstruction(input.repo, input.number, input.offered, input.again) },
+          { type: "text", text: fenceUntrusted({ source: "mcp:item", text: input.read.text }, { maxLength: MAX_TOOL_TEXT }) },
+        ];
+        c.briefing = true;
+      }
       try {
-        await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), this.recording(c, sink), true);
+        const stop = await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), rec, true);
+        return { conv: c, stop };
       } catch (e) {
         c.items.push({ type: "error", code: "upstream" });
         throw e;
       } finally {
+        c.briefing = false;
         // Kept even when the turn broke off, so history and the taint set never lag what happened.
         await this.persist(c);
       }
@@ -423,17 +512,19 @@ export class Harness {
    * One conversation's items. A write awaiting Confirm shows as pending only while this instance still holds it;
    * otherwise (resumed, ended, restarted) it shows as expired.
    */
-  async history(conversationId: string): Promise<{ id: string; title: string; updatedAt: string; items: Item[] } | null> {
+  async history(conversationId: string): Promise<{ id: string; title: string; updatedAt: string; items: Item[]; subject?: { repo: string; number: number } } | null> {
     const live = this.convs.get(conversationId);
     const stored = await this.d.conversations.load(conversationId);
     const items = live?.items ?? stored?.items;
     if (!items) return null;
     const pending = live?.pending?.action;
+    const subject = live?.subject ?? stored?.subject;
     return {
       id: conversationId,
       title: live?.title ?? stored?.title ?? "New chat",
       updatedAt: stored?.updatedAt ?? new Date(this.d.now()).toISOString(),
       items: items.map((i) => (i.type === "confirm" && i.state === "pending" && i.action !== pending ? { ...i, state: "expired" as const } : i)),
+      ...(subject ? { subject: { repo: subject.repo, number: subject.number } } : {}),
     };
   }
 
@@ -513,6 +604,8 @@ export class Harness {
         createdAt: resume?.createdAt ?? new Date(this.d.now()).toISOString(),
         // A write that awaited Confirm doesn't survive into the new session.
         items: (resume?.items ?? []).map((i) => (i.type === "confirm" && i.state === "pending" ? { ...i, state: "expired" as const } : i)),
+        subject: resume?.subject,
+        briefing: false,
       };
       this.convs.set(conv.id, conv);
       this.d.log("INFO", "session", { step: "create", outcome: "ok" });
@@ -554,6 +647,7 @@ export class Harness {
         usage: { usd: conv.costUsd, turns: conv.turns, inputTokens: conv.inputTokens, outputTokens: conv.outputTokens },
         attachmentIds: conv.attachmentIds,
         items: conv.items,
+        ...(conv.subject ? { subject: conv.subject } : {}),
       });
     } catch {
       this.d.log("ERROR", "transcript", { step: "save", outcome: "error" });
@@ -585,7 +679,7 @@ export class Harness {
     if (first) throw new Error("stream unavailable");
   }
 
-  private async turn(conv: Conversation, kick: () => Promise<void>, sink: Sink, ownerTurn: boolean): Promise<void> {
+  private async turn(conv: Conversation, kick: () => Promise<void>, sink: Sink, ownerTurn: boolean): Promise<string> {
     const deadline = this.d.now() + this.d.cfg.limits.turnSeconds * 1000;
     let stop = "stream_lost";
     const queue: Extract<GhostEvent, { type: "tool_use" }>[] = [];
@@ -637,6 +731,7 @@ export class Harness {
     }
     // Settled while the conversation is still busy, so its next turn reserves against the settled numbers.
     await this.settle(conv, stop, sink, ownerTurn);
+    return stop;
   }
 
   /** Runs one batch of tool calls. True when a write now waits for the owner. */
@@ -662,6 +757,29 @@ export class Harness {
       }
       const args = checked.args as Record<string, unknown>;
       const repo = typeof args.repo === "string" ? args.repo : undefined;
+
+      if (checked.tool === "suggest_action") {
+        // No effect but a highlight, and only on a button the app itself offered for this conversation's item.
+        const action = args.action_id as BriefAction;
+        const offered = conv.subject?.offered ?? [];
+        if (!offered.includes(action)) {
+          await refuse(offered.length ? `Not offered. The buttons offered are: ${offered.join(", ")}.` : "No buttons are offered in this conversation.");
+          continue;
+        }
+        sink({ type: "suggest", action });
+        await reply("Highlighted for the owner. It does nothing until they tap it.", false);
+        continue;
+      }
+      if (conv.briefing) {
+        // A briefing authorizes nothing: no writes or preferences, and reads only of the item's own repo, or `status`.
+        const own = conv.subject && repo !== undefined && repo.toLowerCase() === conv.subject.repo.toLowerCase();
+        const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read") && own);
+        if (!allowed) {
+          this.d.log("WARNING", "brief", { tool: checked.tool, outcome: "refused" });
+          await refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary, or status.");
+          continue;
+        }
+      }
       sink({ type: "tool", call: call.id, name: checked.tool, phase: "start" });
 
       if (isWriteTool(checked.tool)) {
@@ -814,6 +932,8 @@ function toItem(e: ChatEvent): Item | null {
     case "notice":
     case "error":
       return { ...e };
+    case "suggest":
+      return { type: "suggest", action: e.action };
     case "confirm":
       return { ...e, state: "pending" };
     default:

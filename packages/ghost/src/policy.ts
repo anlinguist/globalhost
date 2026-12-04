@@ -12,6 +12,7 @@
  *   G.Host doesn't know taints the session completely (no writes at all).
  */
 import { z } from "zod";
+import { BRIEF_ACTIONS } from "./briefing.js";
 import type { Connectors, GhostRepo } from "./config.js";
 
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
@@ -25,7 +26,7 @@ const emailArg = z.email().max(254);
 export const READ_TOOLS = ["products", "inbox", "item", "status"] as const;
 export const WRITE_TOOLS = ["file_idea", "plan", "build", "steer", "discard", "fix_review", "ship", "share_preview", "revoke_share"] as const;
 /** Handled by the backend itself, never sent to the MCP server. */
-export const LOCAL_TOOLS = ["memory_read", "propose_preference", "connector_read"] as const;
+export const LOCAL_TOOLS = ["memory_read", "propose_preference", "connector_read", "suggest_action"] as const;
 
 export type ReadTool = (typeof READ_TOOLS)[number];
 export type WriteTool = (typeof WRITE_TOOLS)[number];
@@ -63,6 +64,8 @@ export const ARGS = {
     repo: repoArg,
     query: z.string().min(1).max(500),
   }),
+  /** No effect but highlighting one of the buttons the app offered under a briefing (the harness checks it was offered). */
+  suggest_action: z.strictObject({ action_id: z.enum(BRIEF_ACTIONS) }),
 } as const satisfies Record<ToolName, z.ZodType>;
 
 export interface ToolDef {
@@ -96,6 +99,13 @@ export function toolDefinitions(connectors: Connectors): ToolDef[] {
       name: "propose_preference",
       description: "Propose remembering a preference the owner stated in this chat. The owner sees it as a diff and it is kept only if they confirm.",
       input_schema: obj({ repo: R, preference: { type: "string", maxLength: 300 }, replaces: { type: "string", maxLength: 300 } }, ["repo", "preference"]),
+    },
+    {
+      type: "custom",
+      name: "suggest_action",
+      description:
+        "In a conversation about one inbox item, recommend which of the buttons the app offered under your briefing is the right next step. It only highlights that button; it does nothing else, and the owner decides. Only the ids you were told are offered are accepted.",
+      input_schema: obj({ action_id: { type: "string", enum: [...BRIEF_ACTIONS] } }, ["action_id"]),
     },
     {
       type: "custom",

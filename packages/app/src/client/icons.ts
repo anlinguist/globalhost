@@ -12,6 +12,7 @@ const PATHS = {
   trash: ["M4.5 7h15", "M9.5 7V4.8c0-.4.4-.8.8-.8h3.4c.4 0 .8.4.8.8V7", "M6.5 7l.8 12.2c.1 1 .9 1.8 1.9 1.8h5.6c1 0 1.8-.8 1.9-1.8L17.5 7"],
   retry: ["M4.5 12a7.5 7.5 0 1 0 2.2-5.3", "M4.5 4.5v4h4"],
   back: ["M14.5 5.5 8 12l6.5 6.5"],
+  chevron: ["M9.5 5.5 16 12l-6.5 6.5"],
 } as const;
 
 export type IconName = keyof typeof PATHS | "stop";

@@ -164,7 +164,9 @@ button, input, textarea { font: inherit; color: inherit; }
 .row-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 16px; font-weight: 500; }
 .row-title .t-body { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--muted); }
-.row-ref { font-variant-numeric: tabular-nums; }
+.row-line { min-width: 0; font-weight: 600; }
+.row-line.tone-calm, .row-line.tone-done { font-weight: 500; }
+.row-ref { flex: none; font-variant-numeric: tabular-nums; }
 .empty { margin: 0; padding: 16px; background: var(--surface); border-radius: var(--radius); color: var(--muted); }
 .group-done .row-title { color: var(--muted); }
 

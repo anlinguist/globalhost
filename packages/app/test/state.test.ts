@@ -322,7 +322,7 @@ describe("products and projects", () => {
     expect(picked).toEqual(list.map((s) => s.id));
     // The list below is the project's only.
     const rows = root.all().filter((e) => e.className === "row");
-    expect(rows.map((r) => r.attrs.get("aria-label"))).toEqual(["anlinguist/family-tree #15: Question for you", "anlinguist/family-tree #12: Review escalated", "anlinguist/family-tree #8: Closed"]);
+    expect(rows.map((r) => r.attrs.get("aria-label"))).toEqual(["anlinguist/family-tree #15: A question for you.", "anlinguist/family-tree #12: The review needs your call.", "anlinguist/family-tree #8: Closed."]);
   });
 
   it("an empty scope says so in plain words", () => {

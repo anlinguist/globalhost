@@ -1,4 +1,5 @@
-// The Ghost app shell (ADR-0030): Chat is the home screen; the Inbox (and an item, with its actions), Chats (saved
+// The Ghost app shell (ADR-0030): Chat is the home screen; opening an inbox item opens its briefing there (ADR-0024,
+// "Briefings"), with the item's buttons and a Details sheet. The Inbox, an item's Details, Chats (saved
 // conversations) and Settings open over it as bottom sheets from the header. Every string reaches the page as text
 // (render.ts, view.ts); the CSP's Trusted Types refuse any HTML sink.
 //
@@ -18,12 +19,13 @@ import {
   type ToolName,
   type ToolResult,
 } from "./api.js";
-import { currentConversation, isBusy, newChat, onBusy, openConversation, renderChat } from "./chat.js";
+import { briefActionLabel, briefActions, fallbackBrief, type BriefActionId } from "./briefing.js";
+import { currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, renderChat, type BriefContext } from "./chat.js";
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
 import { icon } from "./icons.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
-import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox } from "./model.js";
+import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
 import { Sheet } from "./sheet.js";
@@ -275,7 +277,7 @@ async function renderInbox(): Promise<void> {
 async function renderItem(repo: string, number: number): Promise<void> {
   const mine = ++token;
   const title = `${repo.split("/")[1]} #${number}`;
-  loading(title, true);
+  loading(title);
   const r = await callTool("item", { repo, number, structured: true });
   if (mine !== token) return;
   if (!r.ok) return renderProblem(title, r, () => void renderItem(repo, number));
@@ -283,7 +285,7 @@ async function renderItem(repo: string, number: number): Promise<void> {
   if (model && model.repo === repo && model.number === number) {
     const isPr = model.kind === "pr";
     const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr), open: openItem });
-    show(title, true, view as unknown as Node);
+    show(title, false, view as unknown as Node);
     markLive();
     return;
   }
@@ -296,8 +298,62 @@ async function renderItem(repo: string, number: number): Promise<void> {
     for (const id of fallbackActions(kind)) row.append(button(ACTION_LABEL[id][kind === "issue" ? "issue" : "pr"], () => runAction(id, repo, number, kind === "pull request"), "btn quiet"));
     parts.push(row);
   }
-  show(title, true, ...parts, out);
+  show(title, false, ...parts, out);
   markLive();
+}
+
+// ---- an item's briefing ---------------------------------------------------------------------------------------------
+// Opening an inbox item opens its conversation in the chat: Ghost briefs, and the buttons under it are this app's, from
+// the item's state (briefing.ts). Each runs the same path as in Details. Everything else about the item is behind the
+// chip above the conversation (Details, `#/details/…`).
+
+/** The item whose briefing the chat shows (its buttons are redrawn after an action). */
+let briefing: { repo: string; number: number } | null = null;
+
+function briefContext(item: Item): BriefContext {
+  const isPr = item.kind === "pr";
+  const label = `${item.repo.split("/")[1]} #${item.number} · ${item.title.text.replace(/\s+/g, " ").trim() || "(no title)"}`;
+  return {
+    repo: item.repo,
+    number: item.number,
+    label,
+    offered: briefActions(item).map((id) => ({ id, label: briefActionLabel(id, item) })),
+    fallback: fallbackBrief(item),
+    act: (id: BriefActionId) => {
+      if (id === "open_pr") {
+        if (item.factoryPr !== null) openItem(item.repo, item.factoryPr);
+        return;
+      }
+      runAction(id, item.repo, item.number, isPr);
+    },
+  };
+}
+
+async function briefItem(repo: string, number: number): Promise<void> {
+  const mine = ++token;
+  const title = `${repo.split("/")[1]} #${number}`;
+  loading(title);
+  const r = await callTool("item", { repo, number, structured: true });
+  if (mine !== token) return;
+  if (!r.ok) return renderProblem(title, r, () => void briefItem(repo, number));
+  const model = r.isError ? null : parseItem(r.structured);
+  // Without a structured copy there's no state to brief from or buttons to offer: Details, as before.
+  if (!model || model.repo !== repo || model.number !== number) return go({ screen: "details", repo, number });
+  if (openBriefing(briefContext(model)) === "busy") {
+    const box = el("div", "panel");
+    box.append(el("p", "lead", "Ghost is still answering in the chat. Open this again when the reply is done."), button("Details", () => go({ screen: "details", repo, number }), "btn quiet"));
+    return show(title, false, box);
+  }
+  briefing = { repo, number };
+  panel.close();
+}
+
+/** After an action under a briefing: the item is read again and its buttons drawn from the new state (no model call). */
+async function refreshBriefButtons(repo: string, number: number): Promise<void> {
+  void refreshBadge(true);
+  const r = await callTool("item", { repo, number, structured: true });
+  const model = r.ok && !r.isError ? parseItem(r.structured) : null;
+  if (model && model.repo === repo && model.number === number) refreshBriefing(repo, number, briefContext(model).offered);
 }
 
 // ---- Chats: saved conversations --------------------------------------------------------------------------------------
@@ -481,7 +537,9 @@ function showResult(title: string, r: ToolResult): void {
     () => {
       sheet.close();
       if (!r.isError) {
-        route();
+        // Under a briefing, only its buttons are redrawn from the new state: a new briefing waits until the owner opens it.
+        if (briefing) void refreshBriefButtons(briefing.repo, briefing.number);
+        if (!briefing || parseRoute(location.hash).screen === "details") route();
         void refreshBadge(true);
       }
     },
@@ -756,8 +814,9 @@ function route(): void {
   if (r.screen === "inbox") void renderInbox();
   else if (r.screen === "notifications") void renderSettings();
   else if (r.screen === "chats") void renderChats();
-  // `#/actions/…` (older links and notifications) opens the item: its actions are on it now.
-  else void renderItem(r.repo, r.number);
+  else if (r.screen === "details") void renderItem(r.repo, r.number);
+  // An item (and `#/actions/…`, older links and notifications) opens as its briefing in the chat.
+  else void briefItem(r.repo, r.number);
 }
 
 interface TrustedTypesFactory {
@@ -787,6 +846,7 @@ function registerServiceWorker(): void {
 }
 
 function wireHeader(): void {
+  onSubjectDetails((repo, number) => go({ screen: "details", repo, number }));
   inboxButton.addEventListener("click", () => go({ screen: "inbox" }));
   (document.getElementById("open-chats") as HTMLButtonElement).addEventListener("click", () => go({ screen: "chats" }));
   (document.getElementById("open-settings") as HTMLButtonElement).addEventListener("click", () => go({ screen: "notifications" }));

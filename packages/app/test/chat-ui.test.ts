@@ -266,8 +266,10 @@ describe("the screen's source", () => {
   it("history cards are inert, except the one pending confirmation the chat still waits on", async () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
-    const open = src.slice(src.indexOf("export async function openConversation"), src.indexOf("// ---- the screen"));
-    expect(open).toMatch(/const pending = pendingConfirmOf\(c\.items\);/);
+    // Saved items are drawn by drawItems (openConversation and a replayed briefing both use it).
+    const open = src.slice(src.indexOf("function drawItems"), src.indexOf("export function openBriefing"));
+    expect(src.slice(src.indexOf("export async function openConversation"), src.indexOf("// ---- the screen"))).toMatch(/drawItems\(c\.items\);/);
+    expect(open).toMatch(/const pending = pendingConfirmOf\(items\);/);
     expect(open).toMatch(/else if \(item === pending\) append\(confirmCard\(item, true\)\);\s*else handle\(item, false\);/);
     expect(open).not.toMatch(/handle\(item, true\)|handle\(item\)/);
     const card = src.slice(src.indexOf("function confirmCard"), src.indexOf("const settle = "));

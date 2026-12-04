@@ -44,6 +44,10 @@ async function start() {
         sink({ type: "text", text: "hello" });
         sink({ type: "done", stop: "end_turn", sessionUsd: 0.01, todayUsd: 0.01, limitUsd: 2 });
       },
+      brief: async (repo: string, number: number, offered: readonly string[], sink: (e: ChatEvent) => void) => {
+        calls.push(`brief:${repo}#${number}:${offered.join(",")}`);
+        sink({ type: "brief", repo, number, cached: true });
+      },
       confirm: async () => undefined,
       decideMemory: async () => "kept" as const,
       end: async () => true,
@@ -116,6 +120,25 @@ describe("ingress", () => {
     expect((await post(base, "/api/ghost/chat", { message: "" }, h)).status).toBe(400);
     expect((await post(base, "/api/ghost/chat", { message: "x", extra: 1 }, h)).status).toBe(400);
     expect((await post(base, "/api/ghost/confirm", { conversation: "x", action: "y", approve: "yes" }, h)).status).toBe(400);
+  });
+
+  it("takes a briefing request only with a repo, a number and at most three known buttons", async () => {
+    const { base, calls } = await start();
+    const h = { "cf-access-jwt-assertion": jwt(), origin: APP };
+    const ok = await post(base, "/api/ghost/brief", { repo: "owner/pub-app", number: 7, offered: ["ship", "steer"] }, h);
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain("event: brief");
+    expect(calls).toContain("brief:owner/pub-app#7:ship,steer");
+    for (const bad of [
+      { repo: "owner/pub-app", number: 7, offered: ["merge_now"] },
+      { repo: "owner/pub-app", number: 7, offered: ["ship", "ship"] },
+      { repo: "owner/pub-app", number: 7, offered: ["ship", "steer", "share", "plan"] },
+      { repo: "../etc", number: 7, offered: [] },
+      { repo: "owner/pub-app", number: 0, offered: [] },
+      { repo: "owner/pub-app", number: 7, offered: [], label: "Ship now" },
+    ])
+      expect((await post(base, "/api/ghost/brief", bad, h)).status).toBe(400);
+    expect((await post(base, "/api/ghost/brief", { repo: "owner/pub-app", number: 7, offered: [] }, { "cf-access-jwt-assertion": jwt(), origin: "https://evil.example" })).status).toBe(403);
   });
 
   it("binds the OAuth flow to a __Host- cookie; the callback needs it", async () => {

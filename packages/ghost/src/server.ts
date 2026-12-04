@@ -7,6 +7,7 @@
  *   GET  /api/ghost/oauth/callback   the MCP server's redirect; 303 to /#/chat
  *   POST /api/ghost/disconnect       forgets the grant and revokes it
  *   POST /api/ghost/chat             {conversation?, message} -> text/event-stream of ChatEvents
+ *   POST /api/ghost/brief            {repo, number, offered} -> text/event-stream: a briefing on one inbox item (cached per state)
  *   POST /api/ghost/confirm          {conversation, action, approve} -> text/event-stream (the turn continues)
  *   POST /api/ghost/memory           {conversation, id, keep} -> {result}
  *   POST /api/ghost/end              {conversation}
@@ -24,6 +25,7 @@ import { z } from "zod";
 import type { KeySource } from "@globalhost/access-guard";
 import { ACCESS_HEADER, checkAccess, checkOrigin } from "./access.js";
 import { declaredType, ID_RE, isImage, isText, MAX_ATTACHMENTS_PER_MESSAGE, maxBytesFor, type Attachments } from "./attachments.js";
+import { BRIEF_ACTIONS, MAX_OFFERED } from "./briefing.js";
 import type { GhostConfig } from "./config.js";
 import type { McpGrant } from "./grant.js";
 import type { ChatEvent, Harness } from "./harness.js";
@@ -36,7 +38,7 @@ export interface ServerDeps {
   cfg: Pick<GhostConfig, "appOrigin" | "accessTeam" | "accessAud" | "owners" | "limits">;
   keys: KeySource;
   grant: Pick<McpGrant, "connect" | "callback" | "connected" | "disconnect">;
-  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end" | "sweep" | "conversationList" | "history" | "deleteConversation">;
+  harness: Pick<Harness, "chat" | "brief" | "confirm" | "decideMemory" | "end" | "sweep" | "conversationList" | "history" | "deleteConversation">;
   attachments: Pick<Attachments, "upload" | "get">;
   log: Logger;
   /** Milliseconds. */
@@ -53,6 +55,11 @@ const ATTACHMENT_PATH = /^\/api\/ghost\/attachments\/([A-Za-z0-9_-]{24})$/;
 const ConfirmBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), action: z.string().regex(/^[A-Za-z0-9_-]{24}$/), approve: z.boolean() });
 const MemoryBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), id: z.string().regex(/^[A-Za-z0-9_-]{16}$/), keep: z.boolean() });
 const EndBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/) });
+const BriefBody = z.strictObject({
+  repo: z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/).refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes("..")),
+  number: z.number().int().min(1).max(9_999_999_999),
+  offered: z.array(z.enum(BRIEF_ACTIONS)).max(MAX_OFFERED).refine((a) => new Set(a).size === a.length),
+});
 
 const SECURITY_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
@@ -254,6 +261,13 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
           if (!b.success) return send(res, 400, { error: "bad_request" });
           const emit = sse(res);
           await d.harness.chat(b.data.conversation, b.data.message, emit, b.data.attachments ?? []);
+          return void res.end();
+        }
+        case "/api/ghost/brief": {
+          const b = BriefBody.safeParse(body);
+          if (!b.success) return send(res, 400, { error: "bad_request" });
+          const emit = sse(res);
+          await d.harness.brief(b.data.repo, b.data.number, b.data.offered, emit);
           return void res.end();
         }
         case "/api/ghost/confirm": {
