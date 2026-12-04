@@ -811,6 +811,12 @@ export class Harness {
           await refuse("One write at a time: wait for the owner's answer to the first, then ask again.");
           continue;
         }
+        // In an item's conversation a steer goes to that item, unless the owner's own latest message names another.
+        if (checked.tool === "steer" && conv.subject && !steerTargetOk(conv.subject, String(repo), Number(args.number), lastOwnerText(conv.items))) {
+          this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: "other_item" });
+          await refuse(`In this conversation a steer goes to ${conv.subject.repo}#${conv.subject.number}. To steer another item, the owner has to name it (for example ${String(repo)}#${Number(args.number)}).`);
+          continue;
+        }
         const ok = conv.taint.checkWrite(String(repo));
         if (!ok.ok) {
           this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: ok.code });
@@ -983,4 +989,33 @@ export function upstreamErrorFields(e: unknown): Record<string, string | number>
     .replace(/\s+/g, " ")
     .slice(0, 300);
   return o;
+}
+
+/** The owner's latest message in a conversation ("" if none). */
+function lastOwnerText(items: readonly Item[]): string {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.type === "owner") return it.text;
+  }
+  return "";
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Whether a steer from an item's conversation may go to `repo#number`: the conversation's own item always; another only
+ * if the owner's latest message names it, as `owner/name#n`, `name#n`, `name #n` or `name n`, or `#n` alone in the same
+ * product. Text Ghost read (the item, comments) can't name it: only the owner's own words count.
+ */
+export function steerTargetOk(subject: { repo: string; number: number }, repo: string, number: number, ownerText: string): boolean {
+  const same = repo.toLowerCase() === subject.repo.toLowerCase();
+  if (same && number === subject.number) return true;
+  if (!Number.isInteger(number) || number < 1) return false;
+  const text = ownerText.toLowerCase();
+  const full = escapeRe(repo.toLowerCase());
+  const short = escapeRe(repo.toLowerCase().split("/")[1] ?? "");
+  const n = String(number);
+  const end = "(?![0-9])";
+  if (new RegExp(`(?:^|[^a-z0-9._/-])(?:${full}|${short})\\s*#?\\s*${n}${end}`).test(text)) return true;
+  return same && new RegExp(`(?:^|[^a-z0-9._/-])#${n}${end}`).test(text);
 }

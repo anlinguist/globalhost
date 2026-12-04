@@ -29,7 +29,7 @@ function reviewOf(v: unknown): Review | null | undefined {
   return { verdict: r.verdict as Review["verdict"], onHead: r.onHead, escalations: r.escalations };
 }
 
-const ORDER: readonly BriefAction[] = ["ship", "fix_review", "build", "rebuild", "plan", "share", "steer"];
+const ORDER: readonly BriefAction[] = ["ship", "fix_review", "build", "rebuild", "plan", "share"];
 
 export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const s = obj(structured);
@@ -61,13 +61,14 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const shippable = !!onHead && onHead.verdict !== "escalate" && !onHead.escalations && (!draft || factoryPr);
 
   // The state's primary action: STATE_RULES in order, first match (the rules that can't match an open item are left out).
+  // Steer is never a briefing button (the chat is the steer), so a state whose primary is Steer leads with nothing.
   const primaryOf = (): BriefAction | null => {
-    if (has("factory:blocked")) return "steer";
+    if (has("factory:blocked")) return null;
     if (isPr && has("factory:fix-review")) return null;
     if (isPr && has("factory:ship")) return null;
     if (isPr && escalated) return "fix_review";
     if (has("needs:owner-approval")) return !isPr ? null : onHead?.verdict === "changes" ? "fix_review" : shippable ? "ship" : null;
-    if (isPr && has("factory:failed")) return "steer";
+    if (isPr && has("factory:failed")) return null;
     if (!isPr && has("factory:failed")) return has("factory:planned") ? "rebuild" : "plan";
     if (isPr && onHead?.verdict === "changes") return "fix_review";
     if (isPr && shippable) return "ship";
@@ -81,15 +82,13 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   let primary = primaryOf();
   if (isPr && !factoryPr) primary = null;
 
-  // The other actions (the app's itemActions), less discard and ending shares.
+  // The other actions (the app's itemActions), less steer, discard and ending shares.
   const others = new Set<BriefAction>();
-  if (!isPr) {
-    if ([...own].some((l) => l.startsWith("factory:")) && primary !== "steer") others.add("steer");
-  } else {
+  // An issue has no others here (its only other action is Steer).
+  if (isPr) {
     if (!factoryPr) return [];
     if (primary !== "fix_review" && onHead && !has("factory:fix-review") && (onHead.verdict === "changes" || escalated)) others.add("fix_review");
     if (primary !== "ship" && shippable && !has("factory:ship")) others.add("ship");
-    if (primary !== "steer") others.add("steer");
     if (Array.isArray(pr!.previews) && pr!.previews.length > 0) others.add("share");
   }
   // In a briefing, Ship is offered only when the review of the head passed outright.

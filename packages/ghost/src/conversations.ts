@@ -85,6 +85,24 @@ export const TranscriptSchema = z.strictObject({
   items: z.array(ItemSchema).max(ITEMS_MAX),
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
+
+/** Briefing buttons that were offered once and no longer are (`steer`, 2026-12-04: the chat is the steer). */
+const RETIRED_ACTIONS: readonly string[] = ["steer"];
+
+/**
+ * A transcript saved before a button was retired still loads: its suggestion of that button and the button in its
+ * `subject.offered` are dropped (nothing else changes; anything else that doesn't parse still fails).
+ */
+export function dropRetired(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const t = { ...(raw as Record<string, unknown>) };
+  const retired = (v: unknown) => typeof v === "string" && RETIRED_ACTIONS.includes(v);
+  const retiredSuggest = (i: unknown) => typeof i === "object" && i !== null && (i as { type?: unknown }).type === "suggest" && retired((i as { action?: unknown }).action);
+  if (Array.isArray(t.items)) t.items = t.items.filter((i) => !retiredSuggest(i));
+  const subject = t.subject as { offered?: unknown } | undefined;
+  if (typeof subject === "object" && subject !== null && Array.isArray(subject.offered)) t.subject = { ...subject, offered: subject.offered.filter((x) => !retired(x)) };
+  return t;
+}
 export type TranscriptInput = z.input<typeof TranscriptSchema>;
 
 const IndexEntry = z.strictObject({ id: z.string().regex(ID_RE), title: z.string().max(TITLE_MAX + 1), updatedAt: z.string(), preview: z.string().max(PREVIEW_MAX + 1) });
@@ -182,7 +200,7 @@ export class Conversations {
     const obj = await this.store.read(transcriptObject(id), TRANSCRIPT_MAX_BYTES + 64 * 1024);
     if (!obj) return null;
     try {
-      const r = TranscriptSchema.safeParse(JSON.parse(obj.body));
+      const r = TranscriptSchema.safeParse(dropRetired(JSON.parse(obj.body)));
       return r.success && r.data.id === id ? r.data : null;
     } catch {
       return null;

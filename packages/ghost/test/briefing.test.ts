@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { briefInstruction, briefKey, type BriefAction } from "../src/briefing.js";
 import type { CallOutcome } from "../src/grant.js";
-import type { ChatEvent } from "../src/harness.js";
+import { transcriptObject } from "../src/conversations.js";
+import { steerTargetOk, type ChatEvent } from "../src/harness.js";
 import { toolDefinitions } from "../src/policy.js";
 import { endTurn, needs, say, setup, use, type Brain } from "./fakes.js";
 
@@ -42,7 +43,7 @@ const briefer: Brain = (input) => {
   return [endTurn()];
 };
 
-const OFFERED: BriefAction[] = ["ship", "share", "steer"];
+const OFFERED: BriefAction[] = ["ship", "share"];
 
 const types = (events: ChatEvent[]) => events.map((e) => e.type);
 
@@ -63,6 +64,14 @@ describe("briefing cache key", () => {
 
   it("without a structured copy, keys on the whole text", () => {
     expect(briefKey(undefined, "a", OFFERED)).not.toBe(briefKey(undefined, "b", OFFERED));
+  });
+});
+
+describe("briefing instruction", () => {
+  it("offers no Steer button, and says the owner can just reply to change the work", () => {
+    const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
+    expect(t).not.toMatch(/"steer"/);
+    expect(t).toContain("they can just reply here to change it");
   });
 });
 
@@ -203,7 +212,7 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 describe("suggest_action", () => {
   it("is a custom tool limited to the briefing buttons' ids", () => {
     const def = toolDefinitions(NO_CONNECTORS).find((t) => t.name === "suggest_action")!;
-    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "steer", "fix_review", "ship", "share", "open_pr"] });
+    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr"] });
   });
 
   it("can't name an action that wasn't offered, or one that doesn't exist", async () => {
@@ -280,5 +289,74 @@ describe("prompt injection in the item during a briefing", () => {
     await s.harness.chat(id, "ship it", s.sink);
     expect(s.events.find((e) => e.type === "confirm")).toMatchObject({ tool: "ship" });
     expect(s.grant.calls.map((c) => c.name)).toEqual(["item"]);
+  });
+});
+
+describe("saved before Steer left the briefing buttons", () => {
+  it("still loads: the old suggestion of steer and steer in the offered list are dropped, nothing else", async () => {
+    const s = setup(briefer, { answer: answerWith(() => prItem()) });
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    const id = (s.events[0] as { id: string }).id;
+    const t = (await s.conversations.load(id))!;
+    // The shape an earlier version saved: `steer` offered and suggested.
+    const old = { ...t, subject: { ...t.subject!, offered: ["steer", "ship", "share"] }, items: [...t.items, { type: "suggest", action: "steer" }, { type: "text", text: "after" }] };
+    await s.store.write(transcriptObject(id), JSON.stringify(old));
+    const loaded = await s.conversations.load(id);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.subject!.offered).toEqual(["ship", "share"]);
+    expect(loaded!.items.map((i) => i.type)).toEqual([...t.items.map((i) => i.type), "text"]);
+    expect((await s.harness.history(id))!.items.length).toBeGreaterThan(0);
+  });
+
+  it("anything else that doesn't parse still fails", async () => {
+    const s = setup(briefer, { answer: answerWith(() => prItem()) });
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    const id = (s.events[0] as { id: string }).id;
+    const t = (await s.conversations.load(id))!;
+    await s.store.write(transcriptObject(id), JSON.stringify({ ...t, items: [...t.items, { type: "suggest", action: "merge_now" }] }));
+    expect(await s.conversations.load(id)).toBeNull();
+  });
+});
+
+describe("a steer from an item's conversation", () => {
+  it("goes to that item; another only when the owner's own latest message names it", () => {
+    const subject = { repo: "owner/pub-app", number: 7 };
+    expect(steerTargetOk(subject, "owner/pub-app", 7, "make it blue")).toBe(true);
+    expect(steerTargetOk(subject, "OWNER/pub-app", 7, "")).toBe(true);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "make it blue")).toBe(false);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "on owner/pub-app#9, make it blue")).toBe(true);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "pub-app #9 should be blue")).toBe(true);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "tell #9 to be blue")).toBe(true);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "tell #90 to be blue")).toBe(false);
+    expect(steerTargetOk(subject, "owner/pub-app", 9, "steer my-pub-app#9")).toBe(false);
+    expect(steerTargetOk(subject, "owner/other-app", 9, "tell #9 to be blue")).toBe(false);
+    expect(steerTargetOk(subject, "owner/other-app", 9, "other-app 9: make it blue")).toBe(true);
+  });
+
+  /** After the briefing, the owner replies; the model steers `target`. */
+  async function steerAfter(ownerText: string, target: { repo: string; number: number }) {
+    const s = setup(briefer, { answer: answerWith(() => prItem()) });
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    const id = (s.events[0] as { id: string }).id;
+    s.api.brain = (input) => (input.kind === "message" ? [use("steer", { ...target, body: "Use the blue theme." }, "w"), needs("w")] : [endTurn()]);
+    s.events.length = 0;
+    await s.harness.chat(id, ownerText, s.sink);
+    return s;
+  }
+
+  it("to the conversation's item waits for Confirm", async () => {
+    const s = await steerAfter("use the blue theme", { repo: "owner/pub-app", number: 7 });
+    expect(s.events.find((e) => e.type === "confirm")).toMatchObject({ tool: "steer" });
+  });
+
+  it("to another item the owner didn't name is refused (even if the item's text names it)", async () => {
+    const s = await steerAfter("use the blue theme", { repo: "owner/pub-app", number: 9 });
+    expect(s.events.some((e) => e.type === "confirm")).toBe(false);
+    expect(s.api.sessions.at(-1)!.inputs.at(-1)).toMatchObject({ kind: "tool_result", isError: true, text: expect.stringContaining("owner/pub-app#7") });
+  });
+
+  it("to another item the owner named waits for Confirm", async () => {
+    const s = await steerAfter("on pub-app#9 use the blue theme", { repo: "owner/pub-app", number: 9 });
+    expect(s.events.find((e) => e.type === "confirm")).toMatchObject({ tool: "steer" });
   });
 });

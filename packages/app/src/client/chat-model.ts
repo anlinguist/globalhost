@@ -356,3 +356,8 @@ export function suggestionOf(items: readonly HistoryItem[], offered: readonly Br
   return null;
 }
 
+/** The composer's hint. In an item's conversation the chat is the steer: a reply can change the work, or ask about it. */
+export function composerPlaceholder(awaiting: boolean, itemBound: boolean): string {
+  if (awaiting) return "Answer the card above first";
+  return itemBound ? "Reply to steer or ask…" : "Message Ghost";
+}

@@ -9,13 +9,14 @@
 import { derive, itemActions, itemSituation, type ActionId, type Item } from "./model.js";
 
 /** The buttons a briefing can offer: the item's own actions, plus "open its pull request" for an issue already built. */
-export const BRIEF_ACTIONS = ["plan", "build", "rebuild", "steer", "fix_review", "ship", "share", "open_pr"] as const;
+// No Steer: under a briefing the chat itself is the steer (the owner replies, Ghost proposes `steer`). Details keeps it.
+export const BRIEF_ACTIONS = ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr"] as const;
 export type BriefActionId = (typeof BRIEF_ACTIONS)[number];
 
 export const isBriefAction = (v: unknown): v is BriefActionId => typeof v === "string" && (BRIEF_ACTIONS as readonly string[]).includes(v);
 
 /** After the state's primary action, the rest in this order. Discard and ending shares stay in Details. */
-const ORDER: readonly BriefActionId[] = ["ship", "fix_review", "build", "rebuild", "plan", "share", "steer"];
+const ORDER: readonly BriefActionId[] = ["ship", "fix_review", "build", "rebuild", "plan", "share"];
 const MAX = 3;
 
 /**
@@ -31,13 +32,13 @@ export function briefActions(item: Item): BriefActionId[] {
   // Ship is offered here only when the review of the head passed outright (Details still offers it otherwise).
   const rv = item.pr?.review;
   if (!(rv && rv.onHead && rv.verdict === "pass" && !rv.escalations)) pool.delete("ship");
-  const rest = ORDER.filter((a) => a !== primary && pool.has(a as ActionId));
-  return [...(primary ? [primary as BriefActionId] : []), ...rest].slice(0, MAX);
+  const lead = primary && isBriefAction(primary) ? primary : null;
+  const rest = ORDER.filter((a) => a !== lead && pool.has(a as ActionId));
+  return [...(lead ? [lead] : []), ...rest].slice(0, MAX);
 }
 
 /** A button's words. `open_pr` names the PR (a number the parser checked). */
 export function briefActionLabel(id: BriefActionId, item: Pick<Item, "kind" | "factoryPr">): string {
-  const isPr = item.kind === "pr";
   switch (id) {
     case "plan":
       return "Ask for a plan";
@@ -45,8 +46,6 @@ export function briefActionLabel(id: BriefActionId, item: Pick<Item, "kind" | "f
       return "Approve plan and build";
     case "rebuild":
       return "Build again";
-    case "steer":
-      return isPr ? "Steer…" : "Reply…";
     case "fix_review":
       return "Fix the review";
     case "ship":
@@ -73,14 +72,14 @@ const RULE_WORDS: Record<string, Words> = {
   closed: { blocked: "It's closed.", next: "Nothing left to do." },
   unknown: { blocked: "I couldn't read where it stands.", next: "Look in Details." },
   "issue-has-pr": { blocked: "The plan was built, and the work is on its pull request now.", next: "Open the pull request to see where it stands." },
-  blocked: { blocked: "The factory stopped to ask you something, and waits for your reply.", next: "Read the question in Details and reply." },
+  blocked: { blocked: "The factory stopped to ask you something, and waits for your reply.", next: "Read the question in Details, then answer it here." },
   fixing: { blocked: "Nothing is blocked: the builder is working through the review.", next: WORKING.next },
   shipping: { blocked: "Nothing is blocked: it's on its way out.", next: WORKING.next },
-  escalated: { blocked: "That is a call only you can make, so it waits for you.", next: "Read the review in Details, then ask for a fix round or steer the builder." },
+  escalated: { blocked: "That is a call only you can make, so it waits for you.", next: "Read the review in Details, then ask for a fix round, or reply here to steer the builder." },
   "needs-approval": { blocked: "It needs your approval before it can ship.", next: "Read the review in Details, then decide." },
-  "pr-failed": { blocked: "The last run failed, so nothing is moving.", next: "Look at what failed in Details, then steer the builder." },
+  "pr-failed": { blocked: "The last run failed, so nothing is moving.", next: "Look at what failed in Details, then reply here to steer the builder." },
   "issue-failed": { blocked: "The last run failed, so nothing is moving.", next: "Try again when you're ready." },
-  changes: { blocked: "It won't ship until the review's changes are made.", next: "Ask for a fix round, or steer the builder." },
+  changes: { blocked: "It won't ship until the review's changes are made.", next: "Ask for a fix round, or reply here to steer the builder." },
   ready: { blocked: "Nothing blocks it but your ship.", next: "Ship it when you're ready; you confirm with your passkey." },
   draft: { blocked: "It's still a draft.", next: WORKING.next },
   "not-checked": { blocked: "I couldn't read its review.", next: "Look in Details." },
@@ -90,7 +89,7 @@ const RULE_WORDS: Record<string, Words> = {
   "issue-pr-closed": { blocked: "Its pull request was closed without shipping.", next: "Build it again if you still want it." },
   "issue-in-review": { blocked: "Nothing is blocked: it's in review.", next: WORKING.next },
   "issue-building": WORKING,
-  "plan-ready": { blocked: "It waits for you to approve the plan.", next: "Read the plan in Details, then approve it to start the build, or reply to revise it." },
+  "plan-ready": { blocked: "It waits for you to approve the plan.", next: "Read the plan in Details, then approve it to start the build, or reply here to revise it." },
   planning: { blocked: "Nothing is blocked: the planner is writing a plan.", next: WORKING.next },
   demoted: { blocked: "The factory lowered its autonomy here, so it waits for you.", next: "Have a look in Details." },
   "factory-issue": WORKING,
