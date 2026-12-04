@@ -21,9 +21,37 @@ const repoArg = z
   .regex(REPO)
   .refine((r) => !r.split("/")[1]!.startsWith(".") && !r.includes(".."), "not a repository name");
 const numberArg = z.number().int().min(1).max(9_999_999_999);
+
+/** Repo-relative paths and refs for the code reads, with the MCP server's own rules (packages/mcp `code.ts`). */
+const PATH_CHARS = /^[A-Za-z0-9._@+=,~()[\] /-]+$/;
+export const MAX_PATH = 400;
+export function validPath(p: string): boolean {
+  if (p.length === 0 || p.length > MAX_PATH || !PATH_CHARS.test(p) || p.startsWith("/") || p.endsWith("/")) return false;
+  return p.split("/").every((s) => s.length > 0 && s.length <= 255 && s !== "." && s !== ".." && s.trim() === s);
+}
+/** A branch name (a safe subset of git's rules), `pr:<n>` (that PR's head), or a commit SHA. */
+export function validRef(r: string): boolean {
+  if (/^pr:[1-9][0-9]{0,9}$/.test(r) || /^[0-9a-f]{7,40}$/.test(r)) return true;
+  if (!/^[A-Za-z0-9._/-]{1,200}$/.test(r)) return false;
+  if (r.startsWith("/") || r.startsWith("-") || r.startsWith(".") || r.endsWith("/") || r.endsWith(".") || r.endsWith(".lock")) return false;
+  return !r.includes("..") && !r.includes("//") && !r.includes("/.");
+}
+/** A code search that stays in its repo: only qualifiers that narrow (repo:, org:, user: and the rest are refused). */
+const NARROWING = new Set(["path", "language", "filename", "extension", "in", "size"]);
+export function validQuery(q: string): boolean {
+  if (q.trim().length === 0 || q.length > 200 || [...q].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return false;
+  for (const m of q.matchAll(/([A-Za-z_-]+)\s*:/g)) if (!NARROWING.has(m[1]!.toLowerCase())) return false;
+  return true;
+}
+const pathArg = z.string().refine(validPath, "not a repository path");
+const refArg = z.string().refine(validRef, "not a branch, pr:<n> or commit SHA");
+const lineArg = z.number().int().min(1).max(1_000_000);
 const emailArg = z.email().max(254);
 
-export const READ_TOOLS = ["products", "inbox", "item", "status"] as const;
+export const READ_TOOLS = ["products", "inbox", "item", "status", "read_file", "list_files", "search_code"] as const;
+/** Reads of a repo's code (ADR-0024, amendment 2026-12-04 "Code reads"): read-only, through the same MCP grant. */
+export const CODE_TOOLS = ["read_file", "list_files", "search_code"] as const;
+export const isCodeTool = (n: string): n is (typeof CODE_TOOLS)[number] => (CODE_TOOLS as readonly string[]).includes(n);
 export const WRITE_TOOLS = ["file_idea", "plan", "build", "steer", "discard", "fix_review", "ship", "share_preview", "revoke_share"] as const;
 /** Handled by the backend itself, never sent to the MCP server. */
 export const LOCAL_TOOLS = ["memory_read", "propose_preference", "connector_read", "suggest_action"] as const;
@@ -43,6 +71,11 @@ export const ARGS = {
   inbox: z.strictObject({ repo: repoArg.optional() }),
   item: z.strictObject({ repo: repoArg, number: numberArg }),
   status: z.strictObject({}),
+  read_file: z
+    .strictObject({ repo: repoArg, path: pathArg, ref: refArg.optional(), start_line: lineArg.optional(), end_line: lineArg.optional() })
+    .refine((a) => a.start_line === undefined || a.end_line === undefined || a.end_line >= a.start_line, "end_line before start_line"),
+  list_files: z.strictObject({ repo: repoArg, path: pathArg.optional(), ref: refArg.optional() }),
+  search_code: z.strictObject({ repo: repoArg, query: z.string().refine(validQuery, "not a code search for one repo") }),
   file_idea: z.strictObject({ repo: repoArg, title: z.string().min(1).max(256), body: z.string().max(8000).optional() }),
   plan: z.strictObject({ repo: repoArg, number: numberArg }),
   build: z.strictObject({ repo: repoArg, number: numberArg }),
@@ -77,6 +110,8 @@ export interface ToolDef {
 
 const R = { type: "string", pattern: REPO.source, description: "owner/name of a product repo" };
 const N = { type: "integer", minimum: 1 };
+const P = { type: "string", maxLength: MAX_PATH, description: "repo-relative path, no leading / and no .." };
+const REF = { type: "string", maxLength: 200, description: "branch, pr:<n> or commit SHA; default: the default branch" };
 const obj = (properties: Record<string, unknown>, required: string[] = []): ToolDef["input_schema"] => ({
   type: "object",
   properties,
@@ -93,6 +128,21 @@ export function toolDefinitions(connectors: Connectors): ToolDef[] {
     { type: "custom", name: "inbox", description: "What needs the owner: factory PRs, plans awaiting approval, questions, failed runs. Pass repo to scope it to one product.", input_schema: obj({ repo: R }) },
     { type: "custom", name: "item", description: "One issue or PR: state, labels, body, recent comments; for a PR its preview, CI, review verdict and cost.", input_schema: obj({ repo: R, number: N }, ["repo", "number"]) },
     { type: "custom", name: "status", description: "Pause and spend state of the factory.", input_schema: obj({}) },
+    {
+      type: "custom",
+      name: "read_file",
+      description:
+        "Read one text file of a product repo, with line numbers. ref: a branch, pr:<n> (that PR's head) or a commit SHA; default the default branch. At most 1,500 lines or about 120 KB per call: use start_line/end_line for a range. Binary files are refused.",
+      input_schema: obj({ repo: R, path: P, ref: REF, start_line: { type: "integer", minimum: 1 }, end_line: { type: "integer", minimum: 1 } }, ["repo", "path"]),
+    },
+    { type: "custom", name: "list_files", description: "List one directory of a product repo (name, type, size). Omit path for the root.", input_schema: obj({ repo: R, path: P, ref: REF }, ["repo"]) },
+    {
+      type: "custom",
+      name: "search_code",
+      description:
+        "GitHub code search in one product repo: up to 20 files with matching fragments. It covers the default branch only, not other branches or PRs (use read_file with a ref for those). Qualifiers allowed: path:, language:, filename:, extension:, in:.",
+      input_schema: obj({ repo: R, query: { type: "string", minLength: 1, maxLength: 200 } }, ["repo", "query"]),
+    },
     { type: "custom", name: "memory_read", description: "This product's remembered summary: open work, recent decisions, the owner's confirmed preferences.", input_schema: obj({ repo: R }, ["repo"]) },
     {
       type: "custom",

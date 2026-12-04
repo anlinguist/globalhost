@@ -33,7 +33,7 @@ import { scrubItem, seedText, titleOf, type Conversations, type Item, type Summa
 import type { CallOutcome, McpGrant } from "./grant.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
-import { describeWrite, Directory, isLocalTool, isReadTool, isWriteTool, parseArgs, Taint, toolDefinitions, type WriteTool } from "./policy.js";
+import { describeWrite, Directory, isCodeTool, isLocalTool, isReadTool, isWriteTool, parseArgs, Taint, toolDefinitions, type WriteTool } from "./policy.js";
 
 export type ChatEvent =
   | { type: "conversation"; id: string }
@@ -132,6 +132,8 @@ export interface HarnessDeps {
 }
 
 const MAX_TOOL_TEXT = 20_000;
+/** A code read's text: the MCP server caps a file at 120,000 characters, plus its header and notes. */
+const MAX_CODE_TEXT = 125_000;
 /** Text attachments go to the model fenced and at most this long (about 30k tokens). */
 export const TEXT_ATTACHMENT_CHARS = 100_000;
 /**
@@ -833,10 +835,10 @@ export class Harness {
       if (conv.briefing) {
         // A briefing authorizes nothing: no writes or preferences, and reads only of the item's own repo, or `status`.
         const own = conv.subject && repo !== undefined && repo.toLowerCase() === conv.subject.repo.toLowerCase();
-        const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read") && own);
+        const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read" || isCodeTool(checked.tool)) && own);
         if (!allowed) {
           this.d.log("WARNING", "brief", { tool: checked.tool, outcome: "refused" });
-          await refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary, or status.");
+          await refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary and code, or status.");
           continue;
         }
       }
@@ -920,7 +922,9 @@ export class Harness {
         }
         conv.taint.noteRead(checked.tool, { ...(repo !== undefined ? { repo } : {}) }, o.structured);
         sink({ type: "tool_result", call: call.id, name: checked.tool, text: o.text, isError: o.isError });
-        await reply(fenceUntrusted({ source: `mcp:${checked.tool}`, text: o.text }, { maxLength: MAX_TOOL_TEXT }), o.isError);
+        // Code keeps its exact characters (NFC, not NFKC) and a code read's larger cap (packages/mcp `code.ts`).
+        const fenceOpts = isCodeTool(checked.tool) ? { maxLength: MAX_CODE_TEXT, normalization: "NFC" as const } : { maxLength: MAX_TOOL_TEXT };
+        await reply(fenceUntrusted({ source: `mcp:${checked.tool}`, text: o.text }, fenceOpts), o.isError);
         continue;
       }
       if (isLocalTool(checked.tool)) await refuse("Not available.");

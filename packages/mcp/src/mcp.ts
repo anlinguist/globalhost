@@ -24,7 +24,7 @@ const rpcError = (id: string | number | null, code: number, message: string, sta
 const rpcResult = (id: string | number, result: unknown) => json({ jsonrpc: "2.0", id, result });
 
 // A test (protocol.test.ts) pins these lists to ALL_TOOLS: every tool in one of them, each write tool in WRITE_LIST.
-const READ_LIST = "products, inbox, item, status, new_product";
+const READ_LIST = "products, inbox, item, status, read_file, list_files, search_code, new_product";
 const WRITE_LIST = "file_idea, plan, build, steer, discard, fix_review, ship, share_preview, revoke_share, start_product";
 
 const INSTRUCTIONS = [
