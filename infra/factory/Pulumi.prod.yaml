@@ -111,7 +111,7 @@ config:
   globalhost-factory:removeDirectAppKeyAccess: "true"
   globalhost-factory:ghost:
     enabled: "on"
-    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:7f4374e60eafc1c9a19c2a328f0acd8a4550617e1159f08f5d02155e9b90f4b1
+    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:36b604ebd052397ffcdb6f94e2516f1d33892f70cc66e89cfa86e618cc806c51
   globalhost-factory:ghostPrivate:
     secure: v1:myzI/9njHUgHbUMB:OnBwUG/iOxwq0cxIvGkq9kkvzGSYDfnH9+AdOXhWXCKYV/e+SKS24fIrssYO2LhY66mCBfbzY1riVm5a/ETJnq1xrjtgHcizBjnm0pVzVMDCwF+XOsQsTyUkdogfDhBX3hkqFy7OwLfugOrGOrwqldy/WIWnzKlLRlw+ISW2fctODestbemRfpP/1TeLIx7y+kHU1NyU5Na5CCN4gvpjnBVVYR/CUKNHxFZi5GrPxtKiXBkgGUwfdaeOX4Zjge07OxOT/A/k2WcMiGE12HuI0CP7fehQv10sKlfXs4LbGpMtGcnnXzSz5uyGP3s9SOThb0cj3zXUgjGpkA8B+CDSUcAQb8Isst6LYkAK68omL5vKPqBeq7YKdPuGvA2odHjkAycVKwYRTEntKahDBdhFcJ81etcPtNlwE+NfCrwX
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
