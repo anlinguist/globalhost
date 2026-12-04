@@ -169,6 +169,17 @@ export class Taint {
     return [...this.repos].sort();
   }
 
+  /**
+   * A resumed conversation's saved set (conversations.ts). An entry that no longer names a configured private product
+   * (the config changed, or the transcript is odd) becomes UNKNOWN: fail closed, no writes at all.
+   */
+  restore(saved: readonly string[]): void {
+    for (const s of saved) {
+      const r = s === UNKNOWN ? undefined : this.dir.get(s);
+      this.repos.add(r && r.visibility === "private" ? r.name.toLowerCase() : UNKNOWN);
+    }
+  }
+
   /** Before a read: unconfigured repos aren't read at all. */
   checkRead(repo: string | undefined): { ok: true } | Refusal {
     if (repo === undefined || this.dir.get(repo)) return { ok: true };

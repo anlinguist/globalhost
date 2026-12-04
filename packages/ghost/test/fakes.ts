@@ -1,4 +1,6 @@
-import type { AgentSpec, GhostAgentsApi, GhostEvent, SessionSpec, SessionUsage } from "../src/agents.js";
+import type { AgentSpec, GhostAgentsApi, GhostEvent, MessageBlock, SessionSpec, SessionUsage } from "../src/agents.js";
+import { Attachments } from "../src/attachments.js";
+import { Conversations } from "../src/conversations.js";
 import type { GhostRepo } from "../src/config.js";
 import { DEFAULT_LIMITS } from "../src/config.js";
 import { Budget } from "../src/budget.js";
@@ -39,7 +41,7 @@ class Channel<T> implements AsyncIterable<T> {
   }
 }
 
-export type Input = { kind: "message"; text: string } | { kind: "tool_result"; id: string; text: string; isError: boolean };
+export type Input = { kind: "message"; text: string; blocks?: MessageBlock[] } | { kind: "tool_result"; id: string; text: string; isError: boolean };
 
 /** What the scripted model does with each input: the events it emits. */
 export type Brain = (input: Input, session: FakeSession) => Array<Omit<GhostEvent, "id"> & { id?: string }>;
@@ -116,8 +118,9 @@ export class FakeAgents implements GhostAgentsApi {
       }
     });
   }
-  async sendMessage(id: string, text: string) {
-    this.feed(id, { kind: "message", text });
+  async sendMessage(id: string, blocks: MessageBlock[]) {
+    const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+    this.feed(id, { kind: "message", text, blocks });
   }
   async sendToolResult(id: string, toolUseId: string, text: string, isError: boolean) {
     const s = this.get(id);
@@ -172,18 +175,22 @@ export function setup(brain: Brain, o: { answer?: (name: string, args: Record<st
   const grant = new FakeGrant(o.answer ?? ((name) => ({ kind: "ok", text: `${name} result`, isError: false })));
   const limits = { ...DEFAULT_LIMITS, ...o.limits };
   const budget = new Budget(store, limits.ghostDailyUsd, now);
+  const conversations = new Conversations(store, now);
+  const attachments = new Attachments(store, now);
   const harness = new Harness({
     cfg: { limits, repos: REPOS, connectors: { cloudflare: "off", gcp: "off", sentry: "off", posthog: "off", ...o.connectors }, model: "claude-opus-5-5", skillDir: null },
     api,
     grant,
     budget,
     memory: new Memory(store, now),
+    conversations,
+    attachments,
     log: silentLogger,
     now,
   });
   const events: ChatEvent[] = [];
   const sink = (e: ChatEvent) => void events.push(e);
-  return { harness, api, grant, store, budget, events, sink, advance: (ms: number) => (clock.t += ms), now };
+  return { harness, api, grant, store, budget, conversations, attachments, events, sink, advance: (ms: number) => (clock.t += ms), now };
 }
 
 export const conversationOf = (events: ChatEvent[]) => (events.find((e) => e.type === "conversation") as { id: string } | undefined)?.id;

@@ -5,8 +5,10 @@
 import { createServer } from "node:http";
 import { JwksCache } from "@globalhost/access-guard";
 import { ANTHROPIC_AUDIENCE, anthropicClient, sdkGhostApi } from "./agents.js";
+import { Attachments } from "./attachments.js";
 import { Budget } from "./budget.js";
 import { ConfigError, loadConfig } from "./config.js";
+import { Conversations } from "./conversations.js";
 import { gcsStore, kmsSecretVault, MetadataCredentials } from "./gcp.js";
 import { McpGrant } from "./grant.js";
 import { Harness } from "./harness.js";
@@ -28,9 +30,20 @@ function main(): void {
   const vault = kmsSecretVault({ secret: cfg.grantSecret, kmsKey: cfg.kmsKey, creds });
   const grant = new McpGrant(cfg, { vault, store, mcpFetch: (u, i) => fetch(u, i), now, log });
   const api = sdkGhostApi(anthropicClient(cfg.anthropic, () => creds.identityToken(ANTHROPIC_AUDIENCE)));
-  const harness = new Harness({ cfg, api, grant, budget: new Budget(store, cfg.limits.ghostDailyUsd, now), memory: new Memory(store, now), log, now });
+  const attachments = new Attachments(store, now);
+  const harness = new Harness({
+    cfg,
+    api,
+    grant,
+    budget: new Budget(store, cfg.limits.ghostDailyUsd, now),
+    memory: new Memory(store, now),
+    conversations: new Conversations(store, now),
+    attachments,
+    log,
+    now,
+  });
   const keys = new JwksCache({ url: `https://${cfg.accessTeam}/cdn-cgi/access/certs` });
-  const server = createServer(createHandler({ cfg, keys, grant, harness, log, now }));
+  const server = createServer(createHandler({ cfg, keys, grant, harness, attachments, log, now }));
   server.requestTimeout = (cfg.limits.turnSeconds + 60) * 1000;
   const sweeper = setInterval(() => void harness.sweep().catch(() => undefined), 60_000);
   server.listen(cfg.port, () => log("INFO", "listening", { port: cfg.port }));

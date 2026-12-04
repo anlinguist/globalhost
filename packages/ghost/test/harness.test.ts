@@ -289,8 +289,14 @@ describe("budget and caps", () => {
     await s.harness.sweep();
     expect(s.harness.size).toBe(0);
     expect(s.api.sessions[0]!.deleted).toBe(true);
+    // The transcript stays: naming the conversation again resumes it in a new session.
     s.events.length = 0;
     await chat(s, "2", conv);
+    expect(s.api.sessions).toHaveLength(2);
+    expect(s.events.at(-1)).toMatchObject({ type: "done", stop: "end_turn" });
+    // A conversation that was never stored is gone.
+    s.events.length = 0;
+    await chat(s, "3", "A".repeat(24));
     expect(s.events).toEqual([{ type: "error", code: "conversation_gone" }]);
   });
 

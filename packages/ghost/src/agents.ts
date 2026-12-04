@@ -41,6 +41,12 @@ export type GhostEvent =
   | { id: string; type: "terminated" }
   | { id: string; type: "other" };
 
+/** One block of an owner message: text, or an attached image or PDF sent inline as base64 (no Files API state). */
+export type MessageBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; source: { type: "base64"; media_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string } }
+  | { type: "document"; source: { type: "base64"; media_type: "application/pdf"; data: string }; title: string; context: string };
+
 export interface SessionUsage {
   status: "rescheduling" | "running" | "idle" | "terminated";
   costUsd: number;
@@ -58,7 +64,7 @@ export interface GhostAgentsApi {
   stream(id: string): Promise<AsyncIterable<GhostEvent>>;
   /** The full event history, oldest first (reconciling after a dropped stream). */
   list(id: string): AsyncIterable<GhostEvent>;
-  sendMessage(id: string, text: string): Promise<void>;
+  sendMessage(id: string, content: MessageBlock[]): Promise<void>;
   sendToolResult(id: string, toolUseId: string, text: string, isError: boolean): Promise<void>;
   interrupt(id: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
@@ -204,8 +210,8 @@ export function sdkGhostApi(client: Anthropic): GhostAgentsApi {
     async *list(id) {
       for await (const e of beta.sessions.events.list(id, { order: "asc" })) yield toEvent(e as unknown as { type: string } & Record<string, unknown>);
     },
-    async sendMessage(id, text) {
-      await beta.sessions.events.send(id, { events: [{ type: "user.message", content: [{ type: "text", text }] }] });
+    async sendMessage(id, content) {
+      await beta.sessions.events.send(id, { events: [{ type: "user.message", content }] });
     },
     async sendToolResult(id, toolUseId, text, isError) {
       await beta.sessions.events.send(id, { events: [{ type: "user.custom_tool_result", custom_tool_use_id: toolUseId, content: [{ type: "text", text }], is_error: isError }] });

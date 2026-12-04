@@ -18,6 +18,14 @@ Built and tested, **off by default**. Nothing is created or deployed until the o
 - **Taint rule:** once a conversation has read a private product's data, it can write only to that product's repo.
 - **Memory:** `gs://globalhost-control/ghost/<repo-id>/summary.json`, a cache rebuilt from GitHub. A preference is kept
   only when the owner taps Keep on the diff.
+- **History:** each conversation's transcript (what you saw, secrets masked, plus which private products it read) is
+  kept at `gs://globalhost-control/ghost/conversations/<id>/transcript.json` for 90 days after its last turn. Opening an
+  old conversation and writing in it starts a new session seeded with its newest 40 items; its private reads still
+  limit where it may write, and a write that was waiting for Confirm has expired.
+- **Attachments:** images (PNG, JPEG, WebP, GIF, ≤ 5 MB), PDFs (≤ 10 MB) and text, Markdown, CSV or JSON (≤ 1 MB), at
+  most 5 per message, checked by their bytes as well as their type, kept under `ghost/attachments/` for 90 days and
+  deleted with their conversation. An attachment belongs to the conversation it was first sent in. What's inside a file
+  is data to G.Host: it never authorizes a write.
 - **Budget:** `ghost.limits.ghostDailyUsd` (default $2/day), $0.75, 20 messages and 600k tokens per conversation, 15
   minutes idle ends it. The Console workspace's monthly limit is the hard cap.
 - **Connectors** beyond GitHub (Cloudflare, GCP, Sentry, PostHog) are **stubbed**: `ghost.connectors.<name>: read`
@@ -67,6 +75,9 @@ To turn it off: `GHOST_CHAT: "off"` (the app stops forwarding at once); Disconne
 
 Opus 5.5 at list price ($4 in / $20 out per million tokens): a typical turn of 10–30k input tokens and a few hundred
 output costs about $0.05–0.15, so a short conversation is $0.10–0.50 and the daily cap allows roughly 15–40 turns.
+An attached image adds up to a few thousand input tokens (about $0.01–0.03), a PDF about 1.5–3k a page; a turn whose
+attachments are estimated (conservatively) to cost more than the turn may spend is refused before anything is sent.
+Resuming an old conversation re-reads up to 60k characters of it (about $0.08 at most).
 Fixed: the KMS key version and one active secret version, about $0.12/month; Cloud Run scales to zero (one instance at
 most) and a few hundred requests a day is within the free tier; GCS objects are a few KB.
 

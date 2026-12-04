@@ -10,14 +10,20 @@
  *   POST /api/ghost/confirm          {conversation, action, approve} -> text/event-stream (the turn continues)
  *   POST /api/ghost/memory           {conversation, id, keep} -> {result}
  *   POST /api/ghost/end              {conversation}
+ *   GET  /api/ghost/conversations    {conversations: [{id, title, updatedAt, preview}]}, newest first, at most 50
+ *   GET  /api/ghost/conversations/:id  {id, title, updatedAt, items}
+ *   DELETE /api/ghost/conversations/:id  204 (409 while a turn runs)
+ *   POST /api/ghost/attachments      raw body, Content-Type + X-Filename -> {id, name, type, size}
+ *   GET  /api/ghost/attachments/:id  the bytes, with download-safe headers
  *
- * Every route but /healthz needs the owner's Access JWT; every POST needs the app's Origin (access.ts).
+ * Every route but /healthz needs the owner's Access JWT; every POST and DELETE needs the app's Origin (access.ts).
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { KeySource } from "@globalhost/access-guard";
 import { ACCESS_HEADER, checkAccess, checkOrigin } from "./access.js";
+import { declaredType, ID_RE, isImage, isText, MAX_ATTACHMENTS_PER_MESSAGE, maxBytesFor, type Attachments } from "./attachments.js";
 import type { GhostConfig } from "./config.js";
 import type { McpGrant } from "./grant.js";
 import type { ChatEvent, Harness } from "./harness.js";
@@ -30,7 +36,8 @@ export interface ServerDeps {
   cfg: Pick<GhostConfig, "appOrigin" | "accessTeam" | "accessAud" | "owners" | "limits">;
   keys: KeySource;
   grant: Pick<McpGrant, "connect" | "callback" | "connected" | "disconnect">;
-  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end" | "sweep">;
+  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end" | "sweep" | "conversationList" | "history" | "deleteConversation">;
+  attachments: Pick<Attachments, "upload" | "get">;
   log: Logger;
   /** Milliseconds. */
   now: () => number;
@@ -39,7 +46,10 @@ export interface ServerDeps {
 const ChatBody = z.strictObject({
   conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/).optional(),
   message: z.string().min(1).max(8000),
+  attachments: z.array(z.string().regex(ID_RE)).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
 });
+const CONVERSATION_PATH = /^\/api\/ghost\/conversations\/([A-Za-z0-9_-]{24})$/;
+const ATTACHMENT_PATH = /^\/api\/ghost\/attachments\/([A-Za-z0-9_-]{24})$/;
 const ConfirmBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), action: z.string().regex(/^[A-Za-z0-9_-]{24}$/), approve: z.boolean() });
 const MemoryBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), id: z.string().regex(/^[A-Za-z0-9_-]{16}$/), keep: z.boolean() });
 const EndBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/) });
@@ -68,6 +78,33 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     chunks.push(c);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+/** The raw body, refusing (null) past `max` bytes without reading further. */
+async function readRaw(req: IncomingMessage, max: number): Promise<Uint8Array | null> {
+  const declared = Number(one(req.headersDistinct["content-length"]) ?? "0");
+  if (!Number.isFinite(declared) || declared > max) return null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) {
+    size += c.length;
+    if (size > max) return null;
+    chunks.push(c);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+/** Headers for an attachment's bytes: never rendered as a page, never sniffed, sandboxed if opened directly. */
+function attachmentHeaders(type: string, name: string, size: number): Record<string, string | number> {
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return {
+    ...SECURITY_HEADERS,
+    "content-type": isText(type) ? `${type}; charset=utf-8` : type,
+    "content-length": size,
+    "content-disposition": `${isImage(type) ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+    "cross-origin-resource-policy": "same-origin",
+  };
 }
 
 function cookie(req: IncomingMessage, name: string): string | undefined {
@@ -122,7 +159,7 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
       d.log("WARNING", "request rejected", { reason: access.reason, method });
       return send(res, 403, { error: "forbidden" });
     }
-    if (method === "POST" && !checkOrigin(one(req.headersDistinct.origin), one(req.headersDistinct["sec-fetch-site"]), d.cfg.appOrigin)) {
+    if ((method === "POST" || method === "DELETE") && !checkOrigin(one(req.headersDistinct.origin), one(req.headersDistinct["sec-fetch-site"]), d.cfg.appOrigin)) {
       d.log("WARNING", "request rejected", { reason: "origin", method });
       return send(res, 403, { error: "forbidden" });
     }
@@ -146,7 +183,40 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
         res.writeHead(303, { ...SECURITY_HEADERS, location: r.ok ? "/#/chat" : `/#/chat?connect=${r.reason}`, "set-cookie": clear });
         return void res.end();
       }
-      if (method !== "POST") return send(res, 405, { error: "method" });
+      if (method === "GET" && path === "/api/ghost/conversations") {
+        return send(res, 200, { conversations: await d.harness.conversationList() });
+      }
+      const conv = CONVERSATION_PATH.exec(path);
+      if (conv && method === "GET") {
+        const h = await d.harness.history(conv[1]!);
+        return h ? send(res, 200, h) : send(res, 404, { error: "not_found" });
+      }
+      if (conv && method === "DELETE") {
+        if ((await d.harness.deleteConversation(conv[1]!)) === "busy") return send(res, 409, { error: "busy" });
+        res.writeHead(204, SECURITY_HEADERS);
+        return void res.end();
+      }
+      const att = ATTACHMENT_PATH.exec(path);
+      if (att && method === "GET") {
+        const a = await d.attachments.get(att[1]!);
+        if (!a) return send(res, 404, { error: "not_found" });
+        res.writeHead(200, attachmentHeaders(a.meta.type, a.meta.name, a.bytes.byteLength));
+        return void res.end(Buffer.from(a.bytes));
+      }
+      if (method === "POST" && path === "/api/ghost/attachments") {
+        const type = declaredType(one(req.headersDistinct["content-type"]));
+        if (!type) return send(res, 415, { error: "unsupported_type" });
+        const bytes = await readRaw(req, maxBytesFor(type));
+        if (!bytes) {
+          res.setHeader("connection", "close");
+          return send(res, 413, { error: "too_large" });
+        }
+        const r = await d.attachments.upload(one(req.headersDistinct["content-type"]), one(req.headersDistinct["x-filename"]), bytes);
+        if (!r.ok) return send(res, r.status, { error: r.error });
+        d.log("INFO", "attachment", { step: "upload", type: r.info.type, size: r.info.size });
+        return send(res, 200, r.info);
+      }
+      if (method !== "POST") return method === "GET" || method === "DELETE" ? send(res, 404, { error: "not_found" }) : send(res, 405, { error: "method" });
       let body: unknown;
       try {
         body = await readJson(req);
@@ -165,7 +235,7 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
           const b = ChatBody.safeParse(body);
           if (!b.success) return send(res, 400, { error: "bad_request" });
           const emit = sse(res);
-          await d.harness.chat(b.data.conversation, b.data.message, emit);
+          await d.harness.chat(b.data.conversation, b.data.message, emit, b.data.attachments ?? []);
           return void res.end();
         }
         case "/api/ghost/confirm": {
