@@ -223,7 +223,7 @@ The `MCP_CLIENTS` allowlist has two clients: Claude's connector (`claude-ai`) an
 
 ### 2.9 G.Host app (PWA shell)
 
-A Cloudflare Worker at `app.globalhost.ai` (`packages/app`, ADR-0030, proposed; written, not deployed) serves an installable PWA with three screens over the §2.8 tools: Inbox, Item and Actions. Its Chat screen (§2.10) is served by ADR-0024's backend, behind the Worker's `GHOST_CHAT` flag (default off); the screens above keep this Worker's own grant.
+A Cloudflare Worker at `app.globalhost.ai` (`packages/app`, ADR-0030, proposed; written, not deployed) serves an installable PWA, named Ghost on the device, over the §2.8 tools. Chat (§2.10) is the home screen, served by ADR-0024's backend behind the Worker's `GHOST_CHAT` flag (default off); the Inbox (and an item with its actions), Chats (saved conversations) and Settings open over it as bottom sheets from the header (ADR-0030 amendment 2026-12-04, "Chat home"). The Inbox, items and Settings keep this Worker's own grant.
 
 - **Access first.** An owner-only Access application for `app.<zone>` with its own AUD (Pulumi, flag `ghostApp`, default `off`). The Worker verifies the JWT again on every path, static files included: RS256, issuer, that AUD and an owner email. A preview host's JWT carries the previews' AUD and is refused. Writes also need the app's own `Origin` and `Sec-Fetch-Site: same-origin`.
 - **The grant stays server-side.** The app is the `ghost-app` OAuth client. Connecting is a top-level trip through the MCP server's GitHub sign-in and consent passkey, with PKCE, a state bound to a `__Host-` cookie, and the `iss` check. One Durable Object holds the grant, sealed under `GRANT_ENC_KEY`.
@@ -232,7 +232,7 @@ A Cloudflare Worker at `app.globalhost.ai` (`packages/app`, ADR-0030, proposed; 
   - The grant ends 8 hours after consent, enforced by both the app and the MCP server (`max_grant_s`). Disconnect forgets the grant, then revokes it at the MCP server (RFC 7009 `/revoke`, best-effort). A grant the app drops for other reasons (a lost answer) isn't revoked there; it lapses at the same cap.
   - The browser calls only `/api` on its own origin, for an allowlist of tools: `inbox`, `item`, `status`, `plan`, `build`, `steer`, `fix_review`, `discard`, `ship`, `share_preview` and `revoke_share`. The Worker reaches the MCP Worker by service binding. The screens use `inbox` and `item`'s structured output; untrusted fields in it are shown as plain text with a "not you" marker.
 - **Untrusted text renders as text.** Fenced blocks are shown as plain text marked "Not written by you", with no links or buttons inside. Every response carries:
-  - a CSP of `default-src 'none'` with `'self'` scripts and styles only;
+  - a CSP of `default-src 'none'` with `'self'` scripts and styles only, and images from `'self'` and `blob:` (previews of the owner's own attachments);
   - Trusted Types with one policy, for the service worker's URL;
   - `frame-ancestors 'none'`;
   - a `Permissions-Policy` that turns WebAuthn off.
@@ -245,7 +245,7 @@ A Cloudflare Worker at `app.globalhost.ai` (`packages/app`, ADR-0030, proposed; 
 
 ### 2.10 G.Host chat (ADR-0024)
 
-Built, off by default (`packages/ghost`; owner steps in its README). The Chat screen (`#/chat`, linked in the header only when the backend answers) posts to `/api/ghost/*` on the app's origin; the app Worker checks Access, then forwards to the Cloud Run service `globalhost-ghost` only the Access JWT, Origin, Sec-Fetch-Site, content type and the backend's flow cookie. Answers stream back as server-sent events.
+Built, off by default (`packages/ghost`; owner steps in its README). The Chat screen (the app's home; it says chat is off while the backend answers 404) posts to `/api/ghost/*` on the app's origin; the app Worker checks Access, then forwards to the Cloud Run service `globalhost-ghost` only the Access JWT, Origin, Sec-Fetch-Site, content type, the backend's flow cookie and, on an attachment upload, `X-Filename`. Answers stream back as server-sent events. The Worker forwards only known paths and methods: `GET`/`POST` on named endpoints (JSON bodies up to 32 KB), `GET`/`DELETE` on `conversations/<id>`, `POST attachments` (the file itself: PNG, JPEG, WebP, GIF, PDF, text, Markdown, CSV or JSON, up to 10 MB) and `GET attachments/<id>` (passed back only as one of those types; only an image inline, anything else as a download).
 
 - **Ingress.** The service is public (`allUsers` invoker, like the token broker) and checks every request itself: the Access JWT (the app's AUD, team issuer, owner email) and, on POSTs, the app's Origin.
 - **Grant.** Its own MCP client `globalhost-ghost`, connected from the Chat screen (PKCE, `__Host-` cookie, `iss`). The grant is sealed with a KMS key only `sa:globalhost-ghost` may use and kept as the newest version of the secret `globalhost-ghost-mcp-grant`. Refreshes take a create-only lease object; a stale lease or lost answer drops the grant.

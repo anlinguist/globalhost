@@ -64,19 +64,23 @@ describe("findConfirmLink", () => {
 });
 
 describe("routes", () => {
-  it("parses the three screens and round-trips", () => {
+  it("parses the screens and round-trips; the chat is home", () => {
     expect(parseRoute("#/inbox")).toEqual({ screen: "inbox" });
-    expect(parseRoute("")).toEqual({ screen: "inbox" });
+    expect(parseRoute("")).toEqual({ screen: "chat" });
+    expect(parseRoute("#/chat")).toEqual({ screen: "chat" });
+    expect(parseRoute("#/chats")).toEqual({ screen: "chats" });
+    expect(routeHash({ screen: "chats" })).toBe("#/chats");
+    expect(parseRoute("#/settings")).toEqual({ screen: "notifications" });
     const item = parseRoute("#/item/anlinguist/numu-know/12");
     expect(item).toEqual({ screen: "item", repo: "anlinguist/numu-know", number: 12 });
     expect(routeHash(item)).toBe("#/item/anlinguist/numu-know/12");
     expect(parseRoute("#/actions/anlinguist/numu-know/3")).toEqual({ screen: "actions", repo: "anlinguist/numu-know", number: 3 });
     expect(parseRoute("#/notifications")).toEqual({ screen: "notifications" });
     expect(routeHash({ screen: "notifications" })).toBe("#/notifications");
-    for (const bad of ["#/notifications/", "#/notifications/x", "#/Notifications", "#notifications"]) expect(parseRoute(bad), bad).toEqual({ screen: "inbox" });
+    for (const bad of ["#/notifications/", "#/notifications/x", "#/Notifications", "#notifications", "#/inbox/x", "#/chats/1"]) expect(parseRoute(bad), bad).toEqual({ screen: "chat" });
   });
 
-  it("anything else is the inbox", () => {
+  it("anything else is the chat", () => {
     for (const bad of [
       "#/item/anlinguist/numu-know/0",
       "#/item/anlinguist/numu-know/12/x",
@@ -87,7 +91,7 @@ describe("routes", () => {
       "#/item/anlinguist/numu-know/12345678901",
       "#/delete/anlinguist/numu-know/1",
     ]) {
-      expect(parseRoute(bad), bad).toEqual({ screen: "inbox" });
+      expect(parseRoute(bad), bad).toEqual({ screen: "chat" });
     }
   });
 

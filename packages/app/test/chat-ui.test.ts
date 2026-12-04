@@ -2,13 +2,13 @@
 // it has no HTML sink, so passing means everything was built from text.
 import { describe, expect, it } from "vitest";
 import { argList, assistantText, toolResult } from "../src/client/chat-blocks.js";
-import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, revealInvisible, serialRunner, showArg, spendLine, SUGGESTIONS, toolLine } from "../src/client/chat-model.js";
+import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, revealInvisible, serialRunner, showArg, SUGGESTIONS, toolLine } from "../src/client/chat-model.js";
 import { doc, type FakeElement } from "./fakedom.js";
 
 const HOSTILE = '<img src=x onerror=alert(1)> [click](javascript:alert(1)) https://evil.example/ <a href="https://evil.example">x</a>';
 const tags = (e: FakeElement) => e.all().map((x) => x.tag);
 
-describe("G.Host's text", () => {
+describe("Ghost's text", () => {
   it("renders the markdown subset and never a link, image, button or attribute", () => {
     const e = assistantText(doc, `## Heads up\n\n**Bold** and \`code\`.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n${HOSTILE}`) as FakeElement;
     expect(e.className).toBe("md chat-text");
@@ -199,12 +199,10 @@ describe("presentation rules", () => {
     expect(toolLine("connector_read", "done")).toBe("Ran connector_read");
   });
 
-  it("shows the day's spend against the cap once known, and flags it from 80%", () => {
-    expect(spendLine({ limitUsd: 5 })).toEqual({ text: "Up to $5.00 a day", high: false });
-    expect(spendLine({ limitUsd: 5, todayUsd: null, sessionUsd: 0.05 })).toEqual({ text: "$0.05 this chat, $5.00 a day", high: false });
-    expect(spendLine({ limitUsd: 5, todayUsd: 0.34, sessionUsd: 0.07 })).toEqual({ text: "$0.34 of $5.00 today", high: false });
-    expect(spendLine({ limitUsd: 5, todayUsd: 4, sessionUsd: 1 }).high).toBe(true);
-    expect(spendLine({ limitUsd: 0, todayUsd: 0 }).high).toBe(false);
+  it("shows no cost on the chat screen (the owner, 2026-12-04: usage moves to Settings)", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    expect(src).not.toMatch(/spend|Usd|\$\{usd|a day/);
   });
 
   it("keeps the log pinned only while the owner is near the bottom", () => {
@@ -221,6 +219,15 @@ describe("presentation rules", () => {
     expect(canSend("hi", false, true)).toBe(false);
   });
 
+  it("sends attachments alone, but never while one is uploading or failed", () => {
+    expect(canSend("", false, false, { ready: 1, uploading: 0, failed: 0 })).toBe(true);
+    expect(canSend("", false, false, { ready: 0, uploading: 0, failed: 0 })).toBe(false);
+    expect(canSend("hi", false, false, { ready: 1, uploading: 1, failed: 0 })).toBe(false);
+    expect(canSend("hi", false, false, { ready: 1, uploading: 0, failed: 1 })).toBe(false);
+    expect(canSend("", true, false, { ready: 2, uploading: 0, failed: 0 })).toBe(false);
+    expect(canSend("", false, true, { ready: 2, uploading: 0, failed: 0 })).toBe(false);
+  });
+
   it("suggests a few short prompts", () => {
     expect(SUGGESTIONS.length).toBeGreaterThanOrEqual(2);
     expect(SUGGESTIONS.length).toBeLessThanOrEqual(3);
@@ -232,25 +239,41 @@ describe("the screen's source", () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
     expect(src).toMatch(/button\(s, \(\) => fillComposer\(s\), "chat-suggestion"\)/);
-    const fill = src.slice(src.indexOf("function fillComposer"), src.indexOf("function updateSpend"));
+    const fill = src.slice(src.indexOf("function fillComposer"), src.indexOf("One stream at a time"));
+    expect(fill.length).toBeGreaterThan(20);
     expect(fill).not.toMatch(/submit|stream|post\(/);
   });
 
-  it("draws nothing, and doesn't enter chat mode, if the owner left while the session was read", async () => {
+  it("a slower, older render of the chat never draws over a newer one", async () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
     const body = src.slice(src.indexOf("export async function renderChat"));
     const awaited = body.indexOf("await ghostSession()");
-    const guard = body.indexOf('if (parseRoute(location.hash).screen !== "chat") return;');
-    expect(awaited).toBeGreaterThan(0);
+    const guard = body.indexOf("if (mine !== drawing) return;");
+    expect(body.indexOf("const mine = ++drawing;")).toBeLessThan(awaited);
     expect(guard).toBeGreaterThan(awaited);
-    expect(guard).toBeLessThan(body.indexOf("show("));
-    expect(guard).toBeLessThan(body.indexOf('classList.add("chat-mode")'));
-    // And every navigation leaves chat mode first.
+    expect(guard).toBeLessThan(body.indexOf("replaceChildren("));
+    // The panels drop an answer that comes back after the owner moved on, the same way.
     const app = await readFile(new URL("../src/client/app.ts", import.meta.url), "utf8");
-    const route = app.slice(app.indexOf("function route()"));
-    expect(route.indexOf('classList.remove("chat-mode"')).toBeGreaterThan(0);
-    expect(route.indexOf('classList.remove("chat-mode"')).toBeLessThan(route.indexOf("renderInbox"));
+    for (const fn of ["renderInbox", "renderItem", "renderChats", "renderSettings"]) {
+      const f = app.slice(app.indexOf(`async function ${fn}(`));
+      const first = f.indexOf("await ");
+      expect(f.indexOf("const mine = ++token;"), fn).toBeLessThan(first);
+      expect(f.indexOf("if (mine !== token) return;"), fn).toBeGreaterThan(first);
+    }
+  });
+
+  it("history cards are inert, except the one pending confirmation the chat still waits on", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    const open = src.slice(src.indexOf("export async function openConversation"), src.indexOf("// ---- the screen"));
+    expect(open).toMatch(/const pending = pendingConfirmOf\(c\.items\);/);
+    expect(open).toMatch(/else if \(item === pending\) append\(confirmCard\(item, true\)\);\s*else handle\(item, false\);/);
+    expect(open).not.toMatch(/handle\(item, true\)|handle\(item\)/);
+    const card = src.slice(src.indexOf("function confirmCard"), src.indexOf("const settle = "));
+    expect(card).toMatch(/if \(!live\) \{[\s\S]*return card;/);
+    // A saved ship link never becomes a button.
+    expect(src).toMatch(/if \(kind && link && live\) append\(handoffCard/);
   });
 
   it("frees the composer when a confirmation can't be sent, and queues Confirm behind the running stream", async () => {
@@ -260,5 +283,27 @@ describe("the screen's source", () => {
     expect(settle.indexOf("awaiting = false")).toBeLessThan(settle.indexOf("if (!conversation)"));
     expect(settle).toMatch(/stream\("\/api\/ghost\/confirm", \(\) =>/);
     expect(src).toMatch(/return queue\(\(\) => streamOnce\(/);
+  });
+
+  it("recovers a confirmation it never showed (after Stop), and a rejected answer reads as expired", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    // awaiting_confirmation on a send: fetch the saved chat and offer its pending card live, with a way out.
+    expect(src).toMatch(/if \(e\.code === "awaiting_confirmation" && conversation\) return void recoverPending\(conversation\);/);
+    const rec = src.slice(src.indexOf("async function recoverPending"), src.indexOf("// ---- conversations: new"));
+    expect(rec).toMatch(/if \(conversation !== id\) return;/);
+    expect(rec).toMatch(/if \(!pending\) return showError\("awaiting_confirmation"\);/);
+    expect(rec).toMatch(/append\(confirmCard\(pending, true\)\);/);
+    expect(rec).toMatch(/"Start a new chat"/);
+    // Confirm or Cancel answered "nothing to act on": the card says Expired and the error isn't shown on its own.
+    const settle = src.slice(src.indexOf("const settle = "), src.indexOf('const yes = button("Confirm"'));
+    expect(settle).toMatch(/if \(confirmExpired\(code\)\) \{\s*foot\.replaceChildren\(el\("p", "chat-card-done muted", EXPIRED\)\);\s*return true;/);
+    expect(src).toMatch(/for \(const e of events\) if \(!\(e\.type === "error" && onError\?\.\(e\.code\)\)\) handle\(e\);/);
+  });
+
+  it("a failed upload never leaves a chip stuck uploading", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/composer.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/up\.done\.catch\(\(\): UploadResult => \(\{ ok: false, error: "error" \}\)\)\.then\(/);
   });
 });

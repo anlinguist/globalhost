@@ -1,5 +1,10 @@
-// The G.Host app shell (ADR-0030): Inbox, Item and its actions over the MCP tools, through the app Worker. No chat
-// agent yet. Every string reaches the page as text (render.ts, view.ts); the CSP's Trusted Types refuse any HTML sink.
+// The Ghost app shell (ADR-0030): Chat is the home screen; the Inbox (and an item, with its actions), Chats (saved
+// conversations) and Settings open over it as bottom sheets from the header. Every string reaches the page as text
+// (render.ts, view.ts); the CSP's Trusted Types refuse any HTML sink.
+//
+// Routes (routes.ts) name what's open, so a notification or an old link still lands right: #/chat (nothing over the
+// chat), #/inbox, #/item/…, #/chats, #/notifications (Settings). Moving between them replaces the history entry, so the
+// sheets never pile up behind the back gesture.
 import {
   callTool,
   disconnect,
@@ -13,11 +18,15 @@ import {
   type ToolName,
   type ToolResult,
 } from "./api.js";
-import { initChatEntry, renderChat } from "./chat.js";
+import { currentConversation, isBusy, newChat, onBusy, openConversation, renderChat } from "./chat.js";
+import { historySections, type ConversationSummary } from "./chat-model.js";
+import { deleteConversation, listConversations } from "./ghost-api.js";
+import { icon } from "./icons.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
-import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId } from "./model.js";
+import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
+import { Sheet } from "./sheet.js";
 import { headerStatus, needsStaleNote, RECONNECT_LABEL, STALE_NOTE } from "./status.js";
 import { ACTION_LABEL, inboxView, itemView } from "./view.js";
 
@@ -28,7 +37,14 @@ const SW_URL = "/sw.js";
 const doc = document as unknown as MiniDocument;
 const main = document.getElementById("main") as HTMLElement;
 const statusEl = document.getElementById("status") as HTMLElement;
-const sheet = document.getElementById("sheet") as HTMLDialogElement;
+const badge = document.getElementById("inbox-count") as HTMLElement;
+const inboxButton = document.getElementById("open-inbox") as HTMLButtonElement;
+const newButton = document.getElementById("new-chat") as HTMLButtonElement;
+
+/** The big sheet: Inbox, an item, Chats, Settings. Dismissing it goes back to the chat. */
+const panel = new Sheet(document.getElementById("panel") as HTMLDialogElement, { onDismiss: () => go({ screen: "chat" }) });
+/** The small sheet over it: confirming a write, and its result. */
+const sheet = new Sheet(document.getElementById("sheet") as HTMLDialogElement);
 
 type Child = Node | string;
 
@@ -46,31 +62,48 @@ function button(label: string, onClick: () => void, cls = "btn primary"): HTMLBu
   return b;
 }
 
-function show(...children: Child[]): void {
-  // Every new screen starts as not live; the inbox and item mark themselves once their data has come.
-  delete main.dataset.live;
-  main.replaceChildren(...children);
-  main.focus({ preventScroll: true });
+// ---- the panel sheet --------------------------------------------------------------------------------------------------
+
+/** The panel's body: what the stale note and `data-live` apply to. */
+let body: HTMLElement = el("div", "panel-body");
+/** Bumped on every navigation: an answer that comes back after the owner moved on draws nothing. */
+let token = 0;
+
+/**
+ * Draws a panel: grabber, a title bar (Back to the inbox when `back`, the title, Done) and its body. Every new body
+ * starts as not live; the inbox and item mark themselves once their data has come.
+ */
+function show(title: string, back: boolean, ...children: Child[]): void {
+  const frame = el("div", "sheet-content panel-frame");
+  const head = el("div", "sheet-head");
+  const bar = el("div", "sheet-bar");
+  const start = el("div", "sheet-bar-start");
+  if (back) {
+    const b = button("Inbox", () => go({ screen: "inbox" }), "sheet-back");
+    b.prepend(icon("back", 20));
+    start.append(b);
+  }
+  const h = el("h2", "sheet-title", title);
+  h.id = "panel-title";
+  const done = button("Done", () => panel.dismiss(), "sheet-done");
+  bar.append(start, h, done);
+  head.append(el("div", "grabber"), bar);
+  body = el("div", "panel-body");
+  body.append(...children);
+  frame.append(head, body);
+  panel.show(frame, title);
 }
 
-function heading(text: string): HTMLHeadingElement {
-  return el("h1", "title", text);
-}
-
-function back(): HTMLButtonElement {
-  return button("Inbox", () => go({ screen: "inbox" }), "back");
-}
-
-function loading(what: string, withBack = false): void {
+function loading(title: string, back = false): void {
   const skeleton = el("div", "skeleton");
   for (let i = 0; i < 4; i++) skeleton.append(el("div", "skeleton-row"));
-  show(...(withBack ? [back()] : []), heading(what), skeleton);
+  show(title, back, skeleton);
 }
 
 // ---- connection and errors ------------------------------------------------------------------------------------------
 
 const REASON_TEXT: Record<string, string> = {
-  none: "G.Host isn't connected to the factory yet.",
+  none: "Ghost isn't connected to the factory yet.",
   expired: "The connection lasts 8 hours and has ended.",
   revoked: "The MCP server ended this connection (a newer one, or a revoke).",
   uncertain: "A token renewal didn't get a clear answer, so the app dropped the connection rather than risk reusing it.",
@@ -85,7 +118,7 @@ async function connectNow(): Promise<boolean> {
   return true;
 }
 
-function renderConnect(reason: string): void {
+function connectCard(reason: string): HTMLElement {
   const go = button("Connect", () => {
     go.disabled = true;
     void connectNow().then((ok) => {
@@ -101,25 +134,28 @@ function renderConnect(reason: string): void {
     el("p", "muted", "Connecting opens the globalhost MCP server: sign in with GitHub if asked, then approve with your passkey there. The connection lasts 8 hours."),
     go,
   );
-  show(heading("Connect"), card);
-  void refreshStatus();
+  return card;
 }
 
-function renderProblem(r: Exclude<ToolResult, { ok: true }>): void {
-  if (r.error === "not_connected") return renderConnect(r.reason);
-  const panel = (lead: string, action: HTMLButtonElement) => {
-    const p = el("div", "panel");
-    p.append(el("p", "lead", lead), action);
-    return p;
+function renderProblem(title: string, r: Exclude<ToolResult, { ok: true }>, retry: () => void): void {
+  if (r.error === "not_connected") {
+    show(title, false, connectCard(r.reason));
+    void refreshStatus();
+    return;
+  }
+  const p = (lead: string, action: HTMLButtonElement) => {
+    const box = el("div", "panel");
+    box.append(el("p", "lead", lead), action);
+    return box;
   };
-  if (r.error === "access_expired") return show(heading("Signed out"), panel("Your Cloudflare Access session has ended.", button("Reload to sign in", () => location.reload())));
-  if (r.error === "offline") return show(heading("Offline"), panel("You're offline. The factory can't be reached until you're back online.", button("Try again", () => route())));
-  show(heading("Something went wrong"), panel("The factory didn't answer. Try again in a moment.", button("Try again", () => route())));
+  if (r.error === "access_expired") return show(title, false, p("Your Cloudflare Access session has ended.", button("Reload to sign in", () => location.reload())));
+  if (r.error === "offline") return show(title, false, p("You're offline. The factory can't be reached until you're back online.", button("Try again", retry)));
+  show(title, false, p("The factory didn't answer. Try again in a moment.", button("Try again", retry)));
 }
 
 /**
  * The header's one line of connection state: empty while all is well, "Offline", or a Reconnect button when the grant
- * has lapsed. A screen of factory data still showing then gets a note that it may be out of date (status.ts).
+ * has lapsed. A panel of factory data still showing then gets a note that it may be out of date (status.ts).
  */
 async function refreshStatus(): Promise<void> {
   const st = headerStatus(await getSession());
@@ -137,24 +173,57 @@ async function refreshStatus(): Promise<void> {
       },
       "status-action",
     );
-    statusEl.replaceChildren(b);
+    statusEl.replaceChildren(el("span", undefined, "Not connected to the factory."), b);
+    setBadge(null);
   } else statusEl.textContent = st.kind === "offline" ? "Offline" : "";
-  const note = main.querySelector(".stale-note");
-  if (needsStaleNote(main.dataset.live === "1", st)) {
-    if (!note) main.prepend(el("p", "note stale-note", STALE_NOTE));
+  const note = body.querySelector(".stale-note");
+  if (needsStaleNote(body.dataset.live === "1", st)) {
+    if (!note) body.prepend(el("p", "note stale-note", STALE_NOTE));
   } else note?.remove();
 }
 
-/** Marks the screen as showing data fetched just now, and checks the header against it. */
+/** Marks the panel as showing data fetched just now, and checks the header against it. */
 function markLive(): void {
-  main.dataset.live = "1";
+  body.dataset.live = "1";
   void refreshStatus();
 }
 
-// ---- screens --------------------------------------------------------------------------------------------------------
+// ---- the header's inbox count ----------------------------------------------------------------------------------------
 
+/** How many things need the owner, across every product (the inbox's "All" count); null hides it. */
+function setBadge(n: number | null): void {
+  const show = n !== null && n > 0;
+  badge.hidden = !show;
+  badge.textContent = show ? (n > 9 ? "9+" : String(n)) : "";
+  inboxButton.setAttribute("aria-label", show ? `Inbox, ${n} ${n === 1 ? "needs" : "need"} you` : "Inbox");
+}
+
+const needsCount = (model: Inbox): number => scopes(model, null)[0]?.needs ?? 0;
+
+let badgeAt = 0;
+let badgeRunning = false;
+/** Reads the inbox for the count: on start, when the app comes back to the front (at most once a minute) and on a push. */
+async function refreshBadge(force = false): Promise<void> {
+  if (badgeRunning || (!force && Date.now() - badgeAt < 60_000)) return;
+  badgeRunning = true;
+  try {
+    const r = await callTool("inbox", { structured: true });
+    badgeAt = Date.now();
+    if (!r.ok) return setBadge(null);
+    const model = r.isError ? null : parseInbox(r.structured);
+    if (model) setBadge(needsCount(model));
+  } finally {
+    badgeRunning = false;
+  }
+}
+
+// ---- navigation ------------------------------------------------------------------------------------------------------
+
+/** Moves to a route, replacing the history entry (the hashchange then draws it). */
 function go(r: Route): void {
-  location.hash = routeHash(r);
+  const hash = routeHash(r);
+  if (location.hash === hash) route();
+  else location.replace(hash);
 }
 
 const openItem = (repo: string, number: number) => go({ screen: "item", repo, number });
@@ -177,52 +246,164 @@ const saveScope = (id: string): void => {
 };
 
 async function renderInbox(): Promise<void> {
+  const mine = ++token;
   loading("Inbox");
   // Products (for the switcher) alongside the inbox; the inbox still shows if they don't come.
   const [r, p] = await Promise.all([callTool("inbox", { structured: true }), callTool("products", { structured: true })]);
-  if (!r.ok) return renderProblem(r);
-  const top = el("div", "screen-head");
-  top.append(heading("Inbox"), button("Refresh", () => void renderInbox(), "btn quiet small"));
+  if (mine !== token) return;
+  if (!r.ok) return renderProblem("Inbox", r, () => void renderInbox());
   const model = r.isError ? null : parseInbox(r.structured);
   if (!model) {
     // Without a structured copy (an older MCP server, or a refusal): the tool's text, as before.
-    show(top, renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node);
+    show("Inbox", false, renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node);
     markLive();
     return;
   }
+  setBadge(needsCount(model));
+  badgeAt = Date.now();
   const list = scopes(model, p.ok && !p.isError ? parseProducts(p.structured) : null);
+  const holder = el("div");
   const draw = (id: string | null) => {
     const view = inboxView(doc, model, { open: openItem, select: (next) => (saveScope(next), draw(next)) }, { scopes: list, selected: pickScope(list, id) });
-    main.replaceChildren(top, view as unknown as Node);
+    holder.replaceChildren(view as unknown as Node);
   };
-  show(top);
   draw(savedScope());
+  show("Inbox", false, holder);
   markLive();
 }
 
 async function renderItem(repo: string, number: number): Promise<void> {
-  loading(`${repo.split("/")[1]} #${number}`, true);
+  const mine = ++token;
+  const title = `${repo.split("/")[1]} #${number}`;
+  loading(title, true);
   const r = await callTool("item", { repo, number, structured: true });
-  if (!r.ok) return renderProblem(r);
+  if (mine !== token) return;
+  if (!r.ok) return renderProblem(title, r, () => void renderItem(repo, number));
   const model = r.isError ? null : parseItem(r.structured);
   if (model && model.repo === repo && model.number === number) {
     const isPr = model.kind === "pr";
     const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr), open: openItem });
-    show(back(), view as unknown as Node);
+    show(title, true, view as unknown as Node);
     markLive();
     return;
   }
   // The text, with every action of its kind (the server refuses whichever doesn't fit).
   const out = renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node;
   const kind = r.isError ? null : itemKind(stripPreamble(r.text));
-  const parts: Child[] = [back(), heading(`${repo.split("/")[1]} #${number}`)];
+  const parts: Child[] = [];
   if (kind) {
     const row = el("div", "actions-more");
     for (const id of fallbackActions(kind)) row.append(button(ACTION_LABEL[id][kind === "issue" ? "issue" : "pr"], () => runAction(id, repo, number, kind === "pull request"), "btn quiet"));
     parts.push(row);
   }
-  show(...parts, out);
+  show(title, true, ...parts, out);
   markLive();
+}
+
+// ---- Chats: saved conversations --------------------------------------------------------------------------------------
+
+function relativeTime(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const sameDay = new Date(now).toDateString() === d.toDateString();
+  if (sameDay) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (now - ms < 6 * 24 * 60 * 60 * 1000) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function historyRow(c: ConversationSummary, list: HTMLElement): HTMLLIElement {
+  const li = el("li", "history-item");
+  if (c.id === currentConversation()) li.classList.add("current");
+  const open = el("button", "history-open");
+  open.type = "button";
+  const top = el("span", "history-top");
+  top.append(el("span", "history-title", c.title), el("span", "history-time", relativeTime(c.updatedAt)));
+  open.append(top);
+  if (c.preview) open.append(el("span", "history-preview", c.preview));
+  if (c.id === currentConversation()) open.setAttribute("aria-current", "true");
+  open.addEventListener("click", () => {
+    open.disabled = true;
+    void openConversation(c.id).then((r) => {
+      if (r === "ok") return go({ screen: "chat" });
+      open.disabled = false;
+      say(list, r === "busy" ? "Ghost is still answering. Open it when the reply is done." : r === "gone" ? "That chat is no longer saved." : "Couldn't open that chat. Try again.");
+    });
+  });
+  const del = el("button", "history-delete");
+  del.type = "button";
+  del.setAttribute("aria-label", `Delete “${c.title}”`);
+  del.append(icon("trash", 19));
+  // Not while Ghost is answering in it: the backend refuses (409) until the reply is done.
+  if (c.id === currentConversation() && isBusy()) del.disabled = true;
+  del.addEventListener("click", () => {
+    // Asks in place: the row turns into the question.
+    const ask = el("div", "history-confirm");
+    const no = button("Cancel", () => {
+      ask.replaceWith(open, del);
+      del.focus();
+    }, "btn quiet small");
+    const yes = button(
+      "Delete",
+      () => {
+        yes.disabled = true;
+        no.disabled = true;
+        void deleteConversation(c.id).then((r) => {
+          if (r !== "ok") {
+            yes.disabled = false;
+            no.disabled = false;
+            return say(list, r === "busy" ? "Ghost is still answering in that chat. Delete it when the reply is done." : "Couldn't delete that chat. Try again.");
+          }
+          const section = li.parentElement?.closest(".history-section");
+          li.remove();
+          if (section && !section.querySelector(".history-item")) section.remove();
+          if (c.id === currentConversation()) newChat();
+          if (!list.querySelector(".history-item")) list.append(el("p", "empty", "No saved chats."));
+          say(list, "Chat deleted.");
+        });
+      },
+      "btn primary danger small",
+    );
+    ask.append(el("span", "history-ask", "Delete this chat?"), no, yes);
+    open.replaceWith(ask);
+    del.remove();
+    no.focus();
+  });
+  li.append(open, del);
+  return li;
+}
+
+function say(list: HTMLElement, text: string): void {
+  const live = list.parentElement?.querySelector(".history-live");
+  if (live) live.textContent = text;
+}
+
+async function renderChats(): Promise<void> {
+  const mine = ++token;
+  const fresh = button("New chat", () => {
+    newChat();
+    go({ screen: "chat" });
+  }, "history-new");
+  fresh.prepend(icon("plus", 20));
+  const live = el("p", "history-live note");
+  live.setAttribute("role", "status");
+  loading("Chats");
+  const r = await listConversations();
+  if (mine !== token) return;
+  const list = el("div", "history");
+  if (r === "off") return show("Chats", false, el("p", "muted", "Chat is off."));
+  if (typeof r === "string") {
+    const p = el("div", "panel");
+    p.append(el("p", "lead", r === "offline" ? "You're offline." : r === "access_expired" ? "Your Cloudflare Access session has ended." : "Couldn't load your chats."), button("Try again", () => void renderChats()));
+    return show("Chats", false, fresh, p);
+  }
+  if (r.length === 0) list.append(el("p", "empty", "No saved chats yet. Each conversation is kept here."));
+  for (const s of historySections(r)) {
+    const sec = el("section", "history-section");
+    const ul = el("ul", "list history-list");
+    sec.append(el("h3", "group-title", s.title), ul);
+    for (const c of s.items) ul.append(historyRow(c, list));
+    list.append(sec);
+  }
+  show("Chats", false, fresh, live, list);
 }
 
 // ---- actions --------------------------------------------------------------------------------------------------------
@@ -258,15 +439,21 @@ function runAction(id: ActionId, repo: string, number: number, isPr: boolean): v
 }
 
 function sheetBody(title: string, ...children: Child[]): HTMLDivElement {
-  const body = el("div", "sheet-content");
-  body.append(el("div", "grabber"), el("h2", "sheet-title", title), ...children);
-  return body;
+  const content = el("div", "sheet-content");
+  const head = el("div", "sheet-head");
+  head.append(el("div", "grabber"), el("h2", "sheet-title", title));
+  content.append(head, ...children);
+  return content;
 }
 
 function sheetButtons(...buttons: HTMLElement[]): HTMLDivElement {
   const row = el("div", "sheet-actions");
   row.append(...buttons);
   return row;
+}
+
+function openSheet(content: HTMLElement): void {
+  sheet.show(content, content.querySelector(".sheet-title")?.textContent ?? "Confirm");
 }
 
 /** A sheet asking to confirm a write, then showing the tool's answer. */
@@ -280,20 +467,23 @@ function confirmWrite(title: string, detail: string, tool: ToolName, args: Recor
     },
     danger ? "btn primary danger" : "btn primary",
   );
-  openSheet(sheetBody(title, el("p", undefined, detail), sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), confirm)));
+  openSheet(sheetBody(title, el("p", undefined, detail), sheetButtons(button("Cancel", () => sheet.dismiss(), "btn quiet"), confirm)));
 }
 
 function showResult(title: string, r: ToolResult): void {
   if (!r.ok) {
     sheet.close();
-    renderProblem(r);
+    renderProblem(title, r, () => route());
     return;
   }
   const done = button(
     "Done",
     () => {
       sheet.close();
-      if (!r.isError) route();
+      if (!r.isError) {
+        route();
+        void refreshBadge(true);
+      }
     },
     "btn quiet",
   );
@@ -309,23 +499,23 @@ function field(label: string, input: HTMLInputElement | HTMLTextAreaElement, hin
 
 function steerSheet(repo: string, number: number, isPr: boolean): void {
   const ref = `${repo}#${number}`;
-  const body = el("textarea");
-  body.maxLength = 8000;
-  body.rows = 5;
+  const text = el("textarea");
+  text.maxLength = 8000;
+  text.rows = 5;
   const send = button("Send", () => {
-    const text = body.value.trim();
-    if (!text) return body.focus();
+    const t = text.value.trim();
+    if (!t) return text.focus();
     send.disabled = true;
-    void callTool("steer", { repo, number, body: text }).then((r) => showResult(isPr ? "Steer" : "Reply", r));
+    void callTool("steer", { repo, number, body: t }).then((r) => showResult(isPr ? "Steer" : "Reply", r));
   });
   openSheet(
     sheetBody(
       isPr ? "Steer" : "Reply",
-      field("Comment as you", body, isPr ? `Posted on ${ref}. On a factory PR it redirects the builder.` : `Posted on ${ref}. A reply to a plan revises it.`),
-      sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), send),
+      field("Comment as you", text, isPr ? `Posted on ${ref}. On a factory PR it redirects the builder.` : `Posted on ${ref}. A reply to a plan revises it.`),
+      sheetButtons(button("Cancel", () => sheet.dismiss(), "btn quiet"), send),
     ),
   );
-  body.focus();
+  text.focus();
 }
 
 function shareSheet(repo: string, number: number): void {
@@ -350,7 +540,7 @@ function shareSheet(repo: string, number: number): void {
       "Share preview",
       field("Guest's email", email),
       field("Days", days, "Optional. You confirm the share on the ship page with your passkey."),
-      sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), next),
+      sheetButtons(button("Cancel", () => sheet.dismiss(), "btn quiet"), next),
     ),
   );
 }
@@ -370,7 +560,7 @@ function revokeSheet(repo: string, number: number): void {
     },
     "btn primary danger",
   );
-  openSheet(sheetBody("End shares", field("Guest's email", email, "Leave empty to end every guest's share of this PR."), sheetButtons(button("Cancel", () => sheet.close(), "btn quiet"), end)));
+  openSheet(sheetBody("End shares", field("Guest's email", email, "Leave empty to end every guest's share of this PR."), sheetButtons(button("Cancel", () => sheet.dismiss(), "btn quiet"), end)));
 }
 
 /**
@@ -382,12 +572,12 @@ function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: 
   void callTool(tool, args).then((r) => {
     if (!r.ok) {
       sheet.close();
-      renderProblem(r);
+      renderProblem(title, r, () => route());
       return;
     }
     const link = r.isError ? null : findConfirmLink(r.text, kind);
     const parts: Child[] = [renderToolText(doc, r.text) as unknown as Node];
-    const buttons: HTMLElement[] = [button("Close", () => sheet.close(), "btn quiet")];
+    const buttons: HTMLElement[] = [button("Close", () => sheet.dismiss(), "btn quiet")];
     if (link) {
       const a = el("a", "btn primary", kind === "ship" ? "Open the ship page" : "Open the share page");
       a.href = link.url;
@@ -400,18 +590,8 @@ function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: 
   });
 }
 
-function openSheet(content: Node): void {
-  sheet.replaceChildren(content);
-  if (!sheet.open) sheet.showModal();
-}
-
-// Tapping the backdrop closes the sheet (the dialog element itself is the backdrop's hit target).
-sheet.addEventListener("click", (e) => {
-  if (e.target === sheet) sheet.close();
-});
-
 // ---- push notifications (ADR-0031) ------------------------------------------------------------------------------------
-// The MCP Worker sends them; this screen subscribes the device and hands the subscription to the app Worker, which relays
+// The MCP Worker sends them; Settings subscribes the device and hands the subscription to the app Worker, which relays
 // it with the app's grant. No passkey prompt here (this origin can't run one): connecting the app took the owner's
 // consent passkey on the MCP server, and Access guards every request.
 
@@ -447,36 +627,46 @@ async function connectionPanel(): Promise<HTMLElement> {
   const p = el("div", "panel");
   const s = await getSession();
   if (typeof s === "string" || !s.connected || s.endsAt === undefined) {
-    p.append(el("p", "lead", typeof s === "string" && s === "offline" ? "Offline." : "Not connected."), button("Connect", () => renderConnect("none")));
+    if (typeof s !== "string" && !s.connected) return connectCard("none");
+    p.append(el("p", "lead", typeof s === "string" && s === "offline" ? "Offline." : "Couldn't read the connection."));
     return p;
   }
   const until = new Date(s.endsAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   p.append(
     el("p", "lead", `Connected until ${until}.`),
     el("p", "muted", "The connection lasts 8 hours from when you approved it with your passkey."),
-    button("Disconnect", () => void disconnect().then(() => renderConnect("none")), "btn quiet danger"),
+    button("Disconnect", () => void disconnect().then(() => (setBadge(null), renderSettings())), "btn quiet danger"),
   );
   return p;
 }
 
-/** Settings (`#/notifications`, ADR-0031): the connection, then push notifications for this device. */
-async function renderNotifications(): Promise<void> {
-  loading("Settings", true);
+/** Usage will live here (cost by day and by chat). Not built yet. */
+function usageRow(): HTMLElement {
+  const row = el("div", "panel settings-row");
+  row.append(el("span", "settings-row-label", "Usage"), el("span", "settings-row-value", "Coming soon"));
+  return row;
+}
+
+/** Settings (`#/notifications`, ADR-0031): the connection, push notifications for this device, and usage (later). */
+async function renderSettings(): Promise<void> {
+  const mine = ++token;
+  loading("Settings");
   const conn = await connectionPanel();
+  if (mine !== token) return;
   const intro = el("p", undefined, "Get a notification on this device when a plan is ready, a factory PR opens or gets a new preview, a review is posted, or a run fails. Notifications carry only a product name, a number and a link to GitHub.");
   const settings = (...parts: Child[]) => {
-    const panel = el("div", "panel");
-    panel.append(intro, ...parts);
-    show(back(), heading("Settings"), el("h2", "group-title", "Connection"), conn, el("h2", "group-title", "Notifications"), panel);
+    if (mine !== token) return;
+    const box = el("div", "panel");
+    box.append(intro, ...parts);
+    show("Settings", false, el("h3", "group-title", "Connection"), conn, el("h3", "group-title", "Notifications"), box, el("h3", "group-title", "More"), usageRow());
   };
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    settings(el("p", "muted", "This browser can't get notifications here. On iPhone: Share, then Add to Home Screen, then open G.Host from the home screen."));
+    settings(el("p", "muted", "This browser can't get notifications here. On iPhone: Share, then Add to Home Screen, then open Ghost from the home screen."));
     return;
   }
   const key = await getPushKey();
   if (!key.ok) {
-    if (key.error === "not_connected" || key.error === "access_expired") return renderProblem(key.error === "not_connected" ? { ok: false, error: "not_connected", reason: key.reason ?? "none" } : { ok: false, error: "access_expired" });
-    settings(el("p", "muted", PUSH_TEXT[key.error]));
+    settings(el("p", "muted", key.error === "not_connected" ? "Connect first." : key.error === "access_expired" ? "Your Cloudflare Access session has ended. Reload to sign in." : PUSH_TEXT[key.error]));
     return;
   }
   if (!key.value.enabled || !key.value.vapidPublicKey) {
@@ -491,8 +681,9 @@ async function renderNotifications(): Promise<void> {
   const say = (t: string) => {
     msg.textContent = t;
   };
-  const failed = (e: PushProblem, reason?: string) => {
-    if (e === "not_connected" || e === "access_expired") renderProblem(e === "not_connected" ? { ok: false, error: "not_connected", reason: reason ?? "none" } : { ok: false, error: "access_expired" });
+  const failed = (e: PushProblem) => {
+    if (e === "not_connected") say("Not connected. Connect first, then try again.");
+    else if (e === "access_expired") say("Your Cloudflare Access session has ended. Reload to sign in.");
     else say(PUSH_TEXT[e]);
   };
 
@@ -500,7 +691,7 @@ async function renderNotifications(): Promise<void> {
     on.disabled = true;
     void (async () => {
       try {
-        if ((await Notification.requestPermission()) !== "granted") return say("Notifications are blocked for G.Host. Allow them in Settings, then try again.");
+        if ((await Notification.requestPermission()) !== "granted") return say("Notifications are blocked for Ghost. Allow them in Settings, then try again.");
         let s = await reg.pushManager.getSubscription();
         // Subscribed with an older VAPID key: that subscription can't receive anything now.
         if (s && !sameBytes(s.options.applicationServerKey, serverKey)) {
@@ -511,7 +702,7 @@ async function renderNotifications(): Promise<void> {
         const j = subscriptionJson(s);
         if (!j) return say(PUSH_TEXT.bad_subscription);
         const r = await subscribePush(j);
-        if (!r.ok) return failed(r.error, r.reason);
+        if (!r.ok) return failed(r.error);
         sub = s;
         off.hidden = false;
         say(r.value === "subscribed" ? "This device will get notifications. A test notification is on its way." : "Registered, but the test notification couldn't be sent. Try again.");
@@ -531,7 +722,7 @@ async function renderNotifications(): Promise<void> {
           const s = sub ?? (await reg.pushManager.getSubscription());
           if (s) {
             const r = await unsubscribePush(s.endpoint);
-            if (!r.ok) return failed(r.error, r.reason);
+            if (!r.ok) return failed(r.error);
             await s.unsubscribe();
           }
           sub = null;
@@ -557,11 +748,14 @@ async function renderNotifications(): Promise<void> {
 function route(): void {
   if (sheet.open) sheet.close();
   const r = parseRoute(location.hash);
-  // The chat fills the viewport while it shows (chat.css); every other screen scrolls the page as usual.
-  document.documentElement.classList.remove("chat-mode", "chat-keyboard");
+  if (r.screen === "chat") {
+    token++;
+    if (panel.open) panel.close();
+    return;
+  }
   if (r.screen === "inbox") void renderInbox();
-  else if (r.screen === "notifications") void renderNotifications();
-  else if (r.screen === "chat") void renderChat(show);
+  else if (r.screen === "notifications") void renderSettings();
+  else if (r.screen === "chats") void renderChats();
   // `#/actions/…` (older links and notifications) opens the item: its actions are on it now.
   else void renderItem(r.repo, r.number);
 }
@@ -585,16 +779,42 @@ function registerServiceWorker(): void {
         .createScriptURL(SW_URL)
     : SW_URL;
   void navigator.serviceWorker.register(url as string, { scope: "/" }).catch(() => undefined);
+  // The service worker says when a push arrived (sw.ts), so the count is fresh before the owner opens the inbox.
+  navigator.serviceWorker.addEventListener("message", (e: MessageEvent) => {
+    const d: unknown = e.data;
+    if (typeof d === "object" && d !== null && (d as { type?: unknown }).type === "ghost-push") void refreshBadge(true);
+  });
 }
 
+function wireHeader(): void {
+  inboxButton.addEventListener("click", () => go({ screen: "inbox" }));
+  (document.getElementById("open-chats") as HTMLButtonElement).addEventListener("click", () => go({ screen: "chats" }));
+  (document.getElementById("open-settings") as HTMLButtonElement).addEventListener("click", () => go({ screen: "notifications" }));
+  newButton.addEventListener("click", () => {
+    newChat();
+    go({ screen: "chat" });
+  });
+  onBusy((b) => {
+    newButton.disabled = b;
+  });
+}
+
+// The chat is the page behind every sheet: it always fills the visual viewport (chat.css).
+document.documentElement.classList.add("chat-mode");
 window.addEventListener("hashchange", route);
 window.addEventListener("online", () => void refreshStatus());
 window.addEventListener("offline", () => void refreshStatus());
-// Back to the home-screen app after a while: the grant may have lapsed under the screen that's showing.
+// Back to the home-screen app after a while: the grant may have lapsed, and the count may have moved.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") void refreshStatus();
+  if (document.visibilityState === "visible") {
+    void refreshStatus();
+    void refreshBadge();
+  }
 });
+window.addEventListener("focus", () => void refreshBadge());
 registerServiceWorker();
-initChatEntry();
+wireHeader();
+void renderChat(main);
 void refreshStatus();
+void refreshBadge(true);
 route();

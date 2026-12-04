@@ -36,8 +36,8 @@ const swap = (text, from, to, what) => {
   return text.replace(from, to);
 };
 
-const INK = "#14161F";
-const PAPER = "#F3F1EC";
+const INK = "#16261F";
+const PAPER = "#F1EAD8";
 const icon = brand("g-host-icon.svg");
 // Full bleed (no rounded corners) for the maskable icon and iOS, which apply their own mask; transparent corners would
 // show as black there. The ghost already sits inside the maskable safe zone (a circle of 40% radius).

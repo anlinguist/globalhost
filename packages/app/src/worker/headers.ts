@@ -14,7 +14,9 @@ export const CSP_DIRECTIVES: readonly string[] = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self'",
+  // blob: only for previews of the owner's own files in the composer and in messages just sent (ADR-0030 amendment
+  // 2026-12-04, attachments). Images only: scripts, styles, frames and connections stay 'self' or none.
+  "img-src 'self' blob:",
   "connect-src 'self'",
   "manifest-src 'self'",
   "worker-src 'self'",
@@ -79,6 +81,6 @@ export function json(body: unknown, status = 200, extra: Record<string, string> 
 /** A fixed-text HTML page (no inline script or style, no request data echoed). */
 export function page(title: string, message: string, status: number): Response {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/styles.css"></head><body><main class="screen"><h1>${esc(title)}</h1><p>${esc(message)}</p><p><a href="/">Back to G.Host</a></p></main></body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/styles.css"></head><body><main class="screen"><h1>${esc(title)}</h1><p>${esc(message)}</p><p><a href="/">Back to Ghost</a></p></main></body></html>`;
   return withSecurityHeaders(new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8" } }));
 }

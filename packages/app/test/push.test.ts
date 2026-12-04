@@ -174,19 +174,24 @@ describe("the service worker's push handlers", () => {
   function loadSw() {
     const shown: Array<{ title: string; opts: Record<string, unknown> }> = [];
     const opened: string[] = [];
+    const posted: unknown[] = [];
     const handlers: Record<string, (e: unknown) => void> = {};
     const self = {
       addEventListener: (type: string, fn: (e: unknown) => void) => (handlers[type] = fn),
       registration: { showNotification: (title: string, opts: Record<string, unknown>) => (shown.push({ title, opts }), Promise.resolve()) },
       skipWaiting: () => Promise.resolve(),
-      clients: { claim: () => Promise.resolve(), openWindow: (u: string) => (opened.push(u), Promise.resolve(null)) },
+      clients: {
+        claim: () => Promise.resolve(),
+        openWindow: (u: string) => (opened.push(u), Promise.resolve(null)),
+        matchAll: () => Promise.resolve([{ postMessage: (m: unknown) => posted.push(m) }]),
+      },
       location: { origin: APP },
     };
     const code = readFileSync(new URL("../dist/public/sw.js", import.meta.url), "utf8");
     new Function("self", "caches", code)(self, {});
     const push = (d: unknown) => handlers.push!({ data: { json: () => d }, waitUntil: () => undefined });
     const click = (data: unknown) => handlers.notificationclick!({ notification: { close: () => undefined, data }, waitUntil: () => undefined });
-    return { shown, opened, push, click, handlers };
+    return { shown, opened, posted, push, click, handlers };
   }
 
   it("shows what the MCP Worker sent, and re-alerts when a notification replaces one with the same tag", () => {
@@ -204,9 +209,16 @@ describe("the service worker's push handlers", () => {
     sw.handlers.push!({ data: { json: () => { throw new Error("bad"); } }, waitUntil: () => undefined });
     sw.push(["not", "an", "object"]);
     sw.push({ title: "T".repeat(500), body: "B".repeat(1000) });
-    expect(sw.shown.map((s) => s.title).slice(0, 3)).toEqual(["G.Host", "G.Host", "G.Host"]);
+    expect(sw.shown.map((s) => s.title).slice(0, 3)).toEqual(["Ghost", "Ghost", "Ghost"]);
     expect(sw.shown[3]!.title).toHaveLength(120);
     expect(sw.shown[3]!.opts.body).toHaveLength(300);
+  });
+
+  it("tells an open app that a push came, and nothing of what it said", async () => {
+    const sw = loadSw();
+    sw.push({ title: "Review posted", body: "secret-ish body", url: "https://github.com/o/r/pull/12" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sw.posted).toEqual([{ type: "ghost-push" }]);
   });
 
   it("opens only a github.com link, or the app's inbox", () => {

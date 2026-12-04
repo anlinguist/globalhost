@@ -1,4 +1,4 @@
-// The G.Host service worker (ADR-0030 §6): an offline copy of the shell, and the owner's push notifications (ADR-0031).
+// The Ghost service worker (ADR-0030 §6): an offline copy of the shell, and the owner's push notifications (ADR-0031).
 // It never caches /api or /oauth responses, so no owner data or factory text is stored on the device, and every factory
 // read is live.
 // BUILD_ID and SHELL are filled in by scripts/build-assets.mjs; a new build gets a new cache and drops the old one.
@@ -79,7 +79,13 @@ sw.addEventListener("push", (event) => {
     opts.tag = tag;
     opts.renotify = true;
   }
-  event.waitUntil(sw.registration.showNotification(str(d.title, 120, "G.Host"), opts));
+  event.waitUntil(
+    Promise.all([
+      sw.registration.showNotification(str(d.title, 120, "Ghost"), opts),
+      // An open app refreshes its inbox count (app.ts); nothing from the push itself is passed on.
+      sw.clients.matchAll({ type: "window" }).then((cs) => cs.forEach((c) => c.postMessage({ type: "ghost-push" }))),
+    ]).then(() => undefined),
+  );
 });
 
 sw.addEventListener("notificationclick", (event) => {

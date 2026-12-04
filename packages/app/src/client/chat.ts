@@ -1,63 +1,45 @@
-// The Chat screen (ADR-0024): a conversation with G.Host, served by globalhost-ghost behind the app Worker's
-// /api/ghost/*. Behind the Worker's GHOST_CHAT flag: while it is off, /api/ghost/session answers 404, the header link
-// stays hidden and this screen says chat is off.
+// The Chat screen (ADR-0024), the app's home: a conversation with Ghost, served by globalhost-ghost behind the app
+// Worker's /api/ghost/*. Behind the Worker's GHOST_CHAT flag: while it is off, /api/ghost/session answers 404 and this
+// screen says chat is off (the Inbox and Settings still work from the header).
 //
 // What the owner sees, and how:
-//   - G.Host's own text in the app's markdown subset (chat-blocks.ts): no links, so nothing it repeats is clickable.
+//   - Ghost's own text in the app's markdown subset (chat-blocks.ts): no links, so nothing it repeats is clickable.
 //   - Every tool call is one quiet line that opens to its result. Results stay in a labelled box: they hold other
 //     people's words.
 //   - A write appears as a card with exactly what will happen, the action and every argument; nothing happens until
 //     Confirm. A ship or share then opens the ship page, where the passkey confirms it, as everywhere else in the app.
-//   - A preference G.Host wants to remember appears as a before/after list to keep or discard.
+//   - A preference Ghost wants to remember appears as a before/after list to keep or discard.
 //   - Suggested prompts only fill the composer. Nothing is sent without the owner pressing Send.
+//   - Conversations are saved by the backend: the Chats sheet (app.ts) lists them; one opens here to read or continue.
+//     A saved card is history, without buttons: a pending action doesn't survive in the backend, so a saved
+//     confirmation shows as expired (guest emails in it come back masked), and a saved ship link never becomes a button.
 // The screen fills the visual viewport (html.chat-mode, styles in chat.css): the log scrolls, the composer stays above
 // the iOS keyboard and the home indicator.
 import { MCP_AUTHORIZE } from "./api.js";
+import { formatSize, shortName } from "./attachments.js";
 import { assistantText, argList, toolResult } from "./chat-blocks.js";
-import { canSend, confirmKindOf, ERROR_TEXT, errorAction, nearBottom, serialRunner, spendLine, SUGGESTIONS, takeFrames, toolLine, type ChatEvent } from "./chat-model.js";
+import {
+  canSend,
+  confirmKindOf,
+  ERROR_TEXT,
+  confirmExpired,
+  errorAction,
+  FILES_ONLY_MESSAGE,
+  nearBottom,
+  pendingConfirmOf,
+  serialRunner,
+  SUGGESTIONS,
+  takeFrames,
+  toolLine,
+  type AttachmentMeta,
+  type ChatEvent,
+  type HistoryItem,
+} from "./chat-model.js";
+import { Composer, KIND_LABEL, type Attached } from "./composer.js";
+import { attachmentUrl, getConversation, ghostSession, post } from "./ghost-api.js";
+import { icon } from "./icons.js";
 import { findConfirmLink } from "./links.js";
 import type { MiniDocument } from "./render.js";
-import { parseRoute } from "./routes.js";
-
-interface GhostSession {
-  connected: boolean;
-  limitUsd: number;
-}
-
-type Failure = "off" | "offline" | "access_expired" | "error";
-
-async function request(path: string, init: RequestInit): Promise<Response | "offline" | "access_expired"> {
-  try {
-    const r = await fetch(path, { ...init, credentials: "same-origin", redirect: "manual", cache: "no-store" });
-    if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400) || r.status === 403) return "access_expired";
-    return r;
-  } catch {
-    return "offline";
-  }
-}
-
-const post = (path: string, body: unknown) => request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-
-async function ghostSession(): Promise<GhostSession | Failure> {
-  const r = await request("/api/ghost/session", { method: "GET" });
-  if (typeof r === "string") return r;
-  if (r.status === 404) return "off";
-  if (!r.ok) return "error";
-  const b: unknown = await r.json().catch(() => null);
-  if (typeof b !== "object" || b === null) return "error";
-  const o = b as Record<string, unknown>;
-  if (o.enabled !== true || typeof o.connected !== "boolean" || typeof o.limitUsd !== "number") return "error";
-  return { connected: o.connected, limitUsd: o.limitUsd };
-}
-
-/** Shows the header's Chat link when the backend answers (the flag is on). */
-export function initChatEntry(): void {
-  const link = document.getElementById("chat-link");
-  if (!link) return;
-  void ghostSession().then((s) => {
-    link.hidden = typeof s === "string";
-  });
-}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -94,13 +76,6 @@ function mark(size: number): HTMLElement {
   return wrap;
 }
 
-/** The send button's up arrow, drawn in CSS (chat.css .chat-arrow). */
-function arrow(): HTMLElement {
-  const a = el("span", "chat-arrow");
-  a.setAttribute("aria-hidden", "true");
-  return a;
-}
-
 // ---- the viewport: the screen is exactly the visual viewport, so the iOS keyboard never covers the composer --------
 
 let viewportTracked = false;
@@ -110,7 +85,6 @@ function trackViewport(): void {
   const root = document.documentElement;
   const vv = window.visualViewport;
   const update = () => {
-    if (!root.classList.contains("chat-mode")) return;
     const h = vv ? vv.height : window.innerHeight;
     root.style.setProperty("--chat-h", `${Math.round(h)}px`);
     root.style.setProperty("--chat-top", `${Math.round(vv ? vv.offsetTop : 0)}px`);
@@ -122,23 +96,24 @@ function trackViewport(): void {
   vv?.addEventListener("resize", update);
   vv?.addEventListener("scroll", update);
   window.addEventListener("resize", update);
-  window.addEventListener("hashchange", update);
   update();
-  enterChatViewport = update;
 }
-let enterChatViewport: () => void = () => undefined;
 
-// ---- state for the screen's lifetime (a reload starts a new chat; GitHub is the record) --------------------------------
+// ---- state for the open conversation ---------------------------------------------------------------------------------
 
 let conversation: string | undefined;
 let busy = false;
 let awaiting = false;
-/** The next G.Host block starts a turn: it gets the sender line. */
+/** The next Ghost block starts a turn: it gets the sender line. */
 let turnStart = true;
 /** Keep the log pinned to the bottom as content arrives (the owner hasn't scrolled up). */
 let stick = true;
 let lastSent = "";
-let limitUsd = 0;
+/** The running stream's abort, for Stop. */
+let abort: AbortController | null = null;
+/** blob: URLs of images sent in this conversation, revoked when it's cleared. */
+let sentUrls: string[] = [];
+const busyListeners: Array<(busy: boolean) => void> = [];
 
 const log = el("div", "chat-log");
 log.setAttribute("role", "log");
@@ -146,11 +121,20 @@ log.setAttribute("aria-label", "Conversation");
 const thread = el("div", "chat-thread");
 const toolLines = new Map<string, { box: HTMLDetailsElement; label: HTMLElement }>();
 const working = el("div", "chat-working");
-const spend = el("p", "chat-spend");
 const jump = el("button", "chat-jump");
-const composer = el("textarea", "chat-input");
-const send = el("button", "chat-send");
-let freshButton: HTMLButtonElement | null = null;
+const dropHint = el("div", "drop-hint");
+const composer = new Composer({ submit: () => submit(), stop: () => stopTurn(), changed: () => refreshComposer() });
+
+/** Called with true while Ghost is answering, false when done (the header's New chat waits for it). */
+export function onBusy(listener: (busy: boolean) => void): void {
+  busyListeners.push(listener);
+}
+
+/** The conversation showing now, if it has one yet. */
+export const currentConversation = (): string | undefined => conversation;
+
+/** Whether Ghost is answering now (in the conversation showing). */
+export const isBusy = (): boolean => busy;
 
 function toBottom(smooth: boolean): void {
   log.scrollTo({ top: log.scrollHeight, behavior: smooth && !reducedMotion() ? "smooth" : "auto" });
@@ -160,7 +144,7 @@ function append(node: Node, ghost = true): void {
   if (ghost && turnStart) {
     turnStart = false;
     const who = el("div", "chat-who");
-    who.append(mark(18), el("span", undefined, "G.Host"));
+    who.append(mark(18), el("span", undefined, "Ghost"));
     thread.append(who);
   }
   thread.append(node);
@@ -177,39 +161,22 @@ function setBusy(on: boolean): void {
   busy = on;
   working.hidden = !on;
   log.setAttribute("aria-busy", String(on));
-  if (freshButton) freshButton.disabled = on;
   if (on) {
-    // Its own turn line if nothing of G.Host's has come yet this turn.
+    // Its own turn line if nothing of Ghost's has come yet this turn.
     working.classList.toggle("first", turnStart);
     thread.append(working);
     if (stick) toBottom(true);
   }
+  for (const l of busyListeners) l(on);
   refreshComposer();
 }
 
 function refreshComposer(): void {
-  send.disabled = !canSend(composer.value, busy, awaiting);
-  composer.placeholder = awaiting ? "Confirm or cancel the action above first" : "Message G.Host";
-}
-
-function growComposer(): void {
-  // CSSOM (allowed under style-src 'self'): fit the text, up to the CSS max-height, then scroll inside.
-  composer.style.height = "auto";
-  composer.style.height = `${composer.scrollHeight}px`;
+  composer.setMode(busy, awaiting, canSend(composer.text(), busy, awaiting, composer.state()));
 }
 
 function fillComposer(text: string): void {
-  composer.value = text;
-  growComposer();
-  refreshComposer();
-  composer.focus();
-  composer.setSelectionRange(text.length, text.length);
-}
-
-function updateSpend(s: { todayUsd?: number | null; sessionUsd?: number }): void {
-  const line = spendLine({ limitUsd, ...s });
-  spend.textContent = line.text;
-  spend.classList.toggle("high", line.high);
+  composer.fill(text);
 }
 
 /**
@@ -221,14 +188,20 @@ const queue = serialRunner((on) => {
   setBusy(on);
 });
 
-function stream(path: string, body: unknown | (() => unknown)): Promise<void> {
-  return queue(() => streamOnce(path, typeof body === "function" ? (body as () => unknown)() : body));
+/** Takes an error event before the log does: true when the caller has shown it (a confirm card marking itself expired). */
+type ErrorHook = (code: string) => boolean;
+
+function stream(path: string, body: unknown | (() => unknown), onError?: ErrorHook): Promise<void> {
+  return queue(() => streamOnce(path, typeof body === "function" ? (body as () => unknown)() : body, onError));
 }
 
-/** Streams one POST's events into the log. */
-async function streamOnce(path: string, body: unknown): Promise<void> {
-  const r = await post(path, body);
+/** Streams one POST's events into the log. Stop aborts it. */
+async function streamOnce(path: string, body: unknown, onError?: ErrorHook): Promise<void> {
+  const ctl = new AbortController();
+  abort = ctl;
+  const r = await post(path, body, ctl.signal);
   try {
+    if (ctl.signal.aborted) return void showError("stopped");
     if (typeof r === "string") return void showError(r);
     if (!r.ok || !r.body) return void showError("upstream");
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -240,11 +213,17 @@ async function streamOnce(path: string, body: unknown): Promise<void> {
       if (buffer.length > 2_000_000) break;
       const { events, rest } = takeFrames(buffer);
       buffer = rest;
-      for (const e of events) handle(e);
+      for (const e of events) if (!(e.type === "error" && onError?.(e.code))) handle(e);
     }
   } catch {
-    showError("upstream");
+    showError(ctl.signal.aborted ? "stopped" : "upstream");
+  } finally {
+    if (abort === ctl) abort = null;
   }
+}
+
+function stopTurn(): void {
+  abort?.abort();
 }
 
 function showError(code: string): void {
@@ -254,7 +233,8 @@ function showError(code: string): void {
   if (act === "new") box.append(button("Start a new chat", () => newChat(), "btn quiet small"));
   else if (act === "retry" && lastSent) box.append(button("Put my message back", () => fillComposer(lastSent), "btn quiet small"));
   else if (act === "reload") box.append(button("Reload", () => location.reload(), "btn quiet small"));
-  else if (act === "connect") box.append(connectButton("Connect G.Host", "btn quiet small"));
+  else if (act === "connect") box.append(connectButton("Connect Ghost", "btn quiet small"));
+  if (code === "stopped") box.classList.add("quiet");
   append(box);
 }
 
@@ -273,11 +253,31 @@ function toolBox(call: string, name: string): { box: HTMLDetailsElement; label: 
   return made;
 }
 
-function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>): HTMLElement {
+function warningNote(text: string): HTMLElement {
+  const p = el("p", "chat-warning");
+  p.setAttribute("role", "note");
+  p.append(el("strong", undefined, "Heads up. "), document.createTextNode(text));
+  return p;
+}
+
+const EXPIRED = "Expired. Ask Ghost again if it's still needed.";
+
+function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): HTMLElement {
   const card = el("section", "chat-card chat-confirm");
   card.setAttribute("aria-label", "Confirm an action");
   const what = el("p", "chat-card-lead", e.summary);
   const foot = el("div", "chat-card-actions");
+  // The backend's caution (attachments in a conversation that writes to a public repo), above the details.
+  const warn = e.warning ? [warningNote(e.warning)] : [];
+  if (!live) {
+    // A saved card: what was asked, never a button. (The one pending card a saved chat still waits on is offered live by
+    // openConversation and recoverPending, not here.)
+    card.classList.add("answered");
+    const outcome = e.state === "approved" ? "Confirmed" : e.state === "declined" ? "Cancelled" : EXPIRED;
+    foot.append(el("p", "chat-card-done muted", outcome));
+    card.append(what, ...warn, asNode(argList(mdoc, e.tool, e.args)), foot);
+    return card;
+  }
   const settle = (approve: boolean) => {
     yes.disabled = true;
     no.disabled = true;
@@ -290,13 +290,28 @@ function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>): HTMLElement {
       return;
     }
     foot.replaceChildren(el("p", approve ? "chat-card-done tone-act" : "chat-card-done muted", approve ? "Confirmed" : "Cancelled"));
-    // Queued behind the turn still streaming, if any; the conversation is read when it actually runs.
-    void stream("/api/ghost/confirm", () => ({ conversation, action: e.action, approve }));
+    // Queued behind the turn still streaming, if any; the conversation is read when it actually runs. If the backend
+    // has nothing to act on, the card says Expired (the chat can go on); if a reply is still running, it opens again.
+    void stream("/api/ghost/confirm", () => ({ conversation, action: e.action, approve }), (code) => {
+      if (confirmExpired(code)) {
+        foot.replaceChildren(el("p", "chat-card-done muted", EXPIRED));
+        return true;
+      }
+      if (code === "busy") {
+        foot.replaceChildren(no, yes);
+        yes.disabled = false;
+        no.disabled = false;
+        card.classList.remove("answered");
+        awaiting = true;
+        refreshComposer();
+      }
+      return false;
+    });
   };
   const yes = button("Confirm", () => settle(true));
   const no = button("Cancel", () => settle(false), "btn quiet");
   foot.append(no, yes);
-  card.append(what, asNode(argList(mdoc, e.tool, e.args)), foot);
+  card.append(what, ...warn, asNode(argList(mdoc, e.tool, e.args)), foot);
   awaiting = true;
   refreshComposer();
   return card;
@@ -317,7 +332,7 @@ function handoffCard(kind: "ship" | "share", url: string): HTMLElement {
   return card;
 }
 
-function memoryCard(e: Extract<ChatEvent, { type: "memory" }>): HTMLElement {
+function memoryCard(e: Extract<ChatEvent, { type: "memory" }>, live = true): HTMLElement {
   const card = el("section", "chat-card chat-memory");
   card.setAttribute("aria-label", "Remember a preference");
   const list = (title: string, items: string[]) => {
@@ -329,6 +344,11 @@ function memoryCard(e: Extract<ChatEvent, { type: "memory" }>): HTMLElement {
     return box;
   };
   const foot = el("div", "chat-card-actions");
+  card.append(el("p", "chat-card-lead", `Remember this for ${e.repo}?`), list("Now", e.before), list("After", e.after), foot);
+  if (!live) {
+    foot.append(el("p", "chat-card-done muted", "From earlier in this chat"));
+    return card;
+  }
   const decide = (keep: boolean) => {
     keepBtn.disabled = true;
     dropBtn.disabled = true;
@@ -341,11 +361,10 @@ function memoryCard(e: Extract<ChatEvent, { type: "memory" }>): HTMLElement {
   const keepBtn = button("Keep", () => decide(true));
   const dropBtn = button("Discard", () => decide(false), "btn quiet");
   foot.append(dropBtn, keepBtn);
-  card.append(el("p", "chat-card-lead", `Remember this for ${e.repo}?`), list("Now", e.before), list("After", e.after), foot);
   return card;
 }
 
-function handle(e: ChatEvent): void {
+function handle(e: ChatEvent, live = true): void {
   switch (e.type) {
     case "conversation":
       conversation = e.id;
@@ -366,42 +385,51 @@ function handle(e: ChatEvent): void {
       box.append(asNode(toolResult(mdoc, e.name, e.text)));
       const kind = e.isError ? null : confirmKindOf(e.name);
       const link = kind ? findConfirmLink(e.text, kind) : null;
-      if (kind && link) append(handoffCard(kind, link.url));
+      // A saved ship link may be stale: only a live answer gets the button.
+      if (kind && link && live) append(handoffCard(kind, link.url));
       return;
     }
     case "confirm":
-      return append(confirmCard(e));
+      return append(confirmCard(e, live));
     case "memory":
-      return append(memoryCard(e));
+      return append(memoryCard(e, live));
     case "notice":
       return append(el("p", "chat-notice", e.text));
     case "done":
-      return updateSpend({ todayUsd: e.todayUsd, sessionUsd: e.sessionUsd });
+      // The turn's cost is the backend's to count; the screen doesn't show it (Settings will, later).
+      return;
     case "error":
+      if (!live) return;
       if (e.code === "conversation_gone") conversation = undefined;
+      // The backend waits on a confirmation this screen never showed (Stop, then the turn asked): fetch it and offer it.
+      if (e.code === "awaiting_confirmation" && conversation) return void recoverPending(conversation);
       return showError(e.code);
   }
 }
 
 function connectButton(label: string, cls = "btn primary"): HTMLButtonElement {
-  const go = button(label, () => {
-    go.disabled = true;
-    void post("/api/ghost/connect", {}).then(async (r) => {
-      const b = typeof r === "string" || !r.ok ? null : ((await r.json().catch(() => null)) as { authorizeUrl?: unknown } | null);
-      const url = b && typeof b.authorizeUrl === "string" && b.authorizeUrl.startsWith(MCP_AUTHORIZE) ? b.authorizeUrl : null;
-      if (url) location.assign(url);
-      else go.disabled = false;
-    });
-  }, cls);
+  const go = button(
+    label,
+    () => {
+      go.disabled = true;
+      void post("/api/ghost/connect", {}).then(async (r) => {
+        const b = typeof r === "string" || !r.ok ? null : ((await r.json().catch(() => null)) as { authorizeUrl?: unknown } | null);
+        const url = b && typeof b.authorizeUrl === "string" && b.authorizeUrl.startsWith(MCP_AUTHORIZE) ? b.authorizeUrl : null;
+        if (url) location.assign(url);
+        else go.disabled = false;
+      });
+    },
+    cls,
+  );
   return go;
 }
 
 function emptyState(): HTMLElement {
   const box = el("div", "chat-empty");
   box.append(
-    mark(44),
-    el("h2", "chat-empty-title", "Ask G.Host about your products"),
-    el("p", "chat-empty-note", "It reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."),
+    mark(40),
+    el("h2", "chat-empty-title", "Ask about your products"),
+    el("p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."),
   );
   const list = el("ul", "chat-suggest");
   list.setAttribute("aria-label", "Suggestions");
@@ -414,59 +442,139 @@ function emptyState(): HTMLElement {
   return box;
 }
 
-function newChat(): void {
-  if (busy) return;
-  if (conversation) void post("/api/ghost/end", { conversation });
+// ---- the owner's messages, with their attachments ---------------------------------------------------------------------
+
+interface ShownFile {
+  name: string;
+  type: string;
+  size: number;
+  /** Where an image's thumbnail comes from: the local preview, or the backend's copy. */
+  src: string | null;
+}
+
+function fileList(files: ShownFile[]): HTMLElement {
+  const box = el("ul", "owner-files");
+  box.setAttribute("aria-label", "Attachments");
+  for (const f of files) {
+    const li = el("li");
+    if (f.type.startsWith("image/") && f.src) {
+      li.className = "owner-thumb";
+      const img = el("img");
+      img.src = f.src;
+      img.alt = `Image: ${shortName(f.name)}`;
+      img.loading = "lazy";
+      img.decoding = "async";
+      li.append(img);
+    } else {
+      li.className = "owner-chip";
+      const glyph = el("span", "att-glyph");
+      glyph.append(icon("file", 18));
+      const info = el("span", "att-info");
+      info.append(el("span", "att-name", shortName(f.name)), el("span", "att-meta", `${KIND_LABEL[f.type] ?? (f.type.startsWith("image/") ? "Image" : "File")}, ${formatSize(f.size)}`));
+      li.append(glyph, info);
+    }
+    box.append(li);
+  }
+  return box;
+}
+
+function ownerMessage(text: string, files: ShownFile[]): HTMLElement {
+  const mine = el("div", "chat-owner");
+  if (files.length) mine.append(fileList(files));
+  if (text) mine.append(el("p", "owner-text", text));
+  return mine;
+}
+
+const fromSaved = (a: AttachmentMeta): ShownFile => ({ name: a.name, type: a.type, size: a.size, src: attachmentUrl(a.id) });
+const fromSent = (a: Attached): ShownFile => ({ name: a.name, type: a.type, size: a.file.size, src: a.url ?? (a.meta ? attachmentUrl(a.meta.id) : null) });
+
+function submit(): void {
+  const text = composer.text().trim();
+  if (!canSend(text, busy, awaiting, composer.state())) return;
+  lastSent = text;
+  const files = composer.take();
+  for (const f of files) if (f.url) sentUrls.push(f.url);
+  thread.querySelector(".chat-empty")?.remove();
+  append(ownerMessage(text, files.map(fromSent)), false);
+  turnStart = true;
+  stick = true;
+  jump.hidden = true;
+  toBottom(true);
+  const ids = files.map((f) => f.meta!.id);
+  // The backend needs some text; files sent on their own go with a short default line.
+  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) });
+}
+
+/** Shows the confirmation the backend is waiting on, live, read back from the saved conversation. */
+async function recoverPending(id: string): Promise<void> {
+  const c = await getConversation(id);
+  if (conversation !== id) return; // the owner moved on
+  const pending = typeof c === "string" ? null : pendingConfirmOf(c.items);
+  if (!pending) return showError("awaiting_confirmation");
+  const box = el("div", "chat-error quiet");
+  box.append(el("p", undefined, "Ghost is waiting for your answer to this first. Confirm or cancel it, then send your message again."));
+  if (lastSent) box.append(button("Put my message back", () => fillComposer(lastSent), "btn quiet small"));
+  box.append(button("Start a new chat", () => newChat(), "btn quiet small"));
+  append(box);
+  append(confirmCard(pending, true));
+  stick = true;
+  toBottom(true);
+}
+
+// ---- conversations: new, open a saved one ------------------------------------------------------------------------------
+
+function clear(): void {
   conversation = undefined;
   awaiting = false;
   turnStart = true;
   stick = true;
   jump.hidden = true;
   toolLines.clear();
+  for (const u of sentUrls) URL.revokeObjectURL(u);
+  sentUrls = [];
+}
+
+/** Starts a fresh conversation. The one showing stays saved in Chats. Not while Ghost is answering. */
+export function newChat(): void {
+  if (busy) return;
+  clear();
   thread.replaceChildren(emptyState());
   refreshComposer();
+  composer.input.focus({ preventScroll: true });
 }
 
-function submit(): void {
-  const text = composer.value.trim();
-  if (!canSend(text, busy, awaiting)) return;
-  lastSent = text;
-  composer.value = "";
-  growComposer();
-  thread.querySelector(".chat-empty")?.remove();
-  const mine = el("div", "chat-owner");
-  mine.append(el("p", undefined, text));
-  append(mine, false);
+/** Opens a saved conversation to read or continue. Resolves false if it couldn't be loaded (the screen says why). */
+export async function openConversation(id: string): Promise<"ok" | "gone" | "busy" | "failed"> {
+  if (busy) return "busy";
+  const c = await getConversation(id);
+  if (busy) return "busy";
+  if (c === "gone") return "gone";
+  if (typeof c === "string") return "failed";
+  clear();
+  conversation = c.id;
+  thread.replaceChildren();
+  // The confirmation it still waits on, if any, is offered live; every other card is history.
+  const pending = pendingConfirmOf(c.items);
+  for (const item of c.items as HistoryItem[]) {
+    if (item.type === "owner") {
+      append(ownerMessage(item.text, item.attachments.map(fromSaved)), false);
+      turnStart = true;
+    } else if (item === pending) append(confirmCard(item, true));
+    else handle(item, false);
+  }
+  if (c.items.length === 0) thread.append(emptyState());
   turnStart = true;
-  stick = true;
-  jump.hidden = true;
-  toBottom(true);
-  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text });
+  refreshComposer();
+  toBottom(false);
+  return "ok";
 }
+
+// ---- the screen ------------------------------------------------------------------------------------------------------
 
 let wired = false;
-function wire(): void {
+function wire(root: HTMLElement): void {
   if (wired) return;
   wired = true;
-  composer.rows = 1;
-  composer.maxLength = 8000;
-  composer.setAttribute("aria-label", "Message G.Host");
-  composer.autocomplete = "off";
-  composer.addEventListener("input", () => {
-    growComposer();
-    refreshComposer();
-  });
-  composer.addEventListener("keydown", (ev) => {
-    // A hardware keyboard sends on Enter (Shift+Enter for a new line); on a phone, Return is a new line.
-    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && matchMedia("(pointer: fine)").matches) {
-      ev.preventDefault();
-      submit();
-    }
-  });
-  send.type = "button";
-  send.setAttribute("aria-label", "Send");
-  send.append(arrow());
-  send.addEventListener("click", submit);
   jump.type = "button";
   jump.setAttribute("aria-label", "Jump to the latest message");
   jump.hidden = true;
@@ -490,51 +598,71 @@ function wire(): void {
   working.append(mark(18), dots, el("span", "chat-working-text", "Working"));
   working.hidden = true;
   thread.append(emptyState());
+
+  // Files dropped anywhere on the chat (desktop) are attached like picked ones.
+  dropHint.append(el("span", undefined, "Drop to attach"));
+  dropHint.hidden = true;
+  let depth = 0;
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  root.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    dropHint.hidden = false;
+  });
+  root.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = "copy";
+  });
+  root.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    if (--depth <= 0) {
+      depth = 0;
+      dropHint.hidden = true;
+    }
+  });
+  root.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    dropHint.hidden = true;
+    composer.addFiles([...(e.dataTransfer?.files ?? [])]);
+    composer.input.focus();
+  });
 }
 
-/** Renders the Chat screen into `main`. */
-export async function renderChat(show: (...children: Node[]) => void): Promise<void> {
-  const title = el("h1", "title", "Chat");
+let drawing = 0;
+
+/** Renders the Chat screen into `root` (the page's main element), once its backend has answered. */
+export async function renderChat(root: HTMLElement): Promise<void> {
+  // A newer render (Try again, a reconnect) replaces this one: whatever finishes later must not draw over it.
+  const mine = ++drawing;
   const s = await ghostSession();
-  // The owner may have left while the session was being read: then this screen must not draw over the new one, nor
-  // put the page into chat mode (route() clears it on every navigation).
-  if (parseRoute(location.hash).screen !== "chat") return;
-  if (s === "off") return show(title, el("p", "muted", "Chat is off."));
-  if (typeof s === "string") {
-    const err = el("div", "panel");
-    err.append(el("p", "lead", ERROR_TEXT[s] ?? "G.Host's service didn't answer."), button("Try again", () => void renderChat(show)));
-    return show(title, err);
-  }
+  if (mine !== drawing) return;
+  const panel = (lead: string, ...rest: Node[]) => {
+    const p = el("div", "chat-off");
+    p.append(mark(40), el("p", "lead", lead), ...rest);
+    root.replaceChildren(p);
+  };
+  if (s === "off") return panel("Chat is off.", el("p", "muted", "The Inbox and Settings are at the top."));
+  if (typeof s === "string") return panel(ERROR_TEXT[s] ?? "Ghost's service didn't answer.", button("Try again", () => void renderChat(root)));
   if (!s.connected) {
-    const card = el("div", "panel");
-    card.append(
-      el("p", "lead", "G.Host's chat needs its own connection to the factory."),
+    return panel(
+      "Ghost's chat needs its own connection to the factory.",
       el("p", "muted", "It opens the globalhost MCP server: approve with your passkey there. The chat's backend keeps the connection; this browser and the model never see it."),
-      connectButton("Connect G.Host"),
+      connectButton("Connect Ghost"),
     );
-    return show(title, card);
   }
 
-  limitUsd = s.limitUsd;
-  wire();
-  if (!spend.textContent) updateSpend({});
-  document.documentElement.classList.add("chat-mode");
+  wire(root);
   trackViewport();
-  enterChatViewport();
-
-  const head = el("div", "chat-head");
-  const titles = el("div", "chat-titles");
-  titles.append(el("h1", "chat-title", "Chat"), spend);
-  freshButton = button("New chat", () => newChat(), "chat-new");
-  freshButton.disabled = busy;
-  head.append(titles, freshButton);
-
   log.replaceChildren(thread);
   const dock = el("div", "chat-dock");
-  const field = el("div", "chat-field");
-  field.append(composer, send);
-  dock.append(jump, field);
+  const inner = el("div", "chat-dock-inner");
+  inner.append(composer.error, composer.root);
+  dock.append(jump, inner);
   refreshComposer();
-  show(head, log, dock);
+  root.replaceChildren(log, dock, dropHint);
   toBottom(false);
 }
