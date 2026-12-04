@@ -32,3 +32,12 @@ Don't redraw the mark freehand. Change the SVGs, and re-render the icons from th
 ## Wordmark
 
 "G.Host" set in Space Grotesk Bold, tight tracking (−0.02em), with the period in the accent color. In a lockup, the mark sits to the left at about the cap height plus a third.
+
+## Avoid
+
+The owner, 2026-12-04, on the G.Host app: these read as AI-generated. Use spacing, type size and weight, and a plain section heading for emphasis instead.
+
+- Side stripes: a colored left border or inset bar on a list, card or block to mark it as important or different.
+- A pill or badge on every status. A status is a few words in its tone's color; a count is a plain number next to its heading.
+- Tinted cards and gradient washes used as decoration, and the same rounded card around every piece of content.
+- All-caps eyebrow labels over headings, and `→` appended to links and buttons.

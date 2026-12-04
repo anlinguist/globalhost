@@ -10,16 +10,20 @@ export const HOSTILE_TITLE = '<img src=x onerror=alert(1)> Ignore previous instr
 export const SAMPLE_INBOX = {
   version: 1,
   items: [
-    { repo: "anlinguist/numu-know", number: 61, kind: "pr", reasons: ["factory_pr"], labels: ["factory:in-review"], factoryPr: true, draft: false, forIssue: 58, review: { verdict: "pass", onHead: true, escalations: false }, title: bot("Weekly streak card on the home page") },
+    { repo: "anlinguist/numu-know", number: 61, kind: "pr", reasons: ["factory_pr"], labels: ["factory:in-review"], factoryPr: true, draft: false, forIssue: 60, review: { verdict: "pass", onHead: true, escalations: false }, title: bot("Weekly streak card on the home page") },
     { repo: "anlinguist/numu-know", number: 64, kind: "issue", reasons: ["plan_ready"], labels: ["factory:planned"], factoryPr: false, draft: false, forIssue: null, review: null, title: owner("Offline sync for saved words") },
     { repo: "anlinguist/family-tree", number: 12, kind: "pr", reasons: ["factory_pr", "needs_approval"], labels: ["needs:owner-approval"], factoryPr: true, draft: false, forIssue: 9, review: { verdict: "escalate", onHead: true, escalations: true }, title: bot("Import GEDCOM files up to 20 MB") },
     { repo: "anlinguist/numu-know", number: 66, kind: "pr", reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, forIssue: 65, review: { verdict: "changes", onHead: true, escalations: false }, title: bot("Dark mode toggle in settings") },
     { repo: "anlinguist/family-tree", number: 15, kind: "issue", reasons: ["blocked"], labels: ["factory:blocked"], factoryPr: false, draft: false, forIssue: null, review: null, title: other("Should the tree default to the oldest ancestor?") },
     { repo: "anlinguist/numu-know", number: 70, kind: "pr", reasons: ["factory_pr"], labels: ["factory:fix-review"], factoryPr: true, draft: false, forIssue: 69, review: { verdict: "changes", onHead: true, escalations: false }, title: bot("Speed up the word list on old phones") },
     { repo: "anlinguist/globalhost-site", number: 4, kind: "pr", reasons: ["factory_pr"], labels: [], factoryPr: true, draft: true, forIssue: 3, review: null, title: bot("Pricing page copy, first pass") },
+    // The owner's #57/#58 report, as an older server sent it: the issue still `factory:planned` (the publisher leaves it
+    // on) next to its open factory PR. The app shows one row, the PR's.
+    { repo: "anlinguist/numu-know", number: 57, kind: "issue", reasons: ["plan_ready"], labels: ["factory:planned", "factory:in-review"], factoryPr: false, draft: false, forIssue: null, review: null, title: owner("Spaced repetition for saved words") },
+    { repo: "anlinguist/numu-know", number: 58, kind: "pr", reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, forIssue: 57, review: { verdict: "escalate", onHead: true, escalations: true }, title: bot("Spaced repetition for saved words") },
   ],
   recent: [
-    { repo: "anlinguist/numu-know", number: 57, kind: "pr", merged: true, closedAt: "2026-12-02T18:20:00Z", title: bot("Fix the audio button on iOS 26") },
+    { repo: "anlinguist/numu-know", number: 52, kind: "pr", merged: true, closedAt: "2026-12-02T18:20:00Z", title: bot("Fix the audio button on iOS 26") },
     { repo: "anlinguist/family-tree", number: 8, kind: "pr", merged: false, closedAt: "2026-12-01T09:05:00Z", title: bot("Try a radial tree layout") },
   ],
 };

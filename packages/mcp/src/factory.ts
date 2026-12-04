@@ -91,6 +91,9 @@ const PART = /^[a-z][a-z0-9]{0,19}$/;
 
 const LooseFactory = z.object({
   product: z.string().regex(SLUG).max(40),
+  // A multi-repo project (factory.yaml `project`): the repos that share one are one project in the app. Anything else
+  // there reads as none.
+  project: z.unknown().optional(),
   parts: z.record(
     z.string().regex(PART),
     z.object({ profile: z.string().max(60), preview: z.object({ enabled: z.boolean().optional() }).loose().optional() }).loose(),
@@ -99,6 +102,7 @@ const LooseFactory = z.object({
 
 export interface ProductInfo {
   product: string;
+  project: string | null;
   parts: Array<{ name: string; profile: string; hostedPreview: boolean }>;
 }
 
@@ -110,6 +114,7 @@ export function readFactoryYaml(text: string): ProductInfo | undefined {
   if (!loose.success) return undefined;
   return {
     product: loose.data.product,
+    project: typeof loose.data.project === "string" && loose.data.project.length <= 40 && SLUG.test(loose.data.project) ? loose.data.project : null,
     parts: Object.entries(loose.data.parts).map(([name, p]) => ({
       name,
       profile: p.profile,

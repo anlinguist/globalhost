@@ -8,7 +8,7 @@
 // shows those as plain text only.
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
-import { FACTORY_BRANCH, INBOX_KINDS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
+import { FACTORY_BRANCH, INBOX_KINDS, LABELS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
 import {
   CheckRunsSchema,
   CommentSchema,
@@ -49,8 +49,12 @@ export const TOOLS = [
   {
     name: "products",
     title: "Products",
-    description: "List the owner's products: repositories the globalhost-owner App can see that have a factory.yaml, with their parts.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "List the owner's products: repositories the globalhost-owner App can see that have a factory.yaml, with their parts and multi-repo project.",
+    inputSchema: {
+      type: "object",
+      properties: { structured: { type: "boolean", description: "Also return structuredContent (for the G.Host app). The text is the same either way." } },
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
@@ -113,7 +117,7 @@ const isOtherTool = (name: string): name is OtherTool => Object.hasOwn(OTHER_ARG
 export type ToolName = (typeof TOOLS)[number]["name"];
 
 const ARGS = {
-  products: z.strictObject({}),
+  products: z.strictObject({ structured: z.boolean().optional() }),
   inbox: z.strictObject({ repo: repoArg.optional(), structured: z.boolean().optional() }),
   item: z.strictObject({ repo: repoArg, number: z.number().int().min(1).max(9_999_999_999), structured: z.boolean().optional() }),
   status: z.strictObject({}),
@@ -296,7 +300,7 @@ export async function callTool(ctx: Ctx, name: string, rawArgs: unknown): Promis
       return textResult(text);
     }
     let structured: Record<string, unknown> | undefined;
-    if (tool === "products") await products(gh, out);
+    if (tool === "products") structured = await products(gh, out, a.structured === true);
     else if (tool === "inbox") structured = await inbox(gh, out, a.repo, a.structured === true, ctx.deps.now());
     else structured = await item(ctx, gh, out, a.repo!, a.number!, a.structured === true);
     log("ok");
@@ -355,11 +359,25 @@ async function listProducts(gh: GitHubReader): Promise<Product[]> {
   return out;
 }
 
-async function products(gh: GitHubReader, out: Out): Promise<void> {
+async function products(gh: GitHubReader, out: Out, structured: boolean): Promise<Record<string, unknown> | undefined> {
   const list = await listProducts(gh);
+  // The structured copy (for the G.Host app's product switcher): names that passed readFactoryYaml's strict patterns,
+  // known profile ids only, and the multi-repo project factory.yaml names, if any.
+  const s = structured
+    ? {
+        version: 1,
+        products: list.map((p) => ({
+          repo: p.repo,
+          private: p.private,
+          product: p.info?.product ?? null,
+          project: p.info?.project ?? null,
+          parts: (p.info?.parts ?? []).map((x) => ({ name: x.name, profile: KNOWN_PROFILES.has(x.profile) ? x.profile : "other" })),
+        })),
+      }
+    : undefined;
   if (list.length === 0) {
     out.line("No products: the globalhost-owner App can't see any repository with a factory.yaml.");
-    return;
+    return s;
   }
   out.line(`Products (${list.length}):`);
   for (const p of list) {
@@ -370,9 +388,10 @@ async function products(gh: GitHubReader, out: Out): Promise<void> {
     }
     // Product and part names already passed strict patterns (readFactoryYaml); profiles must be known ids.
     const parts = p.info.parts.map((x) => `${x.name} (${KNOWN_PROFILES.has(x.profile) ? x.profile : "unrecognized profile, below"})`).join(", ");
-    out.line(`- ${p.repo} (${vis}): product ${p.info.product}; parts: ${parts}`);
+    out.line(`- ${p.repo} (${vis}): product ${p.info.product}${p.info.project ? `, project ${p.info.project}` : ""}; parts: ${parts}`);
     for (const x of p.info.parts.filter((x) => !KNOWN_PROFILES.has(x.profile))) out.line(out.untrusted("factory-yaml-profile", x.profile, 100));
   }
+  return s;
 }
 
 // ---- inbox -------------------------------------------------------------------------------------------------
@@ -386,6 +405,9 @@ const INBOX_REASONS: Record<(typeof INBOX_KINDS)[number]["label"], string> = {
   "factory:planned": "plan_ready",
   "factory:failed": "failed",
 };
+/** Labels that say an issue's plan was approved: it's building, or its PR is open. */
+const PAST_PLANNING: readonly string[] = ["factory:build", "factory:building", LABELS.inReview];
+
 /**
  * GitHub calls the structured inbox may add, across all products together: review reads (one per factory PR) and
  * recently-closed lists (one per repo). A Worker invocation has a fixed subrequest allowance (50 on the free plan),
@@ -414,6 +436,9 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
     const isFactoryPr = (p: z.infer<typeof PullSchema>) =>
       FACTORY_BRANCH.test(p.head.ref) && p.head.repo?.full_name === r && p.user?.type === "Bot" && p.user.login === out.bot;
     const factoryPrs = pulls.filter(isFactoryPr);
+    // An issue with an open factory PR is past planning: the PR is where it stands now (its `factory:planned` stays on
+    // after the build). Its inbox labels go on the PR's entry, and it gets no entry of its own.
+    const prForIssue = new Map(factoryPrs.map((p) => [Number(FACTORY_BRANCH.exec(p.head.ref)![1]), p.number]));
     const factoryLabels = (n: number) => {
       const i = issues.find((x) => x.number === n);
       return i ? labelNames(i).filter((l) => FACTORY_LABEL.test(l)) : [];
@@ -435,7 +460,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
         title: out.stext("pull-request-title", p.user, p.title, 300),
         labels: factoryLabels(p.number),
       }));
-      Object.assign(e, { factoryPr: true, draft: p.draft === true, forIssue: Number(branch[1]), review: null, reviewChecked: false });
+      Object.assign(e, { factoryPr: true, draft: p.draft === true, forIssue: Number(branch[1]), issueLabels: factoryLabels(Number(branch[1])), review: null, reviewChecked: false });
       e.reasons.push("factory_pr");
       if (SHA.test(p.head.sha)) reviewReads.push({ repo: r, pr: p, entry: e });
     }
@@ -443,8 +468,17 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
       for (const i of issues.filter((x) => labelNames(x).includes(label))) {
         const what = i.pull_request ? "PR" : "issue";
         const source = `${what === "PR" ? "pull-request" : "issue"}-title`;
-        entries.push(`- ${kind}: ${what} ${r}#${i.number}\n${out.text(source, i.user, i.title, 300)}`);
+        const pr = i.pull_request ? undefined : prForIssue.get(i.number);
+        const names = labelNames(i);
+        // A plan is awaiting approval only until the owner approves it: not once it's building or has its PR.
+        if (label === LABELS.planned && (pr !== undefined || PAST_PLANNING.some((l) => names.includes(l)))) continue;
+        entries.push(`- ${kind}: ${what} ${r}#${i.number}${pr !== undefined ? ` (its factory PR: ${r}#${pr})` : ""}\n${out.text(source, i.user, i.title, 300)}`);
         if (!structured) continue;
+        if (pr !== undefined) {
+          const e = sItems.find((x) => x.repo === r && x.number === pr);
+          if (e && !e.reasons.includes(INBOX_REASONS[label])) e.reasons.push(INBOX_REASONS[label]);
+          continue;
+        }
         const e = sEntry(i.number, () => ({
           kind: i.pull_request ? "pr" : "issue",
           title: out.stext(source, i.user, i.title, 300),
@@ -508,7 +542,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
   }
   return {
     version: 1,
-    items: sItems.map((e) => ({ factoryPr: false, draft: false, forIssue: null, review: null, reviewChecked: false, ...e })),
+    items: sItems.map((e) => ({ factoryPr: false, draft: false, forIssue: null, issueLabels: [], review: null, reviewChecked: false, ...e })),
     recent: sRecent,
     recentComplete,
   };
@@ -548,6 +582,19 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
   });
 
   let runComments: Comment[] = comments;
+  if (!isPr) {
+    // An open issue's factory PR, if it has one: then it's past planning, and the PR is where it stands.
+    let factoryPr: number | null = null;
+    if (issue.state === "open") {
+      const owner = repo.split("/")[0]!;
+      const ref = `factory/issue-${number}`;
+      const pulls = await gh.get(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=5`, z.array(PullSchema));
+      const p = pulls.find((x) => x.head.ref === ref && x.head.repo?.full_name === repo && x.user?.type === "Bot" && x.user.login === out.bot);
+      factoryPr = p ? p.number : null;
+    }
+    if (factoryPr !== null) out.line(`Factory PR: ${repo}#${factoryPr}`);
+    s.factoryPr = factoryPr;
+  }
   if (isPr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);
     const sha = pr.head.sha;
@@ -606,7 +653,16 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       out.line("Factory review: none");
       sPr.review = null;
     }
+    sPr.issueLabels = [];
     if (factoryIssue) {
+      // The issue's factory labels: where a run's state lives (building, blocked, failed), for the app's one state table.
+      const fi = !structured
+        ? undefined
+        : await gh.get(`/repos/${repo}/issues/${factoryIssue[1]}`, IssueSchema).catch((err: unknown) => {
+            if (err instanceof TokenExpiredError) throw err;
+            return undefined;
+          });
+      sPr.issueLabels = fi ? labelNames(fi).filter((l) => FACTORY_LABEL.test(l)) : [];
       const issueComments = await gh.get(`/repos/${repo}/issues/${factoryIssue[1]}/comments?per_page=100`, z.array(CommentSchema));
       runComments = [...issueComments, ...comments].sort((x, y) => x.created_at.localeCompare(y.created_at));
     }

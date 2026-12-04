@@ -23,6 +23,10 @@ export interface InboxItem {
   labels: string[];
   factoryPr: boolean;
   draft: boolean;
+  /** A factory PR's issue number (from its `factory/issue-<n>` branch); null otherwise. */
+  forIssue: number | null;
+  /** A factory PR's issue's factory labels (its state lives there: building, blocked, failed). */
+  issueLabels: string[];
   review: Review | null;
   /** False when the server's call budget ran out before it read this PR's review: the verdict is unknown. */
   reviewChecked: boolean;
@@ -50,6 +54,8 @@ export interface Comment {
 export interface ItemPr {
   factoryBranch: boolean;
   forIssue: number | null;
+  /** The factory issue's labels (building, blocked, failed live there). */
+  issueLabels: string[];
   headSha: string;
   draft: boolean;
   merged: boolean;
@@ -72,6 +78,8 @@ export interface Item {
   body: Text;
   plan: Text | null;
   pr: ItemPr | null;
+  /** An open issue's open factory PR, if it has one (null for a PR, or an older server). */
+  factoryPr: number | null;
   latestRun: { role: "planner" | "builder"; costUsd: number; at: string } | null;
   comments: Comment[];
   commentCount: number;
@@ -156,6 +164,8 @@ export function parseInbox(v: unknown): Inbox | null {
         labels: arr(i.labels, 100).map(label),
         factoryPr: bool(i.factoryPr),
         draft: bool(i.draft),
+        forIssue: nullable(i.forIssue, number),
+        issueLabels: arr(i.issueLabels ?? [], 100).map(label),
         review: nullable(i.review, review),
         reviewChecked: i.reviewChecked === undefined ? true : bool(i.reviewChecked),
       };
@@ -178,6 +188,7 @@ export function parseItem(v: unknown): Item | null {
       return {
         factoryBranch: bool(p.factoryBranch),
         forIssue: nullable(p.forIssue, number),
+        issueLabels: arr(p.issueLabels ?? [], 100).map(label),
         headSha: /^[0-9a-f]{12}$/.test(str(p.headSha, 12)) ? (p.headSha as string) : fail(),
         draft: bool(p.draft),
         merged: bool(p.merged),
@@ -206,6 +217,7 @@ export function parseItem(v: unknown): Item | null {
       body: text(o.body, 6000),
       plan: nullable(o.plan, (t) => text(t, 12_000)),
       pr,
+      factoryPr: o.kind === "issue" ? nullable(o.factoryPr, number) : null,
       latestRun: run,
       comments: arr(o.comments, 100).map((x): Comment => {
         const c = obj(x);
@@ -216,7 +228,36 @@ export function parseItem(v: unknown): Item | null {
   });
 }
 
-// ---- what the owner sees ------------------------------------------------------------------------------------------
+export interface Product {
+  repo: string;
+  /** factory.yaml's product name (a slug the server checked), or null when it didn't parse. */
+  product: string | null;
+  /** factory.yaml's multi-repo project (a slug), or null. */
+  project: string | null;
+}
+
+const SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const slug = (v: unknown): string => {
+  const s = str(v, 40);
+  return SLUG.test(s) ? s : fail();
+};
+
+/** The structured copy of `products`. */
+export function parseProducts(v: unknown): Product[] | null {
+  return parse(() => {
+    const o = obj(v);
+    if (o.version !== 1) fail();
+    return arr(o.products, 200).map((x): Product => {
+      const p = obj(x);
+      return { repo: repo(p.repo), product: nullable(p.product, slug), project: nullable(p.project, slug) };
+    });
+  });
+}
+
+// ---- what the owner sees: one state table -------------------------------------------------------------------------
+// Every screen reads an item's state from here: the inbox row's group and status, and the item's primary action. Its
+// input is what the factory's labels (ARCHITECTURE §3, label state machine) and the review say, normalized; the rules
+// are tried in order and the first match wins.
 
 export type Tone = "act" | "warn" | "calm" | "done";
 export interface Chip {
@@ -225,22 +266,162 @@ export interface Chip {
 }
 export type Group = "needs" | "progress" | "done";
 
-/** Where an inbox item goes and the one status chip it gets. The first matching rule wins. */
+export interface Situation {
+  kind: "pr" | "issue";
+  state: "open" | "closed" | "merged" | "unknown";
+  /** The item's factory labels; for a factory PR, its issue's too. */
+  labels: ReadonlySet<string>;
+  /** A PR the factory opened from a `factory/issue-<n>` branch (anyone else's PR offers no actions). */
+  factoryPr: boolean;
+  /** An issue whose factory PR is open: it's past planning, and the PR is where it stands. */
+  hasFactoryPr: boolean;
+  draft: boolean;
+  review: Review | null;
+  reviewChecked: boolean;
+}
+
+export interface Derived {
+  /** null: not something the inbox lists (a plain issue, say). */
+  group: Group | null;
+  chip: Chip;
+  /** Order within a group: lower first. */
+  rank: number;
+  primary: ActionId | null;
+  /** The rule that matched (for tests). */
+  rule: string;
+}
+
+const onHead = (s: Situation) => (s.review && s.review.onHead ? s.review : null);
+const escalated = (s: Situation) => {
+  const rv = onHead(s);
+  return !!rv && (rv.verdict === "escalate" || rv.escalations);
+};
+/** The owner's ship can go ahead: a review of the head that isn't an escalation, and not a draft. */
+const shippable = (s: Situation) => {
+  const rv = onHead(s);
+  return !!rv && rv.verdict !== "escalate" && !rv.escalations && !s.draft;
+};
+const has = (s: Situation, l: string) => s.labels.has(l);
+const isPr = (s: Situation) => s.kind === "pr";
+const isIssue = (s: Situation) => s.kind === "issue";
+
+interface Rule {
+  name: string;
+  when: (s: Situation) => boolean;
+  group: Group | null;
+  chip: Chip;
+  rank: number;
+  primary: ActionId | null | ((s: Situation) => ActionId | null);
+}
+
+const c = (label: string, tone: Tone): Chip => ({ label, tone });
+
+/**
+ * The table. It covers every factory label: plan, planned, build, building, in-review, blocked, failed, fix-review,
+ * ship, demoted and needs:owner-approval (approved:* and review don't change what the owner sees).
+ */
+export const STATE_RULES: readonly Rule[] = [
+  { name: "merged", when: (s) => s.state === "merged", group: "done", chip: c("Shipped", "done"), rank: 0, primary: null },
+  { name: "closed", when: (s) => s.state === "closed", group: "done", chip: c("Closed", "done"), rank: 0, primary: null },
+  { name: "unknown", when: (s) => s.state === "unknown", group: null, chip: c("Unknown", "calm"), rank: 0, primary: null },
+  // An issue with its factory PR open is past planning, whatever labels it still carries: the PR is the thing to open.
+  { name: "issue-has-pr", when: (s) => isIssue(s) && s.hasFactoryPr, group: "progress", chip: c("PR open", "calm"), rank: 20, primary: null },
+  { name: "blocked", when: (s) => has(s, "factory:blocked"), group: "needs", chip: c("Question for you", "act"), rank: 0, primary: "steer" },
+  { name: "fixing", when: (s) => isPr(s) && has(s, "factory:fix-review"), group: "progress", chip: c("Fixing review", "calm"), rank: 10, primary: null },
+  { name: "shipping", when: (s) => isPr(s) && has(s, "factory:ship"), group: "progress", chip: c("Shipping", "calm"), rank: 11, primary: null },
+  { name: "escalated", when: (s) => isPr(s) && escalated(s), group: "needs", chip: c("Review escalated", "warn"), rank: 2, primary: "fix_review" },
+  {
+    name: "needs-approval",
+    when: (s) => has(s, "needs:owner-approval"),
+    group: "needs",
+    chip: c("Needs approval", "warn"),
+    rank: 3,
+    primary: (s) => (!isPr(s) ? null : onHead(s)?.verdict === "changes" ? "fix_review" : shippable(s) ? "ship" : null),
+  },
+  { name: "pr-failed", when: (s) => isPr(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: "steer" },
+  { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: null },
+  { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), rank: 5, primary: "fix_review" },
+  { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), rank: 6, primary: "ship" },
+  { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), rank: 12, primary: null },
+  { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), rank: 13, primary: null },
+  { name: "pr-building", when: (s) => isPr(s) && (has(s, "factory:building") || has(s, "factory:build")), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },
+  { name: "re-reviewing", when: (s) => isPr(s) && s.review !== null, group: "progress", chip: c("Re-reviewing", "calm"), rank: 15, primary: null },
+  { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), rank: 16, primary: null },
+  // Issues without a PR (yet). A plan stops awaiting approval once it's building or in review.
+  { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), rank: 17, primary: null },
+  { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },
+  { name: "plan-ready", when: (s) => has(s, "factory:planned"), group: "needs", chip: c("Approve plan", "act"), rank: 1, primary: "build" },
+  { name: "planning", when: (s) => has(s, "factory:plan"), group: "progress", chip: c("Planning", "calm"), rank: 18, primary: null },
+  { name: "demoted", when: (s) => has(s, "factory:demoted"), group: "needs", chip: c("Autonomy lowered", "warn"), rank: 4, primary: null },
+  { name: "factory-issue", when: (s) => [...s.labels].some((l) => l.startsWith("factory:")), group: "progress", chip: c("Open", "calm"), rank: 19, primary: null },
+  { name: "new-issue", when: () => true, group: null, chip: c("Not started", "calm"), rank: 0, primary: "plan" },
+];
+
+export function derive(s: Situation): Derived {
+  const r = STATE_RULES.find((x) => x.when(s))!;
+  let primary = typeof r.primary === "function" ? r.primary(s) : r.primary;
+  // Only the factory's own PRs take actions, and nothing closed does.
+  if ((isPr(s) && !s.factoryPr) || s.state !== "open") primary = null;
+  return { group: r.group, chip: r.chip, rank: r.rank, primary, rule: r.name };
+}
+
+/** What each inbox reason says, as the label it comes from (an older server may send a reason without its labels). */
+const REASON_LABEL: Record<Reason, string | null> = {
+  factory_pr: null,
+  needs_approval: "needs:owner-approval",
+  blocked: "factory:blocked",
+  plan_ready: "factory:planned",
+  failed: "factory:failed",
+};
+
+export function inboxSituation(i: InboxItem): Situation {
+  const labels = new Set([...i.labels, ...i.issueLabels]);
+  for (const r of i.reasons) {
+    const l = REASON_LABEL[r];
+    if (l) labels.add(l);
+  }
+  return { kind: i.kind, state: "open", labels, factoryPr: i.factoryPr, hasFactoryPr: false, draft: i.draft, review: i.review, reviewChecked: i.reviewChecked };
+}
+
+export function itemSituation(item: Item): Situation {
+  const pr = item.pr;
+  return {
+    kind: item.kind,
+    state: pr?.merged ? "merged" : item.state,
+    labels: new Set([...item.labels, ...(pr?.issueLabels ?? [])]),
+    factoryPr: !!pr && pr.factoryBranch && item.author === "bot",
+    hasFactoryPr: item.kind === "issue" && item.factoryPr !== null,
+    draft: pr?.draft ?? false,
+    review: pr?.review ?? null,
+    reviewChecked: true,
+  };
+}
+
+/** Where an inbox item goes and the one status it shows. Anything the inbox lists that the table doesn't place is "In progress". */
 export function classify(i: InboxItem): { group: Group; chip: Chip; rank: number } {
-  const has = (r: Reason) => i.reasons.includes(r);
-  const fixing = i.labels.includes("factory:fix-review");
-  const rv = i.review && i.review.onHead ? i.review : null;
-  if (has("blocked")) return { group: "needs", chip: { label: "Question", tone: "act" }, rank: 0 };
-  if (has("plan_ready")) return { group: "needs", chip: { label: "Approve plan", tone: "act" }, rank: 1 };
-  if (rv && (rv.verdict === "escalate" || rv.escalations)) return { group: "needs", chip: { label: "Review escalated", tone: "warn" }, rank: 2 };
-  if (has("needs_approval")) return { group: "needs", chip: { label: "Needs approval", tone: "warn" }, rank: 3 };
-  if (has("failed")) return { group: "needs", chip: { label: "Run failed", tone: "warn" }, rank: 4 };
-  if (fixing) return { group: "progress", chip: { label: "Fixing review", tone: "calm" }, rank: 7 };
-  if (rv && rv.verdict === "changes") return { group: "needs", chip: { label: "Changes asked", tone: "act" }, rank: 5 };
-  if (rv && rv.verdict === "pass" && !i.draft) return { group: "needs", chip: { label: "Ready to ship", tone: "act" }, rank: 6 };
-  if (rv && rv.verdict === "pass") return { group: "progress", chip: { label: "Draft", tone: "calm" }, rank: 8 };
-  if (i.factoryPr && !i.reviewChecked) return { group: "progress", chip: { label: "Not checked", tone: "calm" }, rank: 9 };
-  return { group: "progress", chip: { label: i.review ? "Re-reviewing" : "Building", tone: "calm" }, rank: 9 };
+  const d = derive(inboxSituation(i));
+  return { group: d.group ?? "progress", chip: d.chip, rank: d.rank };
+}
+
+/**
+ * One row per piece of work: an issue whose factory PR is also listed folds into the PR's row (its labels join the
+ * PR's, minus the stale plan approval), so an issue and its PR show once, as the PR. The server already does this;
+ * doing it here too keeps an older server's answer right.
+ */
+export function mergeInbox(inbox: Inbox): Inbox {
+  const prs = new Map<string, InboxItem>();
+  for (const i of inbox.items) if (i.kind === "pr" && i.factoryPr && i.forIssue !== null) prs.set(`${i.repo}#${i.forIssue}`, i);
+  const folded = new Map<InboxItem, InboxItem>();
+  for (const i of inbox.items) {
+    const pr = i.kind === "issue" ? prs.get(`${i.repo}#${i.number}`) : undefined;
+    if (!pr) continue;
+    const into = folded.get(pr) ?? { ...pr, issueLabels: [...pr.issueLabels], reasons: [...pr.reasons] };
+    for (const l of i.labels) if (!into.issueLabels.includes(l)) into.issueLabels.push(l);
+    for (const r of i.reasons) if (r !== "plan_ready" && !into.reasons.includes(r)) into.reasons.push(r);
+    folded.set(pr, into);
+  }
+  const items = inbox.items.filter((i) => !(i.kind === "issue" && prs.has(`${i.repo}#${i.number}`))).map((i) => folded.get(i) ?? i);
+  return { items, recent: inbox.recent };
 }
 
 export interface Card {
@@ -252,14 +433,62 @@ export interface Card {
 
 export function groupInbox(inbox: Inbox): Record<Group, Card[]> {
   const out: Record<Group, Array<Card & { rank: number }>> = { needs: [], progress: [], done: [] };
-  for (const i of inbox.items) {
+  for (const i of mergeInbox(inbox).items) {
     const c = classify(i);
     out[c.group].push({ repo: i.repo, number: i.number, title: i.title, chip: c.chip, rank: c.rank });
   }
   for (const g of ["needs", "progress"] as const) out[g].sort((a, b) => a.rank - b.rank);
   for (const r of inbox.recent) out.done.push({ repo: r.repo, number: r.number, title: r.title, chip: { label: r.merged ? "Shipped" : "Closed", tone: "done" }, rank: 0 });
-  const strip = (cards: Array<Card & { rank: number }>): Card[] => cards.map((c) => ({ repo: c.repo, number: c.number, title: c.title, chip: c.chip }));
+  const strip = (cards: Array<Card & { rank: number }>): Card[] => cards.map((x) => ({ repo: x.repo, number: x.number, title: x.title, chip: x.chip }));
   return { needs: strip(out.needs), progress: strip(out.progress), done: strip(out.done) };
+}
+
+// ---- products and projects: the scope switcher ---------------------------------------------------------------------
+
+export interface Scope {
+  /** "all", "project:<slug>" or "repo:<owner/name>". */
+  id: string;
+  label: string;
+  /** null: every repo. */
+  repos: ReadonlySet<string> | null;
+  /** How many items in it need the owner. */
+  needs: number;
+}
+
+/**
+ * "All", then one scope per multi-repo project (its repos together) and one per product outside a project. Products
+ * come from the `products` tool; a repo the inbox lists that isn't among them (an older server, or no answer) gets its
+ * own. Most-needed first.
+ */
+export function scopes(inbox: Inbox, products: Product[] | null): Scope[] {
+  const groups = new Map<string, { label: string; repos: Set<string> }>();
+  const add = (id: string, label: string, repo: string) => {
+    const g = groups.get(id) ?? { label, repos: new Set<string>() };
+    g.repos.add(repo);
+    groups.set(id, g);
+  };
+  const short = (r: string) => r.slice(r.indexOf("/") + 1);
+  for (const p of products ?? []) {
+    if (p.project) add(`project:${p.project}`, p.project, p.repo);
+    else add(`repo:${p.repo}`, p.product ?? short(p.repo), p.repo);
+  }
+  const known = new Set([...groups.values()].flatMap((g) => [...g.repos]));
+  for (const i of [...inbox.items, ...inbox.recent]) if (!known.has(i.repo)) add(`repo:${i.repo}`, short(i.repo), i.repo);
+  const needsIn = (repos: ReadonlySet<string> | null) => groupInbox(filterInbox(inbox, repos)).needs.length;
+  const list = [...groups.entries()]
+    .map(([id, g]): Scope => ({ id, label: g.label, repos: g.repos, needs: needsIn(g.repos) }))
+    .sort((a, b) => b.needs - a.needs || a.label.localeCompare(b.label));
+  return [{ id: "all", label: "All", repos: null, needs: needsIn(null) }, ...list];
+}
+
+export function filterInbox(inbox: Inbox, repos: ReadonlySet<string> | null): Inbox {
+  if (!repos) return inbox;
+  return { items: inbox.items.filter((i) => repos.has(i.repo)), recent: inbox.recent.filter((r) => repos.has(r.repo)) };
+}
+
+/** The saved scope if it still exists, else "All". */
+export function pickScope(list: Scope[], saved: string | null): Scope {
+  return list.find((s) => s.id === saved) ?? list[0]!;
 }
 
 // ---- the item's actions -------------------------------------------------------------------------------------------
@@ -269,28 +498,22 @@ export type ActionId = "plan" | "build" | "steer" | "fix_review" | "ship" | "sha
 /** The actions an item offers, the first being the primary one (or none, when nothing is the obvious next step). */
 export function itemActions(item: Item): { primary: ActionId | null; others: ActionId[] } {
   if (item.state !== "open") return { primary: null, others: [] };
-  const labels = new Set(item.labels);
-  const factoryIssue = item.labels.some((l) => l.startsWith("factory:"));
+  const s = itemSituation(item);
+  const { primary } = derive(s);
   if (item.kind === "issue") {
-    if (labels.has("factory:planned")) return { primary: "build", others: ["steer", "discard"] };
-    if (labels.has("factory:blocked")) return { primary: "steer", others: ["discard"] };
-    if (!factoryIssue) return { primary: "plan", others: [] };
-    return { primary: null, others: ["steer", "discard"] };
+    // With its factory PR open, the issue's view sends the owner to the PR: steering and shipping happen there.
+    if (s.hasFactoryPr) return { primary: null, others: [] };
+    const factoryIssue = item.labels.some((l) => l.startsWith("factory:"));
+    return { primary, others: factoryIssue ? (["steer", "discard"] as ActionId[]).filter((a) => a !== primary) : [] };
   }
   const pr = item.pr;
-  if (!pr || !pr.factoryBranch || item.author !== "bot") return { primary: null, others: [] };
-  const rv = pr.review && pr.review.onHead ? pr.review : null;
+  if (!pr || !s.factoryPr) return { primary: null, others: [] };
   const others: ActionId[] = [];
-  let primary: ActionId | null = null;
-  const fixing = labels.has("factory:fix-review");
-  // fix_review refuses a passing review and a PR already in a fix round, so it's offered only for changes or escalation.
-  if (rv && !fixing && (rv.verdict === "changes" || rv.verdict === "escalate" || rv.escalations)) primary = "fix_review";
-  const shippable = rv && rv.verdict !== "escalate" && !rv.escalations && !pr.draft;
-  if (shippable) {
-    if (primary === null) primary = "ship";
-    else others.push("ship");
-  }
-  others.push("steer");
+  // fix_review refuses a passing review and a PR already in a fix round: offered only on changes or an escalation.
+  const rv = onHead(s);
+  if (primary !== "fix_review" && rv && !s.labels.has("factory:fix-review") && (rv.verdict === "changes" || escalated(s))) others.push("fix_review");
+  if (primary !== "ship" && shippable(s) && !s.labels.has("factory:ship")) others.push("ship");
+  if (primary !== "steer") others.push("steer");
   if (pr.previews.length > 0) others.push("share");
   if (pr.shares.length > 0) others.push("revoke");
   others.push("discard");
@@ -301,3 +524,4 @@ export function itemActions(item: Item): { primary: ActionId | null; others: Act
 export function fallbackActions(kind: "pull request" | "issue"): ActionId[] {
   return kind === "issue" ? ["plan", "build", "steer", "discard"] : ["fix_review", "ship", "steer", "share", "revoke", "discard"];
 }
+
