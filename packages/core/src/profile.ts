@@ -79,6 +79,14 @@ export interface TestsFirstSpec {
    * exact text.
    */
   test: string;
+  /**
+   * Repo-relative globs for every non-test file that decides what `install` and `test` run and how they report: the
+   * runner's config, scripts the test command calls, the package manifests, lockfiles and package-manager config. They
+   * must be identical at the PR's merge base and head, or the check fails closed (`runner-changed`) before any PR code
+   * runs: a head that rewrote its runner could make a failing suite exit 0. Required, so a profile states it; an empty
+   * list says nothing beyond the test command's own text can change the verdict.
+   */
+  runnerFiles: string[];
   /** Part-relative directories put first on PATH for both commands, nearest first (e.g. a local tool bin directory). */
   binDirs?: string[];
   /** Extra environment for both commands; non-secret values only. */

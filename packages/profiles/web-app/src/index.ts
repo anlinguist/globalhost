@@ -21,7 +21,7 @@ export {
 } from "./detect.js";
 export { VISUAL_BASELINE_GLOBS, visualBaseline } from "./guardrails.js";
 export { SESSION_OUTPUTS, webAppGuidance } from "./guidance.js";
-export { installCommand, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, verifySteps, WEB_APP_TEST_GLOBS, webAppTestsFirst } from "./verify.js";
+export { installCommand, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, scriptFiles, verifySteps, WEB_APP_RUNNER_GLOBS, WEB_APP_TEST_GLOBS, webAppTestsFirst } from "./verify.js";
 
 /** Agent runs on web-app parts reach package registries only (ADR-0011 `limited` networking). */
 export const webAppEnvironment: EnvironmentSpec = { name: "globalhost-web-app", allowedHosts: [] };

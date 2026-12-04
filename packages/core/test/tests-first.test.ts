@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  changedRunnerFiles,
   classifyFirstCommit,
   judgeTestsFirst,
   MAX_TESTS_FIRST_PATHS,
@@ -219,5 +220,36 @@ describe("reporting", () => {
     expect(out).toContain("failed (`tests-pass-on-base`)");
     expect(out).toContain("Part `web`, on the PR's merge base plus the first commit's tests");
     expect(renderTestsFirstReport({ code: "pass" })).toContain("passed (`pass`)");
+  });
+});
+
+describe("changedRunnerFiles", () => {
+  const RUNNER = ["**/package.json", "**/runner.conf", "scripts/test.sh", "tests/setup.conf"];
+  const tree = (o: Record<string, string>) => new Map(Object.entries(o));
+
+  it("finds runner files added, removed or changed (content or mode) between the trees, sorted", () => {
+    const base = tree({ "package.json": "100644 a", "scripts/test.sh": "100644 b", "apps/web/runner.conf": "100644 c", "src/app.ts": "100644 d" });
+    const head = tree({ "package.json": "100644 a2", "scripts/test.sh": "100755 b", "sub/runner.conf": "100644 e", "src/app.ts": "100644 d2" });
+    expect(changedRunnerFiles(RUNNER, base, head, ROOT)).toEqual(["apps/web/runner.conf", "package.json", "scripts/test.sh", "sub/runner.conf"]);
+  });
+
+  it("is empty for identical runner files, whatever else changed, and for no globs", () => {
+    const base = tree({ "package.json": "100644 a", "src/app.ts": "100644 d" });
+    const head = tree({ "package.json": "100644 a", "src/app.ts": "100644 x", "src/new.ts": "100644 y" });
+    expect(changedRunnerFiles(RUNNER, base, head, ROOT)).toEqual([]);
+    expect(changedRunnerFiles([], tree({ "package.json": "1" }), tree({}), ROOT)).toEqual([]);
+  });
+
+  it("leaves a wildcard match among the tests to the tests, but always checks a file named outright", () => {
+    const base = tree({ "tests/fixtures/package.json": "100644 a", "tests/setup.conf": "100644 b" });
+    const head = tree({ "tests/fixtures/package.json": "100644 a2", "tests/setup.conf": "100644 b2", "tests/new/runner.conf": "100644 c" });
+    expect(changedRunnerFiles(RUNNER, base, head, ROOT)).toEqual(["tests/setup.conf"]);
+    // Without parts there are no test files: every match counts.
+    expect(changedRunnerFiles(RUNNER, base, head)).toEqual(["tests/fixtures/package.json", "tests/new/runner.conf", "tests/setup.conf"]);
+  });
+
+  it("matches case-insensitively, so a case variant can't slip a runner change past", () => {
+    expect(changedRunnerFiles(["scripts/test.sh"], tree({}), tree({ "Scripts/Test.sh": "100644 a" }), ROOT)).toEqual(["Scripts/Test.sh"]);
+    expect(changedRunnerFiles(["**/package.json"], tree({}), tree({ "PACKAGE.JSON": "100644 a" }), ROOT)).toEqual(["PACKAGE.JSON"]);
   });
 });

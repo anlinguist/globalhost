@@ -82,10 +82,76 @@ export const WEB_APP_TEST_GLOBS = [
 ] as const;
 
 /**
+ * Files anywhere in the repo that decide what the tests-first check's install and test commands run: package manifests
+ * (scripts, dependencies, workspaces), lockfiles, package-manager config and hooks, and the usual test runners' config
+ * (vite's included, since vitest reads it). Repo-wide, so a workspace sibling's install script or a nested runner
+ * project counts too. Each glob also matches at the root (`**` is zero or more segments).
+ */
+export const WEB_APP_RUNNER_GLOBS = [
+  "**/package.json",
+  "**/package-lock.json",
+  "**/npm-shrinkwrap.json",
+  "**/pnpm-lock.yaml",
+  "**/pnpm-workspace.yaml",
+  "**/.pnpmfile.cjs",
+  "**/.pnpmfile.mjs",
+  "**/yarn.lock",
+  "**/.yarnrc",
+  "**/.yarnrc.yml",
+  "**/.yarn/**",
+  "**/bun.lock",
+  "**/bun.lockb",
+  "**/bunfig.toml",
+  "**/.npmrc",
+  "**/vitest.config.*",
+  "**/vitest.workspace.*",
+  "**/vitest.projects.*",
+  "**/vite.config.*",
+  "**/jest.config.*",
+  "**/jest.preset.*",
+  "**/.mocharc*",
+  "**/ava.config.*",
+  "**/karma.conf.*",
+] as const;
+
+/** A token of the test script that names a file: a relative path ending in a script or config extension. */
+const SCRIPT_FILE = /^(?:\.{1,2}\/)*[\w@.-]+(?:\/[\w@.-]+)*\.(?:[cm]?[jt]sx?|sh|bash|json|ya?ml|toml)$/;
+
+/**
+ * Files the test script's text names (`node scripts/test.mjs`, `--config ./vitest.ci.ts`, `bash ../tools/t.sh`),
+ * repo-relative. A token's `=` value counts too (`--config=x.ts`). Names that resolve outside the repo are dropped: no
+ * file there can be in the tree under test.
+ */
+export function scriptFiles(partPath: string, script: string): string[] {
+  const out = new Set<string>();
+  for (const raw of script.split(/[\s;&|()<>"'`]+/)) {
+    const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
+    if (!SCRIPT_FILE.test(token)) continue;
+    const resolved = repoPath(partPath === "." ? token : `${partPath}/${token}`);
+    if (resolved !== undefined) out.add(resolved);
+  }
+  return [...out].sort();
+}
+
+/** A relative path with `.` and `..` resolved lexically; undefined when it climbs out of the repo. */
+function repoPath(path: string): string | undefined {
+  const segs: string[] = [];
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (segs.length === 0) return undefined;
+      segs.pop();
+    } else segs.push(seg);
+  }
+  return segs.length > 0 ? segs.join("/") : undefined;
+}
+
+/**
  * The tests-first check runs the part's `test` script after the usual install. Not as `<pm> run test`, which would read
  * the PR head's package.json in the head phase (a head could redefine `test` as `true`): the script's text as detected
  * at the base commit, with the part's and each ancestor's `node_modules/.bin` first on PATH, as a package manager's
- * `run` does. What that text calls (a runner config, another script) still comes from the tree under test (ADR-0029).
+ * `run` does. What that text calls (a runner config, another script, the installed runner) comes from the tree under
+ * test, so those files are the spec's `runnerFiles` and must be unchanged at the head (ADR-0029, amended 2026-12-03).
  * A part without a `test` script has nothing to check. The Playwright smoke step isn't run: it needs a build and a
  * server.
  */
@@ -94,5 +160,6 @@ export function webAppTestsFirst(part: PartCtx<WebAppConfig, WebAppDetection>): 
   if (!part.detection.scripts.test || test === undefined) return undefined;
   const depth = part.path === "." ? 0 : part.path.split("/").length;
   const binDirs = Array.from({ length: depth + 1 }, (_, i) => `${"../".repeat(i)}node_modules/.bin`);
-  return { testGlobs: [...WEB_APP_TEST_GLOBS], install: installCommand(part), test, binDirs };
+  const runnerFiles = [...WEB_APP_RUNNER_GLOBS, ...scriptFiles(part.path, test)];
+  return { testGlobs: [...WEB_APP_TEST_GLOBS], install: installCommand(part), test, runnerFiles, binDirs };
 }
