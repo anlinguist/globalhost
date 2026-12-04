@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#F3F1EC" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#14161F" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F4EFE4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1B16" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="G.Host">
+<meta name="apple-mobile-web-app-title" content="Ghost">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<title>G.Host</title>
+<title>Ghost</title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: light)">
@@ -23,17 +23,21 @@
 </head>
 <body>
 <header class="bar">
-  <a class="brand" href="#/inbox" aria-label="G.Host inbox"><img class="mark mark-ink" src="/mark-ink.svg" alt="" width="26" height="26"><img class="mark mark-paper" src="/mark-paper.svg" alt="" width="26" height="26"><span class="wordmark">G<span class="dot">.</span>Host</span></a>
+  <span class="bar-start">
+    <button class="bar-icon" id="open-chats" type="button" aria-label="Chats"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h11M4 17h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+    <span class="brand"><img class="mark mark-ink" src="/mark-ink.svg" alt="" width="22" height="22"><img class="mark mark-paper" src="/mark-paper.svg" alt="" width="22" height="22"><span class="wordmark">Ghost</span></span>
+  </span>
   <span class="bar-end">
-    <span id="status" class="status" role="status" aria-live="polite"></span>
-    <a class="icon-link" id="chat-link" href="#/chat" hidden>Chat</a>
-    <a class="icon-link" href="#/notifications">Settings</a>
+    <button class="bar-icon" id="open-inbox" type="button" aria-label="Inbox"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 13.5 6.2 6.3A2 2 0 0 1 8.1 5h7.8a2 2 0 0 1 1.9 1.3L20 13.5V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z M4 13.5h4.5l1.2 2h4.6l1.2-2H20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg><span class="badge" id="inbox-count" hidden></span></button>
+    <button class="bar-icon" id="new-chat" type="button" aria-label="New chat"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M11.5 4.5H7a2.5 2.5 0 0 0-2.5 2.5v10A2.5 2.5 0 0 0 7 19.5h10a2.5 2.5 0 0 0 2.5-2.5v-4.5 M17.6 3.9a1.9 1.9 0 0 1 2.7 2.7L13 13.9l-3.4.7.7-3.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg></button>
+    <button class="bar-icon" id="open-settings" type="button" aria-label="Settings"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 7.5h9M17 7.5h3M4 16.5h3M11 16.5h9 M15 5.5v4 M9 14.5v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   </span>
 </header>
+<div id="status" class="status-line" role="status" aria-live="polite"></div>
 <main id="main" class="screen" tabindex="-1">
-  <h1 class="title">G.Host</h1>
-  <noscript><p>G.Host needs JavaScript.</p></noscript>
+  <noscript><p>Ghost needs JavaScript.</p></noscript>
 </main>
+<dialog id="panel" class="sheet panel-sheet" aria-labelledby="panel-title"></dialog>
 <dialog id="sheet" class="sheet" aria-label="Confirm"></dialog>
 </body>
 </html>

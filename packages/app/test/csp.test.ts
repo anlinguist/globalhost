@@ -15,7 +15,8 @@ describe("the policy", () => {
     expect(directive("script-src")).toBe("script-src 'self'");
     expect(directive("style-src")).toBe("style-src 'self'");
     expect(directive("connect-src")).toBe("connect-src 'self'");
-    expect(directive("img-src")).toBe("img-src 'self'");
+    // blob: for previews of the owner's own attachments (images only), nothing else (ADR-0030 amendment, attachments).
+    expect(directive("img-src")).toBe("img-src 'self' blob:");
     expect(directive("worker-src")).toBe("worker-src 'self'");
     expect(directive("manifest-src")).toBe("manifest-src 'self'");
     expect(directive("frame-src")).toBe("frame-src 'none'");
@@ -23,7 +24,8 @@ describe("the policy", () => {
     expect(directive("form-action")).toBe("form-action 'none'");
     expect(directive("base-uri")).toBe("base-uri 'none'");
     expect(directive("object-src")).toBe("object-src 'none'");
-    expect(CSP).not.toMatch(/unsafe-|https?:|\*|data:|blob:|nonce-|sha256-|strict-dynamic/);
+    expect(CSP).not.toMatch(/unsafe-|https?:|\*|data:|nonce-|sha256-|strict-dynamic/);
+    expect(CSP_DIRECTIVES.filter((d) => d.includes("blob:"))).toEqual(["img-src 'self' blob:"]);
   });
 
   it("requires Trusted Types, with one policy that only the service worker registration uses", () => {
@@ -103,7 +105,7 @@ describe("the shell's own files", () => {
 
   it("the manifest is same-origin and installable, with the PNG icons BRAND.md names", () => {
     const m = JSON.parse(read("public/manifest.webmanifest")) as Record<string, unknown>;
-    expect(m).toMatchObject({ display: "standalone", scope: "/", start_url: "/#/inbox", id: "/", theme_color: "#14161F", background_color: "#14161F" });
+    expect(m).toMatchObject({ display: "standalone", scope: "/", start_url: "/#/chat", id: "/", theme_color: "#0F1B16", background_color: "#0F1B16", name: "Ghost", short_name: "Ghost" });
     const icons = m.icons as Array<{ src: string; sizes: string; type: string; purpose: string }>;
     for (const icon of icons) expect(icon.src).toMatch(/^\/[a-z0-9-]+\.(svg|png)$/);
     expect(icons.filter((i) => i.type === "image/png").map((i) => [i.src, i.sizes, i.purpose])).toEqual([
@@ -120,15 +122,22 @@ describe("the shell's own files", () => {
     expect(html).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
     expect(html).toContain('href="/favicon-32.png"');
     expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes">');
-    expect(html).toMatch(/<meta name="theme-color" content="#F3F1EC" media="\(prefers-color-scheme: light\)">/);
-    expect(html).toMatch(/<meta name="theme-color" content="#14161F" media="\(prefers-color-scheme: dark\)">/);
+    expect(html).toMatch(/<meta name="theme-color" content="#F4EFE4" media="\(prefers-color-scheme: light\)">/);
+    expect(html).toMatch(/<meta name="theme-color" content="#0F1B16" media="\(prefers-color-scheme: dark\)">/);
   });
 
-  it("`hidden` beats every display rule, so the Chat link stays hidden while chat is off", () => {
+  it("`hidden` beats every display rule, so the inbox count stays hidden while there's none", () => {
     const css = read("public/styles.css");
-    // .icon-link sets display: inline-flex, which would otherwise override the UA's [hidden] rule.
+    // .badge and .bar-icon set their own display, which would otherwise override the UA's [hidden] rule.
     expect(css).toMatch(/^\[hidden\] \{ display: none !important; \}$/m);
-    expect(read("public/index.html")).toContain('<a class="icon-link" id="chat-link" href="#/chat" hidden>Chat</a>');
+    const html = read("public/index.html");
+    expect(html).toContain('<span class="badge" id="inbox-count" hidden></span>');
+    // The header: Chats, Inbox, New chat, Settings, each a labelled button; no Chat link, no cost.
+    for (const [id, label] of [["open-chats", "Chats"], ["open-inbox", "Inbox"], ["new-chat", "New chat"], ["open-settings", "Settings"]]) {
+      expect(html).toContain(`<button class="bar-icon" id="${id}" type="button" aria-label="${label}">`);
+    }
+    expect(html).not.toMatch(/chat-link|G\.Host/);
+    expect(html).toContain("<title>Ghost</title>");
   });
 
   it("the stylesheet loads no fonts, images or imports from anywhere", () => {
@@ -141,7 +150,8 @@ describe("the shell's own files", () => {
       const src = read(f);
       expect(src, f).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment|srcdoc|\beval\(|new Function|setTimeout\(\s*["'`]|importScripts/);
       expect(src, f).not.toMatch(/\.setAttribute\(\s*["'`](on|style)/i);
-      expect(src, f).not.toMatch(/http:\/\//);
+      // The SVG namespace names no origin; it's the one http: string allowed (icons.ts builds the line icons).
+      expect(src.replace('"http://www.w3.org/2000/svg"', ""), f).not.toMatch(/http:\/\//);
       for (const m of src.matchAll(/https:\/\/([a-z0-9.-]+)/g)) expect(["mcp.globalhost.ai", "ship.globalhost.ai", "github.com"], `${f}: ${m[0]}`).toContain(m[1]);
     }
   });
@@ -173,7 +183,7 @@ describe("the build", () => {
     expect(dist("icon.svg")).toBe(readFileSync(new URL("../../docs/brand/g-host-icon.svg", pkg), "utf8"));
     expect(dist("favicon.svg")).toBe(readFileSync(new URL("../../docs/brand/favicon.svg", pkg), "utf8"));
     expect(dist("mark-ink.svg")).toBe(readFileSync(new URL("../../docs/brand/g-host-mark.svg", pkg), "utf8"));
-    expect(dist("mark-paper.svg")).toBe(dist("mark-ink.svg").replace('fill="#14161F"', 'fill="#F3F1EC"'));
+    expect(dist("mark-paper.svg")).toBe(dist("mark-ink.svg").replace('fill="#16261F"', 'fill="#F1EAD8"'));
     for (const f of ["mark-ink.svg", "mark-paper.svg"]) expect(dist(f)).not.toMatch(/<style|<script|href=/);
   });
 

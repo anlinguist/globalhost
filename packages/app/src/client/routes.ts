@@ -1,8 +1,9 @@
-// The app's screens, addressed by the URL fragment: #/inbox, #/item/<owner>/<repo>/<n>, #/actions/<owner>/<repo>/<n>,
-// #/notifications (push notifications on this device, ADR-0031) and #/chat (G.Host chat, ADR-0024). Anything else is the inbox. Repo and number use the MCP server's own patterns, so a crafted fragment can't put
-// anything else into a tool call.
+// The app's routes, addressed by the URL fragment. Chat is the home screen; the rest open over it as sheets:
+// #/chat (nothing over the chat), #/inbox, #/item/<owner>/<repo>/<n> (and the older #/actions/…), #/chats (saved
+// conversations) and #/notifications (Settings: the connection and push notifications, ADR-0031). Anything else is the
+// chat. Repo and number use the MCP server's own patterns, so a crafted fragment can't put anything else into a tool call.
 
-export type Route = { screen: "inbox" } | { screen: "notifications" } | { screen: "chat" } | { screen: "item" | "actions"; repo: string; number: number };
+export type Route = { screen: "chat" } | { screen: "inbox" } | { screen: "notifications" } | { screen: "chats" } | { screen: "item" | "actions"; repo: string; number: number };
 
 const OWNER = "[A-Za-z0-9-]{1,39}";
 const NAME = "[A-Za-z0-9._-]{1,100}";
@@ -12,16 +13,17 @@ const ROUTE = new RegExp(`^#/(item|actions)/(${OWNER})/(${NAME})/([1-9][0-9]{0,9
 const okName = (name: string) => !name.startsWith(".") && !name.includes("..");
 
 export function parseRoute(hash: string): Route {
-  if (hash === "#/notifications") return { screen: "notifications" };
-  if (hash === "#/chat" || hash.startsWith("#/chat?")) return { screen: "chat" };
+  if (hash === "#/inbox") return { screen: "inbox" };
+  if (hash === "#/notifications" || hash === "#/settings") return { screen: "notifications" };
+  if (hash === "#/chats") return { screen: "chats" };
   const m = ROUTE.exec(hash);
-  if (!m || !okName(m[3]!)) return { screen: "inbox" };
+  if (!m || !okName(m[3]!)) return { screen: "chat" };
   return { screen: m[1] as "item" | "actions", repo: `${m[2]}/${m[3]}`, number: Number(m[4]) };
 }
 
 export function routeHash(r: Route): string {
-  if (r.screen === "inbox" || r.screen === "notifications" || r.screen === "chat") return `#/${r.screen}`;
-  return `#/${r.screen}/${r.repo}/${r.number}`;
+  if (r.screen === "item" || r.screen === "actions") return `#/${r.screen}/${r.repo}/${r.number}`;
+  return `#/${r.screen}`;
 }
 
 /** The first line of `item`'s text says what it is: `owner/repo#n: pull request, open`. */

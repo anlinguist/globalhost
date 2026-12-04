@@ -1,5 +1,7 @@
-// The Chat screen's data side (ADR-0024): the SSE frames globalhost-ghost streams through the app Worker, checked field
-// by field before the screen uses them. No DOM here, so it is tested directly.
+// The Chat screen's data side (ADR-0024): the SSE frames globalhost-ghost streams through the app Worker, and the saved
+// conversations and attachments it lists, checked field by field before the screen uses them. No DOM here, so it is
+// tested directly.
+import { TYPES } from "./attachments.js";
 
 export type ChatEvent =
   | { type: "conversation"; id: string }
@@ -80,19 +82,22 @@ export function confirmKindOf(tool: string): "ship" | "share" | null {
 }
 
 export const ERROR_TEXT: Record<string, string> = {
-  not_connected: "G.Host isn't connected to the factory.",
+  stopped: "Stopped. Ghost may still finish that step on its side.",
+  not_connected: "Ghost isn't connected to the factory.",
   conversation_gone: "This chat ended (15 minutes idle, or the service restarted). Start a new one; nothing was lost from GitHub.",
-  busy: "G.Host is still answering. Wait for it to finish.",
+  busy: "Ghost is still answering. Wait for it to finish.",
   awaiting_confirmation: "Answer the pending confirmation first.",
   no_such_action: "That confirmation is no longer pending.",
   turn_cap: "This chat reached its message limit. Start a new one.",
   token_cap: "This chat reached its length limit. Start a new one.",
-  daily_cap: "G.Host reached today's spending limit. It resets at midnight UTC.",
+  daily_cap: "Ghost reached today's spending limit. It resets at midnight UTC.",
   session_cap: "This chat reached its spending limit. Start a new one.",
-  budget_unreadable: "G.Host couldn't check today's spending, so it isn't answering. Try again shortly.",
+  budget_unreadable: "Ghost couldn't check today's spending, so it isn't answering. Try again shortly.",
   upstream: "Something upstream didn't answer. Try again.",
   offline: "You're offline.",
   access_expired: "Your Cloudflare Access session has ended. Reload to sign in.",
+  attachment_unavailable: "An attachment in this chat is no longer available (attachments expire). Send your message again without it, or attach the file again.",
+  attachments_over_budget: "Those images or PDFs would go over today's chat budget. Send fewer or smaller files, or try again tomorrow.",
 };
 
 // ---- the screen's presentation rules, as data (chat.ts draws them) -------------------------------------------------
@@ -102,7 +107,7 @@ export type ErrorAction = "new" | "retry" | "reload" | "connect" | null;
 
 export function errorAction(code: string): ErrorAction {
   if (code === "conversation_gone" || code === "turn_cap" || code === "token_cap" || code === "session_cap") return "new";
-  if (code === "upstream" || code === "offline" || code === "budget_unreadable") return "retry";
+  if (code === "upstream" || code === "offline" || code === "budget_unreadable" || code === "attachment_unavailable" || code === "attachments_over_budget") return "retry";
   if (code === "access_expired") return "reload";
   if (code === "not_connected") return "connect";
   return null;
@@ -172,21 +177,115 @@ export function serialRunner(onBusy: (busy: boolean) => void): (task: () => Prom
   };
 }
 
-const usd = (n: number) => `$${n.toFixed(2)}`;
-
-/** The header's spend line: the day's spend against the cap once a turn has reported it, the cap alone before. */
-export function spendLine(s: { limitUsd: number; todayUsd?: number | null; sessionUsd?: number }): { text: string; high: boolean } {
-  if (typeof s.todayUsd === "number") return { text: `${usd(s.todayUsd)} of ${usd(s.limitUsd)} today`, high: s.limitUsd > 0 && s.todayUsd >= 0.8 * s.limitUsd };
-  if (typeof s.sessionUsd === "number") return { text: `${usd(s.sessionUsd)} this chat, ${usd(s.limitUsd)} a day`, high: false };
-  return { text: `Up to ${usd(s.limitUsd)} a day`, high: false };
-}
-
 /** Whether the log is close enough to the bottom that new content should keep it there. */
 export function nearBottom(scrollTop: number, scrollHeight: number, clientHeight: number, slack = 96): boolean {
   return scrollHeight - (scrollTop + clientHeight) <= slack;
 }
 
-/** Whether the composer's text can be sent now. */
-export function canSend(text: string, busy: boolean, awaitingConfirm: boolean): boolean {
-  return !busy && !awaitingConfirm && text.trim().length > 0;
+/** Where the composer's attachments stand: how many are uploaded, still uploading, or failed. */
+export interface AttachmentState {
+  ready: number;
+  uploading: number;
+  failed: number;
 }
+
+const NONE: AttachmentState = { ready: 0, uploading: 0, failed: 0 };
+
+/**
+ * Whether the composer can be sent now: text or at least one uploaded attachment, nothing still uploading or failed (the
+ * owner removes or retries those first), and never while answering or while a confirmation waits.
+ */
+export function canSend(text: string, busy: boolean, awaitingConfirm: boolean, files: AttachmentState = NONE): boolean {
+  if (busy || awaitingConfirm || files.uploading > 0 || files.failed > 0) return false;
+  return text.trim().length > 0 || files.ready > 0;
+}
+
+// ---- saved conversations and attachments (GET /api/ghost/conversations, /conversations/:id, POST /attachments) ------
+
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  /** Milliseconds since the epoch. */
+  updatedAt: number;
+  preview: string;
+}
+
+/** One saved item: what the stream emitted, plus the owner's own messages (with their attachments). */
+export type HistoryItem = ChatEvent | { type: "owner"; text: string; attachments: AttachmentMeta[] };
+
+export interface Conversation {
+  id: string;
+  title: string;
+  updatedAt: number;
+  items: HistoryItem[];
+}
+
+/** A time as milliseconds: a number in seconds or milliseconds, or an ISO date string. */
+function time(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === "string" && v.length <= 40) {
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : t;
+  }
+  return null;
+}
+
+export function parseAttachment(v: unknown): AttachmentMeta | null {
+  if (!isObject(v) || !id(v.id) || !str(v.name, 255) || typeof v.type !== "string" || !Object.hasOwn(TYPES, v.type)) return null;
+  if (typeof v.size !== "number" || !Number.isInteger(v.size) || v.size < 0 || v.size > 10 * 1024 * 1024) return null;
+  return { id: v.id, name: v.name, type: v.type, size: v.size };
+}
+
+export function parseConversationList(v: unknown): ConversationSummary[] | null {
+  if (!isObject(v) || !Array.isArray(v.conversations)) return null;
+  const out: ConversationSummary[] = [];
+  for (const c of v.conversations.slice(0, 500)) {
+    if (!isObject(c) || !id(c.id)) continue;
+    const updatedAt = time(c.updatedAt);
+    if (updatedAt === null) continue;
+    out.push({ id: c.id, title: str(c.title, 200) && c.title.trim() ? c.title : "Untitled chat", updatedAt, preview: str(c.preview, 400) ? c.preview : "" });
+  }
+  return out.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** An owner message: `owner` (or `user`), its text, and the attachments it carried (any malformed one is dropped). */
+function parseOwner(v: Record<string, unknown>): HistoryItem | null {
+  if (!str(v.text, 100_000)) return null;
+  const attachments = Array.isArray(v.attachments) ? v.attachments.slice(0, 10).map(parseAttachment).filter((a): a is AttachmentMeta => a !== null) : [];
+  return { type: "owner", text: v.text, attachments };
+}
+
+export function parseConversation(v: unknown): Conversation | null {
+  if (!isObject(v) || !id(v.id) || !Array.isArray(v.items)) return null;
+  const items: HistoryItem[] = [];
+  for (const raw of v.items.slice(0, 2000)) {
+    const item = isObject(raw) && (raw.type === "owner" || raw.type === "user") ? parseOwner(raw) : parseChatEvent(raw);
+    if (item) items.push(item);
+  }
+  return { id: v.id, title: str(v.title, 200) && v.title.trim() ? v.title : "Untitled chat", updatedAt: time(v.updatedAt) ?? 0, items };
+}
+
+/** The history list's sections, newest first: Today, Yesterday, Previous 7 days, Older. Empty sections are left out. */
+export function historySections(list: readonly ConversationSummary[], now = Date.now()): Array<{ title: string; items: ConversationSummary[] }> {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const today = start.getTime();
+  const day = 24 * 60 * 60 * 1000;
+  const sections = [
+    { title: "Today", from: today, items: [] as ConversationSummary[] },
+    { title: "Yesterday", from: today - day, items: [] as ConversationSummary[] },
+    { title: "Previous 7 days", from: today - 7 * day, items: [] as ConversationSummary[] },
+    { title: "Older", from: -Infinity, items: [] as ConversationSummary[] },
+  ];
+  for (const c of list) sections.find((s) => c.updatedAt >= s.from)!.items.push(c);
+  return sections.filter((s) => s.items.length > 0).map(({ title, items }) => ({ title, items }));
+}
+
+
