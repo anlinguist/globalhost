@@ -63,7 +63,7 @@
     "MCP_ALLOWED_ORIGINS": "",
     // Push notifications (ADR-0031). The kill switch: only "on" sends anything, and it also needs the VAPID_PRIVATE_KEY
     // secret. "off" refuses /notify and device registration; registered devices stay until /admin/push-clear.
-    "PUSH_NOTIFY": "off",
+    "PUSH_NOTIFY": "on",
     // The repos whose factory workflows may call /notify, by GitHub repository ID (public; never reused), with each
     // repo's default branch: the caller's OIDC token must name this ID, this owner, this branch and a factory workflow.
     "NOTIFY_REPOS": "{\"338675328\":{\"repo\":\"anlinguist/numu-know\",\"branch\":\"main\"}}"
