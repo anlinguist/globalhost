@@ -841,7 +841,42 @@ function registerServiceWorker(): void {
         })
         .createScriptURL(SW_URL)
     : SW_URL;
-  void navigator.serviceWorker.register(url as string, { scope: "/" }).catch(() => undefined);
+  const hadController = navigator.serviceWorker.controller !== null;
+  void navigator.serviceWorker
+    .register(url as string, { scope: "/" })
+    .then((reg) => {
+      // A home-screen app can stay open for days: look for a new build whenever it comes back to the foreground.
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void reg.update().catch(() => undefined);
+      });
+    })
+    .catch(() => undefined);
+  // The shell is served from the build's cache, so a new build only takes over after a reload. When its worker takes
+  // control (not on the very first install), reload once: now if nothing would be lost, else the next time the app is
+  // brought back to the foreground with nothing in flight.
+  let reloaded = false;
+  const safeToReload = (): boolean => {
+    if (isBusy()) return false;
+    for (const t of document.querySelectorAll<HTMLTextAreaElement>("textarea")) if (t.value.trim() !== "") return false;
+    return document.querySelector("li.att, dialog[open]") === null;
+  };
+  const reloadSoon = (): void => {
+    if (reloaded) return;
+    if (safeToReload()) {
+      reloaded = true;
+      location.reload();
+      return;
+    }
+    const retry = (): void => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", retry);
+      reloadSoon();
+    };
+    document.addEventListener("visibilitychange", retry);
+  };
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (hadController) reloadSoon();
+  });
   // The service worker says when a push arrived (sw.ts), so the count is fresh before the owner opens the inbox.
   navigator.serviceWorker.addEventListener("message", (e: MessageEvent) => {
     const d: unknown = e.data;
