@@ -44,8 +44,8 @@
     "ACCESS_AUD": "127f5cef3c5728d15f3971d3dec41bf558b603c459b9aad86abf8c9d6a1f58c1",
     // G.Host chat (ADR-0024): "on" forwards /api/ghost/* to the globalhost-ghost service. Off until the owner has done
     // the steps in packages/ghost/README.md; then set this to "on" and GHOST_BACKEND_URL to Pulumi's `ghostServiceUrl`.
-    "GHOST_CHAT": "off",
-    "GHOST_BACKEND_URL": ""
+    "GHOST_CHAT": "on",
+    "GHOST_BACKEND_URL": "https://globalhost-ghost-ekprfglota-uc.a.run.app"
   },
   // The Worker's own log lines (fixed fields, no tokens or tool text) are kept. Invocation logs are off: their request
   // metadata would store each request's Access JWT, a bearer credential for this app.
