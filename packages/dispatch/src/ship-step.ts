@@ -212,7 +212,7 @@ const CheckRuns = z.object({
     z.object({ id: z.number().int(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), app: App.optional(), details_url: z.string().nullable().optional() }),
   ),
 });
-const WorkflowRun = z.object({ id: z.number().int(), path: z.string(), event: z.string(), head_branch: z.string().nullable(), repository: z.object({ full_name: z.string() }) });
+const WorkflowRun = z.object({ id: z.number().int(), path: z.string(), event: z.string(), head_branch: z.string().nullable(), repository: z.object({ full_name: z.string() }), pull_requests: z.array(z.object({ base: z.object({ ref: z.string() }) })).optional() });
 const CombinedStatus = z.object({ statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 const Rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
 const RequiredChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string(), integration_id: z.number().int().nullable().optional() })) });

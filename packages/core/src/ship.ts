@@ -242,17 +242,23 @@ export interface WorkflowRunInfo {
   event: string;
   head_branch: string | null;
   repository: { full_name: string };
+  /** Same-repo PRs the run was for; empty for forks. Only `base.ref` is read. */
+  pull_requests?: { base: { ref: string } }[];
 }
 
 /**
  * A run of the trusted ship workflow: this repo, the ship workflow's own path (from GITHUB_WORKFLOW_REF), and an event
- * that always runs the default branch's copy of the file: `pull_request_target`, or `workflow_run` on the default
- * branch. Never `pull_request`, `push` or `workflow_dispatch`: those can run a PR's or another branch's edited file.
+ * that runs the default branch's copy of the file: `pull_request_target` for a PR whose base is the default branch
+ * (that event runs the base branch's copy, so a PR based elsewhere could run an edited file), or `workflow_run` on the
+ * default branch. Never `pull_request`, `push` or `workflow_dispatch`: those can run a PR's or another branch's file.
  */
 export function isTrustedShipRun(run: WorkflowRunInfo, want: { runId: string; repo: string; workflowPath: string; defaultBranch: string }): boolean {
   if (String(run.id) !== want.runId || run.repository.full_name.toLowerCase() !== want.repo.toLowerCase()) return false;
   if (run.path !== want.workflowPath) return false;
-  if (run.event === "pull_request_target") return true;
+  if (run.event === "pull_request_target") {
+    const prs = run.pull_requests ?? [];
+    return prs.length > 0 && prs.every((pr) => pr.base.ref === want.defaultBranch);
+  }
   return run.event === "workflow_run" && run.head_branch === want.defaultBranch;
 }
 

@@ -228,7 +228,7 @@ describe("acting (L3 only)", () => {
     const wf = { ...ACTING, GITHUB_RUN_ID: RUN, GITHUB_WORKFLOW_REF: `${REPO}/${path}@refs/heads/main` };
     const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
     const old = { id: 5, name: "merge", status: "completed", conclusion: "cancelled", app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${OLD}/job/1` };
-    const info = (event: string) => ({ [OLD]: { id: Number(OLD), path, event, head_branch: "factory/issue-7", repository: { full_name: REPO } } });
+    const info = (event: string) => ({ [OLD]: { id: Number(OLD), path, event, head_branch: "factory/issue-7", repository: { full_name: REPO }, pull_requests: [{ base: { ref: "main" } }] } });
     expect((await run(prScenario({ checkRuns: [ci, old], workflowRuns: info("pull_request_target") }), wf)).merges).toHaveLength(1);
     noMerge(await run(prScenario({ checkRuns: [ci, old], workflowRuns: info("pull_request") }), wf));
   });

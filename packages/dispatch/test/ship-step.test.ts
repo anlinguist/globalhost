@@ -162,7 +162,7 @@ describe("ship: merging", () => {
       id: 5, name: "merge", status: "completed", conclusion: "failure", app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${run}/job/77`, ...over,
     });
     const current = jobIn(RUN, { id: 9, status: "in_progress", conclusion: null });
-    const wfRun = (over: Record<string, unknown> = {}) => ({ id: Number(OLD_RUN), path: SHIP_PATH, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: REPO }, ...over });
+    const wfRun = (over: Record<string, unknown> = {}) => ({ id: Number(OLD_RUN), path: SHIP_PATH, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: REPO }, pull_requests: [{ base: { ref: "main" } }], ...over });
     const lookups = (calls: Array<{ path: string }>) => calls.filter((c) => c.path.includes("/actions/runs/"));
 
     it("ignores an earlier ship run's failed or cancelled merge job (pull_request_target, or workflow_run on main), and merges", async () => {

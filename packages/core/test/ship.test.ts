@@ -383,10 +383,10 @@ describe("summarizeChecks", () => {
 
     it("trusts only the ship workflow's own path, this repo, and pull_request_target or workflow_run on the default branch", () => {
       const want = { runId: "5", repo: "anlinguist/numu-know", workflowPath: ".github/workflows/globalhost-ship.yml", defaultBranch: "main" };
-      const run = (over: Record<string, unknown> = {}) => ({ id: 5, path: want.workflowPath, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: "Anlinguist/Numu-Know" }, ...over });
+      const run = (over: Record<string, unknown> = {}) => ({ id: 5, path: want.workflowPath, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: "Anlinguist/Numu-Know" }, pull_requests: [{ base: { ref: "main" } }], ...over });
       expect(isTrustedShipRun(run(), want)).toBe(true);
       expect(isTrustedShipRun(run({ event: "workflow_run", head_branch: "main" }), want)).toBe(true);
-      for (const bad of [{ event: "pull_request" }, { event: "push" }, { event: "workflow_dispatch" }, { event: "workflow_run", head_branch: "factory/issue-7" }, { event: "workflow_run", head_branch: null }, { path: ".github/workflows/globalhost-ci.yml" }, { id: 6 }, { repository: { full_name: "x/numu-know" } }]) {
+      for (const bad of [{ event: "pull_request" }, { event: "push" }, { event: "workflow_dispatch" }, { event: "workflow_run", head_branch: "factory/issue-7" }, { event: "workflow_run", head_branch: null }, { pull_requests: [] }, { pull_requests: undefined }, { pull_requests: [{ base: { ref: "dev" } }] }, { pull_requests: [{ base: { ref: "main" } }, { base: { ref: "dev" } }] }, { path: ".github/workflows/globalhost-ci.yml" }, { id: 6 }, { repository: { full_name: "x/numu-know" } }]) {
         expect(isTrustedShipRun(run(bad), want)).toBe(false);
       }
       expect(shipWorkflowPath("anlinguist/numu-know/.github/workflows/globalhost-ship.yml@refs/heads/main", "anlinguist/numu-know", "main")).toBe(".github/workflows/globalhost-ship.yml");
