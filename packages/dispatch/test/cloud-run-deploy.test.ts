@@ -3,12 +3,13 @@
 // the registry nor Cloud Run), the push, and the rollout including its rollback when health checks fail. The pieces are
 // tested on their own in packages/adapters/cloud-run.
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactError } from "@globalhost/adapter-cloud-run";
-import { cloudRunDeployReport, cloudRunDeployStep, DeployRefusal } from "../src/cloud-run-deploy.js";
+import { cloudRunDeployReport, cloudRunDeployStep, cloudRunRollbackStep, DeployRefusal } from "../src/cloud-run-deploy.js";
 
 const REPO = "example-owner/example";
 const SHA = "a".repeat(40);
@@ -59,7 +60,8 @@ interface Svc {
 }
 
 /** GitHub, the registry, Cloud Run v2 and the tagged revision's health endpoint. `healthy` decides the probes. */
-function world(opts: { healthy: boolean; compare?: string }) {
+function world(opts: { healthy: boolean; compare?: string; onProbe?: (n: number) => Promise<void> | void }) {
+  let probes = 0;
   const calls: string[] = [];
   const revisions = new Map<string, { labels: Record<string, string>; containers: Array<{ image: string }>; conditions: unknown[] }>([
     ["example-prev", { labels: { "globalhost-commit": PREV_SHA }, containers: [{ image: `${IMAGE}@sha256:${"d".repeat(64)}` }], conditions: [{ type: "Ready", state: "CONDITION_SUCCEEDED" }] }],
@@ -99,11 +101,12 @@ function world(opts: { healthy: boolean; compare?: string }) {
       if (r && revisions.has(r[1]!)) return Response.json(revisions.get(r[1]!));
     }
     if (url.host.endsWith(".a.run.app")) {
+      await opts.onProbe?.(++probes);
       return Response.json({ commit: opts.healthy ? SHA : PREV_SHA });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
-  return { calls, fetchImpl, serving: () => svc.traffic.filter((t) => t.percent > 0) };
+  return { calls, fetchImpl, serving: () => svc.traffic.filter((t) => t.percent > 0), tagged: () => svc.traffic.some((t) => t.tag), svc: () => svc };
 }
 
 const run = (w: ReturnType<typeof world>, e = env()) => {
@@ -157,5 +160,70 @@ describe("cloud-run-deploy", () => {
     await expect(p).rejects.toBeInstanceOf(DeployRefusal);
     await expect(p).rejects.toThrow(message);
     expect(w.calls.filter((c) => !c.includes("api.github.com"))).toEqual([]);
+  });
+
+  it("on SIGTERM mid-rollout (the job cancelled at 50%), rolls back to the previous revision before exiting", async () => {
+    const signals = new EventEmitter();
+    let exited: (code: number) => void = () => {};
+    const exit = new Promise<number>((r) => (exited = r));
+    // 3 pre-traffic probes, then the 50% window: cancel there, and the rollout itself never gets another answer.
+    const w = world({
+      healthy: true,
+      onProbe: (n) => {
+        if (n === 5) signals.emit("SIGTERM");
+        if (n >= 5) return new Promise<void>(() => {});
+      },
+    });
+    let t = 0;
+    void cloudRunDeployStep({ env: env(), log: () => {}, fetchImpl: w.fetchImpl, gcpToken: async () => "ya29.deployer", sleep: async (ms) => void (t += ms), now: () => t, signals, exit: exited });
+    expect(await exit).toBe(1);
+    expect(w.serving()).toEqual([{ type: "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", revision: "example-prev", percent: 100 }]);
+    expect(w.tagged()).toBe(false);
+    // Both handlers are one-shot and the second signal (SIGINT then SIGTERM, or a repeat) doesn't start a second rollback.
+    expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(1);
+  });
+
+  it("removes its signal handlers when the rollout ends", async () => {
+    const signals = new EventEmitter();
+    let t = 0;
+    await cloudRunDeployStep({ env: env(), log: () => {}, fetchImpl: world({ healthy: true }).fetchImpl, gcpToken: async () => "ya29.deployer", sleep: async (ms) => void (t += ms), now: () => t, signals, exit: () => {} });
+    expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(0);
+  });
+});
+
+describe("cloud-run-rollback (the deploy job's `if: cancelled() || failure()` step)", () => {
+  const rollbackEnv = (over: Record<string, string | undefined> = {}) => ({ GITHUB_SHA: SHA, GITHUB_EVENT_NAME: "push", GLOBALHOST_PROD_PROJECT: "example-prod", GLOBALHOST_CLOUD_RUN_CONFIG: CONFIG, ...over });
+  const rollbackStep = (w: ReturnType<typeof world>, e = rollbackEnv()) => cloudRunRollbackStep({ env: e, log: () => {}, fetchImpl: w.fetchImpl, gcpToken: async () => "ya29.deployer", sleep: async () => {}, now: () => 0 });
+
+  it("after a job killed mid-rollout, puts 100% back on the previous revision; running it again changes nothing", async () => {
+    const w = world({ healthy: true, onProbe: (n) => (n >= 5 ? new Promise<void>(() => {}) : undefined) });
+    let t = 0;
+    void cloudRunDeployStep({ env: env(), log: () => {}, fetchImpl: w.fetchImpl, gcpToken: async () => "ya29.deployer", sleep: async (ms) => void (t += ms), now: () => t, signals: new EventEmitter(), exit: () => {} });
+    await vi.waitFor(() => expect(w.serving()).toHaveLength(2));
+    expect(await rollbackStep(w)).toBe("rolled-back");
+    expect(w.serving()).toEqual([{ type: "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", revision: "example-prev", percent: 100 }]);
+    const patches = w.calls.filter((c) => c.startsWith("PATCH")).length;
+    expect(await rollbackStep(w)).toBe("already-safe");
+    expect(w.calls.filter((c) => c.startsWith("PATCH")).length).toBe(patches);
+  });
+
+  it("does nothing when the deploy never reached Cloud Run (e.g. the artifact check failed)", async () => {
+    const w = world({ healthy: true });
+    expect(await rollbackStep(w)).toBe("nothing-ours");
+    expect(w.calls.some((c) => c.startsWith("PATCH"))).toBe(false);
+  });
+
+  it("leaves a finished rollout alone", async () => {
+    const w = world({ healthy: true });
+    await run(w);
+    const patches = w.calls.filter((c) => c.startsWith("PATCH")).length;
+    expect(await rollbackStep(w)).toBe("promoted");
+    expect(w.calls.filter((c) => c.startsWith("PATCH")).length).toBe(patches);
+  });
+
+  it.each([[{ GITHUB_EVENT_NAME: "pull_request" }], [{ GITHUB_SHA: "main" }], [{ GLOBALHOST_PROD_PROJECT: "x" }], [{ GLOBALHOST_CLOUD_RUN_CONFIG: "{}" }]])("refuses %j before touching Cloud Run", async (over) => {
+    const w = world({ healthy: true });
+    await expect(rollbackStep(w, rollbackEnv(over))).rejects.toBeInstanceOf(DeployRefusal);
+    expect(w.calls).toEqual([]);
   });
 });

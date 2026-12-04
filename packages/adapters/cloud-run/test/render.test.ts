@@ -5,11 +5,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { RELEASE_WORKFLOW, TEMPLATE_DIR, renderReleaseWorkflow } from "../src/render.js";
+import { cloudRunConfigSchema } from "../src/config.js";
+import { RELEASE_WORKFLOW, ROLLBACK_STEP_MINUTES, TEMPLATE_DIR, deployTimeouts, renderReleaseWorkflow } from "../src/render.js";
+import { ROLLBACK_ATTEMPTS } from "../src/rollout.js";
+import { OPERATION_TIMEOUT_MS } from "../src/run-api.js";
 import { SAMPLE } from "./sample.js";
 
 interface Step {
   id?: string;
+  if?: string;
+  "timeout-minutes"?: number;
   uses?: string;
   run?: string;
   with?: Record<string, unknown>;
@@ -17,6 +22,7 @@ interface Step {
 }
 interface Job {
   needs?: string | string[];
+  "timeout-minutes"?: number;
   if?: string;
   environment?: string;
   permissions?: Record<string, string>;
@@ -114,7 +120,7 @@ describe("release workflow", () => {
     it("never checks out the repo or runs a shell step", () => {
       expect(d.steps.some((s) => s.uses?.startsWith("actions/checkout"))).toBe(false);
       expect(d.steps.some((s) => s.run !== undefined)).toBe(false);
-      expect(d.steps.map((s) => s.uses!.split("@")[0])).toEqual(["actions/download-artifact", "google-github-actions/auth", "anlinguist/globalhost/packages/action"]);
+      expect(d.steps.map((s) => s.uses!.split("@")[0])).toEqual(["actions/download-artifact", "google-github-actions/auth", "anlinguist/globalhost/packages/action", "anlinguist/globalhost/packages/action"]);
     });
 
     it("takes the build's output only as the artifact and its digest; the target comes from the reviewed file", () => {
@@ -126,9 +132,50 @@ describe("release workflow", () => {
     });
   });
 
-  it("observes only after the deploy, with the read-only observer identity", () => {
+  describe("rollback when the deploy job fails, is cancelled or times out", () => {
+    const d = job("deploy");
+    const rb = d.steps[3]!;
+
+    it("ends with an idempotent rollback step on cancelled() || failure(), same job, same identity, no product code", () => {
+      expect(rb.if).toBe("cancelled() || failure()");
+      expect(rb.uses).toMatch(GLOBALHOST_ACTION);
+      expect(rb.uses).toBe(d.steps[2]!.uses);
+      expect(rb.with).toEqual({ step: "cloud-run-rollback" });
+      // Only the target, from the reviewed file: nothing from the build, no artifact, no GitHub token.
+      expect(Object.keys(rb.env!).sort()).toEqual(["GLOBALHOST_CLOUD_RUN_CONFIG", "GLOBALHOST_PROD_PROJECT"]);
+      expect(rb.env!.GLOBALHOST_CLOUD_RUN_CONFIG).toBe(d.steps[2]!.env!.GLOBALHOST_CLOUD_RUN_CONFIG);
+      // The auth step before it has no condition, so it ran (or the job failed before any write).
+      expect(d.steps[1]!.if).toBeUndefined();
+    });
+
+    it("the deploy step's timeout covers its worst case, and the job's leaves the rollback step its full budget", () => {
+      const { stepMinutes, jobMinutes } = deployTimeouts(cloudRunConfigSchema.parse(SAMPLE.config));
+      expect(d.steps[2]!["timeout-minutes"]).toBe(stepMinutes);
+      expect(rb["timeout-minutes"]).toBe(ROLLBACK_STEP_MINUTES);
+      expect(d["timeout-minutes"]).toBe(jobMinutes);
+      expect(jobMinutes).toBeGreaterThanOrEqual(stepMinutes + ROLLBACK_STEP_MINUTES + 10);
+      expect(jobMinutes).toBeLessThanOrEqual(360);
+      // Every rollback attempt waiting out its operation fits in the rollback step.
+      expect(ROLLBACK_STEP_MINUTES * 60_000).toBeGreaterThan(ROLLBACK_ATTEMPTS * OPERATION_TIMEOUT_MS);
+    });
+
+    it("the deploy step's budget includes every soak and every write at its limit", () => {
+      const cfg = cloudRunConfigSchema.parse({ ...SAMPLE.config, rollout: { steps: [10, 50, 100], soakSeconds: 600 } });
+      const { stepMinutes } = deployTimeouts(cfg);
+      expect(stepMinutes * 60_000).toBeGreaterThan(3 * 600_000 + 5 * OPERATION_TIMEOUT_MS + ROLLBACK_ATTEMPTS * OPERATION_TIMEOUT_MS);
+    });
+
+    it("refuses a rollout whose worst case can't fit in GitHub's 6-hour job limit", () => {
+      const config = { ...SAMPLE.config, health: { probes: 60, intervalSeconds: 60 }, rollout: { steps: [10, 50, 100], soakSeconds: 1800 } };
+      expect(() => renderReleaseWorkflow({ ...SAMPLE, config })).toThrow(/6-hour/);
+    });
+  });
+
+  it("observes after the deploy whatever its result (only once the owner check passed), with the read-only observer identity", () => {
     const o = job("observe");
-    expect(needs(o)).toEqual(["deploy"]);
+    expect(needs(o).sort()).toEqual(["deploy", "verify"]);
+    expect(o.if).toBe("always() && needs.verify.result == 'success'");
+    expect(JSON.stringify(o)).toContain("needs.deploy.result");
     expect(o.environment).toBeUndefined();
     expect(JSON.stringify(o)).toMatch(/GLOBALHOST_RELEASE_SA/);
     expect(JSON.stringify(o)).not.toMatch(/RUN_DEPLOY/);

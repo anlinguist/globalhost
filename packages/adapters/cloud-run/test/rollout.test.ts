@@ -3,7 +3,7 @@
 // a 5xx ratio over the limit), plus the case where even the rollback fails.
 import { describe, expect, it } from "vitest";
 import { cloudRunConfigSchema } from "../src/config.js";
-import { COMMIT_ENV, COMMIT_LABEL, RollbackFailedError, revisionName, runRollout, type RolloutDeps } from "../src/rollout.js";
+import { COMMIT_ENV, COMMIT_LABEL, PREVIOUS_LABEL, RollbackFailedError, realTraffic, revisionName, rollbackIfNeeded, runRollout, type RolloutDeps } from "../src/rollout.js";
 import { FakeRun, IMAGE, IMAGE_REF, PREV_SHA, SHA, fakeHealth, type FakeOptions } from "./fakes.js";
 
 const config = (over: Record<string, unknown> = {}) =>
@@ -45,7 +45,7 @@ describe("runRollout: success", () => {
     await run();
     const t = api.updates[0]!.template;
     expect(t.serviceAccount).toBe("runtime@example-prod.iam.gserviceaccount.com");
-    expect(t.labels).toEqual({ team: "x", [COMMIT_LABEL]: SHA });
+    expect(t.labels).toEqual({ team: "x", [COMMIT_LABEL]: SHA, [PREVIOUS_LABEL]: "example-prev" });
     expect(t.containers[0]).toEqual({ image: IMAGE_REF, ports: [{ containerPort: 8080 }], env: [{ name: "KEEP", value: "1" }, { name: COMMIT_ENV, value: SHA }] });
   });
 
@@ -194,5 +194,89 @@ describe("runRollout: refuses without touching anything", () => {
     const api = new FakeRun();
     await expect(runRollout({ sha: SHA, attempt: 1, imageRef: `${IMAGE}:latest`, config: config() }, { api, health: fakeHealth(["ok"]), log: () => {} })).rejects.toThrow(/imageRef/);
     expect(api.updates).toHaveLength(0);
+  });
+});
+
+describe("the 5xx gate counts real traffic only", () => {
+  const cfg = config({ rollout: { soakSeconds: 30, errorRate: { maxRatio: 0.05, minRequests: 2 } } });
+  /** Monitoring's view: this window's probes (all answered, all 200) plus `real` real requests with `errors` 5xx. */
+  function countsWithProbes(api: FakeRun, events: Array<[string, Record<string, unknown> | undefined]>, real: number, errors: number) {
+    api.requestCounts = async () => {
+      const w = events.filter(([e]) => e === "rollout.window").at(-1)![1]!;
+      return { total: (w.probes as number) + real, errors };
+    };
+  }
+
+  it("subtracts the window's own probes: 1 failure in 2 real requests fails the gate", async () => {
+    // Counted naively that's 1/(~31 + 2), about 3%, under the 5% limit; real traffic is 1/2.
+    const { api, events, run } = setup(["ok"], {}, {}, cfg);
+    countsWithProbes(api, events, 2, 1);
+    expect(await run()).toMatchObject({ outcome: "rolled-back", stage: "traffic-10", reason: "5xx ratio 1/2 over 0.05" });
+    expect(api.servingAll()).toBe("example-prev");
+  });
+
+  it("probe traffic alone is inconclusive, so a healthy rollout with no users still promotes", async () => {
+    const { api, events, run } = setup(["ok"], {}, {}, cfg);
+    countsWithProbes(api, events, 0, 0);
+    expect((await run()).outcome).toBe("promoted");
+  });
+
+  it("realTraffic subtracts answered probes and their 5xx, clamps at zero, never more errors than requests", () => {
+    expect(realTraffic({ total: 5, errors: 3 }, { responses: 10, http5xx: 0 })).toEqual({ total: 0, errors: 0 });
+    expect(realTraffic({ total: 12, errors: 3 }, { responses: 10, http5xx: 1 })).toEqual({ total: 2, errors: 2 });
+    expect(realTraffic({ total: 12, errors: 9 }, { responses: 10, http5xx: 0 })).toEqual({ total: 2, errors: 2 });
+  });
+});
+
+describe("rollbackIfNeeded: recovery after a cancelled, timed-out or killed deploy", () => {
+  /** Runs the rollout with every write after the Nth failing (its own rollback too), then lets writes work again. */
+  async function interruptedAfter(writes: number) {
+    const opts: FakeOptions = { failUpdatesFrom: writes + 1 };
+    const api = new FakeRun(opts);
+    await expect(runRollout({ sha: SHA, attempt: 1, imageRef: IMAGE_REF, config: config() }, { api, health: fakeHealth(["ok"]), log: () => {} })).rejects.toBeInstanceOf(RollbackFailedError);
+    delete opts.failUpdatesFrom;
+    return api;
+  }
+
+  it.each([
+    [1, "the tagged 0% revision exists"],
+    [2, "10% split"],
+    [3, "50% split"],
+    [4, "100%, still tagged"],
+  ])("after %i write(s) (%s): 100% back on the previous revision, tag dropped; a second run does nothing", async (writes, why) => {
+    expect(why).toBeTruthy();
+    const api = await interruptedAfter(writes);
+    expect(api.service.template.labels?.[PREVIOUS_LABEL]).toBe("example-prev");
+    expect(await rollbackIfNeeded(api, SHA, () => {})).toBe("rolled-back");
+    expect(api.servingAll()).toBe("example-prev");
+    expect((api.service.traffic ?? []).some((t) => t.tag)).toBe(false);
+    const n = api.updates.length;
+    expect(await rollbackIfNeeded(api, SHA, () => {})).toBe("already-safe");
+    expect(api.updates.length).toBe(n);
+  });
+
+  it("leaves a finished rollout alone (100% on the new revision, tag dropped)", async () => {
+    const api = new FakeRun();
+    await runRollout({ sha: SHA, attempt: 1, imageRef: IMAGE_REF, config: config() }, { api, health: fakeHealth(["ok"]), log: () => {} });
+    const n = api.updates.length;
+    expect(await rollbackIfNeeded(api, SHA, () => {})).toBe("promoted");
+    expect(api.updates.length).toBe(n);
+    expect(api.servingAll()).toBe(NEW);
+  });
+
+  it("does nothing when this commit never got a revision", async () => {
+    const api = new FakeRun();
+    expect(await rollbackIfNeeded(api, SHA, () => {})).toBe("nothing-ours");
+    expect(await rollbackIfNeeded(api, PREV_SHA, () => {})).toBe("nothing-ours");
+    expect(api.updates).toHaveLength(0);
+  });
+
+  it.each([[undefined], ["Not A Revision"], [NEW]])("fails loudly when the recorded previous revision is unusable (%s)", async (bad) => {
+    const api = await interruptedAfter(2);
+    const labels = api.service.template.labels!;
+    if (bad === undefined) delete labels[PREVIOUS_LABEL];
+    else labels[PREVIOUS_LABEL] = bad;
+    await expect(rollbackIfNeeded(api, SHA, () => {})).rejects.toBeInstanceOf(RollbackFailedError);
+    expect(api.servingAll()).toBeUndefined();
   });
 });

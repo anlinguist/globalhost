@@ -13,7 +13,9 @@ import {
   imageParts,
   pushImage,
   RollbackFailedError,
+  rollbackIfNeeded,
   runRollout,
+  type RollbackCheck,
   verifyOciLayout,
   type RolloutResult,
 } from "@globalhost/adapter-cloud-run";
@@ -31,6 +33,12 @@ export interface CloudRunDeployDeps {
   gcpToken?: AccessToken;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * Where SIGINT/SIGTERM handlers go (default: the process). On either, the step tries `rollbackIfNeeded` before it
+   * exits, so a cancelled job doesn't leave a split behind even if the workflow's rollback step never gets to run.
+   */
+  signals?: { once(signal: "SIGINT" | "SIGTERM", fn: () => void): unknown; off(signal: "SIGINT" | "SIGTERM", fn: () => void): unknown };
+  exit?: (code: number) => void;
 }
 
 const REPO_SLUG = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
@@ -97,10 +105,30 @@ export async function cloudRunDeployStep(deps: CloudRunDeployDeps): Promise<Roll
     const cmp = await gh.request("GET", `/repos/${repo}/compare/${previous}...${sha}?per_page=1`, undefined, z.object({ status: z.string(), behind_by: z.number().int() }));
     return cmp.status === "ahead" && cmp.behind_by === 0;
   };
-  const result = await runRollout(
-    { sha, attempt: Number.isInteger(attempt) ? attempt : 1, imageRef, config },
-    { api, health: { fetch: fetchImpl, now, sleep }, log: (e, f) => log(JSON.stringify({ event: e, ...f })), isDescendant },
-  );
+  const rlog = (e: string, f?: Record<string, unknown>) => log(JSON.stringify({ event: e, ...f }));
+  // Cancellation sends SIGINT, then SIGTERM: roll back from what Cloud Run records, then go. Idempotent, so the
+  // workflow's rollback step running afterwards does no harm.
+  const signals = deps.signals ?? process;
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  let interrupted = false;
+  const onSignal = () => {
+    if (interrupted) return;
+    interrupted = true;
+    ev("interrupted");
+    void rollbackIfNeeded(api, sha, rlog)
+      .then((r) => ev("interrupted_rollback", { result: r }))
+      .catch((e: unknown) => ev("interrupted_rollback_failed", { error: e instanceof Error ? e.message.slice(0, 200) : "unknown" }))
+      .finally(() => exit(1));
+  };
+  signals.once("SIGINT", onSignal);
+  signals.once("SIGTERM", onSignal);
+  let result: RolloutResult;
+  try {
+    result = await runRollout({ sha, attempt: Number.isInteger(attempt) ? attempt : 1, imageRef, config }, { api, health: { fetch: fetchImpl, now, sleep }, log: rlog, isDescendant });
+  } finally {
+    signals.off("SIGINT", onSignal);
+    signals.off("SIGTERM", onSignal);
+  }
   ev("result", { outcome: result.outcome, ...(result.outcome === "refused" ? { reason: result.reason } : {}), ...(result.outcome === "rolled-back" ? { stage: result.stage, reason: result.reason } : {}) });
   return result;
 }
@@ -110,6 +138,40 @@ export function cloudRunDeployReport(r: RolloutResult): { code: number; line: st
   if (r.outcome === "promoted") return { code: 0, line: `cloud-run-deploy: promoted ${r.revision} (previous ${r.previous})` };
   if (r.outcome === "refused") return { code: 1, line: `cloud-run-deploy: refused, nothing changed: ${r.reason}` };
   return { code: 1, line: `cloud-run-deploy: rolled back to ${r.previous} at ${r.stage}: ${r.reason}` };
+}
+
+/**
+ * `globalhost dispatch cloud-run-rollback`: the release workflow's last deploy-job step, run only when the job failed
+ * or was cancelled. It reads Cloud Run and, if this commit's rollout didn't finish, puts 100% back on the revision its
+ * revision recorded as previous (`rollbackIfNeeded`). Runs no product code; needs only the deployer's identity.
+ */
+export async function cloudRunRollbackStep(deps: { env: Env; log: (line: string) => void; fetchImpl?: typeof fetch; gcpToken?: AccessToken; sleep?: (ms: number) => Promise<void>; now?: () => number }): Promise<RollbackCheck> {
+  const { env, log } = deps;
+  const sha = env.GITHUB_SHA ?? "";
+  if (!SHA.test(sha)) throw new DeployRefusal("GITHUB_SHA is missing or malformed");
+  if (env.GITHUB_EVENT_NAME !== "push") throw new DeployRefusal("this job wasn't started by a push");
+  const prodProject = env.GLOBALHOST_PROD_PROJECT ?? "";
+  if (!GCP_PROJECT_PATTERN.test(prodProject)) throw new DeployRefusal("GLOBALHOST_PROD_PROJECT isn't a GCP project id");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(env.GLOBALHOST_CLOUD_RUN_CONFIG ?? "");
+  } catch {
+    throw new DeployRefusal("GLOBALHOST_CLOUD_RUN_CONFIG isn't JSON");
+  }
+  const parsed = cloudRunConfigSchema.safeParse(raw);
+  if (!parsed.success) throw new DeployRefusal("GLOBALHOST_CLOUD_RUN_CONFIG isn't a valid cloud-run config");
+  const api = createCloudRunApi({
+    project: prodProject,
+    region: parsed.data.region,
+    service: parsed.data.service,
+    accessToken: deps.gcpToken ?? gcloudAccessToken,
+    ...(deps.fetchImpl ? { fetch: deps.fetchImpl } : {}),
+    ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+  const result = await rollbackIfNeeded(api, sha, (e, f) => log(JSON.stringify({ event: e, ...f })));
+  log(`cloud-run-rollback: ${result}`);
+  return result;
 }
 
 export const isKnownDeployError = (e: unknown): boolean => e instanceof DeployRefusal || e instanceof ArtifactError || e instanceof RollbackFailedError;

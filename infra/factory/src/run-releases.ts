@@ -42,7 +42,11 @@ export function runDeployProviderCondition(config: FactoryConfig, r: CloudRunRel
   ].join(" && ");
 }
 
-/** The IAM condition limiting the service-scoped role to the one service and its revisions. */
+/**
+ * The IAM condition limiting the service-scoped role to the one service and its revisions. Written with the project
+ * ID; IAM may evaluate `resource.name` with the project number for Cloud Run v2 (`projects/123…/locations/…`). Not
+ * verified live yet (ADR-0033 Consequences): if the deployer's first `services.get` is denied, switch to the number here.
+ */
 export const serviceCondition = (r: CloudRunRelease) => {
   const name = `projects/${r.prodProject}/locations/${r.region}/services/${r.service}`;
   return `resource.name == "${name}" || resource.name.startsWith("${name}/")`;

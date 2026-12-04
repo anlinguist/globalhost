@@ -251,6 +251,8 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
   const hostedPreviews: string[] = [];
   const previewConfigs: Array<[string, unknown]> = [];
   const normalizedParts: Record<string, PartConfig> = {};
+  // Release targets whose config failed its schema (already reported); every other target gets the L3 check.
+  const badTargetConfigs = new Set<string>();
 
   for (const name of partNames) {
     const p = parts[name]!;
@@ -276,7 +278,10 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
         push([...tBase, "adapter"], "adapter_not_allowed", `profile ${quote(p.profile)} does not allow adapter ${quote(target.adapter)}`);
       }
       const rawConfig = getAt(raw, ["parts", name, "release", i, "config"]) ?? {};
-      return { adapter: target.adapter, config: runForeignSchema(adapter.configSchema, rawConfig, [...tBase, "config"], "adapter_config", errors) };
+      const before = errors.length;
+      const config = runForeignSchema(adapter.configSchema, rawConfig, [...tBase, "config"], "adapter_config", errors);
+      if (errors.length > before) badTargetConfigs.add(`${name}\u0000${i}`);
+      return { adapter: target.adapter, config };
     });
 
     p.dependsOn.forEach((dep, i) => {
@@ -382,7 +387,9 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
     for (const [name, part] of Object.entries(normalizedParts)) {
       part.release.forEach((target, i) => {
         const adapter = registry.adapter(target.adapter);
-        if (adapter === undefined || target.config === undefined) return;
+        // Already reported: an unknown adapter, or a config that failed its schema. A config that parsed to
+        // `undefined` is still checked, and fails closed (missingReleaseSafety treats it as declaring nothing).
+        if (adapter === undefined || badTargetConfigs.has(`${name}\u0000${i}`)) return;
         const missing = missingReleaseSafety(adapter, target.config);
         if (missing.length > 0) {
           push(
@@ -456,7 +463,7 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
 function missingReleaseSafety(adapter: AdapterDescriptor, config: unknown): string[] {
   let declared: unknown;
   try {
-    declared = adapter.releaseSafety?.(config);
+    declared = config === undefined ? undefined : adapter.releaseSafety?.(config);
   } catch {
     declared = undefined;
   }

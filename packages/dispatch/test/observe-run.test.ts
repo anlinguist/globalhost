@@ -108,12 +108,12 @@ const ready = [{ type: "Ready", state: "CONDITION_SUCCEEDED" }];
 const svc = (revision: string): RunService => ({ template: { containers: [{}] }, trafficStatuses: [{ revision, percent: 100 }] });
 const rev = (sha: string, image = `${IMAGE}@sha256:${"c".repeat(64)}`): RunRevision => ({ labels: { "globalhost-commit": sha }, containers: [{ image }], conditions: ready });
 
-async function observe(fake: Fake, api: FakeService) {
+async function observe(fake: Fake, api: FakeService, extraEnv: Record<string, string> = {}) {
   fake.issues.set(12, { state: "open", labels: new Set(["factory:in-review"]) });
   let t = 0;
   const logs: string[] = [];
   const out = await observeStep({
-    env: { GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_TOKEN: "ghs_workflowtoken", GITHUB_REF: "refs/heads/main", GLOBALHOST_APP_SLUG: "globalhost-ai" },
+    env: { GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_TOKEN: "ghs_workflowtoken", GITHUB_REF: "refs/heads/main", GLOBALHOST_APP_SLUG: "globalhost-ai", ...extraEnv },
     registry,
     log: (l) => logs.push(l),
     fetchImpl: fake.fetch,
@@ -165,5 +165,42 @@ describe("observe: cloud-run parts", () => {
     expect(out.parts[0]).toMatchObject({ outcome: "verify-error", httpStatus: 403 });
     expect(prComment(fake)).toContain("⚠️ Cloud Run couldn't be read to confirm the deploy (HTTP 403).");
     expect(api.reads).toBe(1);
+  });
+
+  describe("after a deploy job that didn't succeed (GLOBALHOST_DEPLOY_RESULT)", () => {
+    it("a rollback that didn't finish (traffic split) is reported at once as failed, owner action needed", async () => {
+      const fake = new Fake();
+      const split: RunService = { template: { containers: [{}] }, trafficStatuses: [{ revision: "demo-prev", percent: 50 }, { revision: "demo-aaaaaaa-a1", percent: 50 }] };
+      const api = new FakeService(split, { "demo-prev": rev(OTHER), "demo-aaaaaaa-a1": rev(SHA) });
+      const { out, elapsedMs } = await observe(fake, api, { GLOBALHOST_DEPLOY_RESULT: "cancelled" });
+      expect(out.outcome).toBe("failed");
+      expect(out.parts).toEqual([{ label: "web", outcome: "failed", kind: "rollout", reason: "split-traffic" }]);
+      expect(prComment(fake)).toContain("🚨 The deploy of aaaaaaa failed and its rollback didn't finish");
+      expect(elapsedMs).toBe(0);
+      expect(fake.issues.get(12)).toMatchObject({ state: "open" });
+    });
+
+    it("a finished rollback (prod on the previous revision) is reported failed, not waited on", async () => {
+      const fake = new Fake();
+      const api = new FakeService(svc("demo-prev"), { "demo-prev": rev(OTHER) });
+      const { out, elapsedMs } = await observe(fake, api, { GLOBALHOST_DEPLOY_RESULT: "failure" });
+      expect(out.parts).toEqual([{ label: "web", outcome: "failed", kind: "rollout", reason: "not-updated" }]);
+      expect(prComment(fake)).toContain("didn't finish (refused, failed or cancelled); prod serves the previous revision");
+      expect(elapsedMs).toBe(0);
+    });
+
+    it("never confirms after a failed deploy job, even if prod serves the commit", async () => {
+      const fake = new Fake();
+      const api = new FakeService(svc("demo-aaaaaaa-a1"), { "demo-aaaaaaa-a1": rev(SHA) });
+      const { out } = await observe(fake, api, { GLOBALHOST_DEPLOY_RESULT: "failure" });
+      expect(out.outcome).toBe("failed");
+      expect(fake.issues.get(12)).toMatchObject({ state: "open" });
+    });
+
+    it("success behaves as before", async () => {
+      const fake = new Fake();
+      const api = new FakeService(svc("demo-aaaaaaa-a1"), { "demo-aaaaaaa-a1": rev(SHA) });
+      expect((await observe(fake, api, { GLOBALHOST_DEPLOY_RESULT: "success" })).out.outcome).toBe("succeeded");
+    });
   });
 });

@@ -9,7 +9,9 @@
 //
 // A `cloud-run` part (ADR-0033) has no build to watch either: its release workflow's deploy job pushed the image and
 // ran the staged rollout (rolling back on failure) before this job runs. The observer only confirms, with the
-// read-only observer identity, that the service serves this commit's image by digest.
+// read-only observer identity, that the service serves this commit's image by digest. The cloud-run workflow runs this
+// job whatever the deploy job's result and passes it as GLOBALHOST_DEPLOY_RESULT: when the deploy didn't succeed, the
+// part is reported failed at once, with what Cloud Run shows (rolled back, or a rollback that didn't finish).
 //
 // A successful build is not a deploy (ADR-0019): after the build succeeds the adapter's verifyLive() must say the
 // commit is what prod serves before anything says "Deployed" or closes an issue. Without a configured deploy target
@@ -205,6 +207,8 @@ interface Target {
   result: PartResult;
   /** Set once the build succeeded: until when to wait for prod to serve it. */
   verifyUntil?: number;
+  /** A cloud-run part whose deploy job didn't succeed: read once and report failed. */
+  deployFailed?: boolean;
   /** The last verify attempt's failure, reported if the wait runs out. */
   lastVerify?: { reason: ReleaseNotLiveReason } | { httpStatus?: number };
 }
@@ -236,6 +240,12 @@ function rolloutLine(r: PartResult, sha: string, p: string): string[] {
       ];
     case "verify-error":
       return [`${p}⚠️ Cloud Run couldn't be read to confirm the deploy${r.httpStatus ? ` (HTTP ${r.httpStatus})` : ""}.`];
+    case "failed":
+      if (r.reason === "not-updated") return [`${p}❌ The deploy of ${sha.slice(0, 7)} didn't finish (refused, failed or cancelled); prod serves the previous revision. See the workflow run.`];
+      if (r.reason !== undefined) {
+        return [`${p}🚨 The deploy of ${sha.slice(0, 7)} failed and its rollback didn't finish: ${NOT_LIVE_TEXT[r.reason]}. Owner action needed; see the workflow run.`];
+      }
+      return [`${p}⚠️ The deploy job of ${sha.slice(0, 7)} failed, but prod serves this commit. Check the workflow run.`];
     default:
       return [`${p}⏳ Cloud Run doesn't serve ${sha.slice(0, 7)} yet.`];
   }
@@ -343,6 +353,10 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   const env0 = config.environments.prod ?? { gcpProject: "", region: "" };
 
   const makeVmAdapter = deps.vmAdapterFactory ?? (() => createGceVmPullAdapter({ fetch: deps.fetchImpl }));
+  // The cloud-run workflow's deploy job result (success, failure, cancelled, skipped). Unset: an older workflow, which
+  // only ran this job after a successful deploy. Anything else unknown counts as not successful.
+  const deployResult = env.GLOBALHOST_DEPLOY_RESULT;
+  const deployFailed = deployResult !== undefined && deployResult !== "" && deployResult !== "success";
   const makeRunAdapter = deps.runAdapterFactory ?? ((accessToken: AccessToken) => createCloudRunAdapter({ accessToken, ...(deps.fetchImpl ? { fetch: deps.fetchImpl } : {}) }));
   const targets: Target[] = [];
   for (const [part, p] of Object.entries(config.parts)) {
@@ -373,7 +387,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
       const adapter = makeRunAdapter(gcpToken);
       // The deploy job finished before this one started, so only liveness is left to check.
       const handle = await adapter.release({ product: config.product, part, sha, environment: env0 }, t.config);
-      targets.push({ label, part, config: t.config, adapter, handle, result: { label, outcome: "still-running", kind: "rollout" }, verifyUntil: now() + VERIFY_MINUTES * 60_000 });
+      targets.push({ label, part, config: t.config, adapter, handle, result: { label, outcome: "still-running", kind: "rollout" }, verifyUntil: now() + VERIFY_MINUTES * 60_000, deployFailed });
     }
     const cbt = p.release.filter((t) => t.adapter === CLOUD_BUILD_TRIGGER);
     for (const [i, t] of cbt.entries()) {
@@ -401,6 +415,14 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   // the verify deadline.
   const verify = async (t: Target) => {
     if (!t.adapter.verifyLive) return finish(t, { outcome: "unverified" });
+    if (t.deployFailed) {
+      try {
+        const live = await t.adapter.verifyLive(t.handle!);
+        return finish(t, live.state === "not-live" ? { outcome: "failed", reason: live.reason } : { outcome: "failed" });
+      } catch (err) {
+        return finish(t, { outcome: "verify-error", httpStatus: classify(err).httpStatus });
+      }
+    }
     try {
       const live = await t.adapter.verifyLive(t.handle!);
       if (live.state === "live") return finish(t, { outcome: "succeeded" });

@@ -9,7 +9,11 @@
 // - The new revision is created with 0% traffic; prod keeps serving the previous one until the health gate passes.
 // - Any failure after the first write (a failed probe window, a 5xx ratio over the limit, an API error, a timeout,
 //   someone else changing the service) puts 100% of traffic back on the previous revision, and checks that it did.
-// - If even that fails, RollbackFailedError is thrown: the job fails loudly and the owner is paged by the observer.
+// - If even that fails, RollbackFailedError is thrown and the deploy step exits non-zero. The workflow's rollback step
+//   (`rollbackIfNeeded`, also run on cancellation and on SIGINT/SIGTERM) tries again, and the observe job, which runs
+//   whatever the deploy job's result, reports the state prod is left in on the PR and as a `deploy_failed` push.
+// - The new revision carries the previous revision's name (PREVIOUS_LABEL), so a rollback started from outside the
+//   rollout (a cancelled or timed-out job) knows where to go back to.
 import { revisionId, revisionReady, servingRevision } from "@globalhost/adapter-cloud-build-trigger";
 import type { CloudRunConfig } from "./config.js";
 import { healthWindow, isRevisionUrl, type HealthDeps, type WindowResult } from "./health.js";
@@ -17,10 +21,13 @@ import { TRAFFIC_REVISION, type CloudRunApi, type RunService, type TrafficTarget
 
 /** The revision label that records which commit a revision runs; the observer and the next deploy read it. */
 export const COMMIT_LABEL = "globalhost-commit";
+/** The revision label that records which revision served before this one: the rollback target. */
+export const PREVIOUS_LABEL = "globalhost-previous";
 /** The env var the serving container gets, so its health endpoint can report the commit. */
 export const COMMIT_ENV = "GLOBALHOST_COMMIT";
 export const ROLLBACK_ATTEMPTS = 3;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const REVISION_PATTERN = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export type RolloutStage = "precondition" | "create" | "pre-traffic" | `traffic-${number}` | "finalize";
 
@@ -139,8 +146,9 @@ export async function runRollout(input: RolloutInput, deps: RolloutDeps): Promis
     if (!w.passed) return `health checks failed (${w.failures}/${w.probes})`;
     const er = cfg.rollout.errorRate;
     if (er && api.requestCounts && stage.startsWith("traffic-")) {
-      const { total, errors } = await api.requestCounts(revision, windowStart, deps.health.now());
-      log("rollout.error_rate", { stage, total, errors });
+      const counted = await api.requestCounts(revision, windowStart, deps.health.now());
+      const { total, errors } = realTraffic(counted, w);
+      log("rollout.error_rate", { stage, total, errors, probesSubtracted: w.responses });
       if (total >= er.minRequests && errors / total > er.maxRatio) return `5xx ratio ${errors}/${total} over ${er.maxRatio}`;
     }
     return undefined;
@@ -154,7 +162,7 @@ export async function runRollout(input: RolloutInput, deps: RolloutDeps): Promis
     // The app reads its commit from GLOBALHOST_COMMIT for the health contract; the image itself stays commit-free.
     const env = (Array.isArray(containers[idx]!.env) ? (containers[idx]!.env as Array<{ name?: unknown }>) : []).filter((e) => e.name !== COMMIT_ENV);
     containers[idx] = { ...containers[idx], image: input.imageRef, env: [...env, { name: COMMIT_ENV, value: sha }] };
-    svc.template = { ...svc.template, revision, labels: { ...(svc.template.labels ?? {}), [COMMIT_LABEL]: sha }, containers };
+    svc.template = { ...svc.template, revision, labels: { ...(svc.template.labels ?? {}), [COMMIT_LABEL]: sha, [PREVIOUS_LABEL]: previous }, containers };
     svc.traffic = [{ type: TRAFFIC_REVISION, revision: previous, percent: 100 }, { type: TRAFFIC_REVISION, revision, percent: 0, tag }];
     await api.updateService(svc);
 
@@ -194,6 +202,58 @@ export async function runRollout(input: RolloutInput, deps: RolloutDeps): Promis
 }
 
 class ConcurrentChange extends Error {}
+
+/**
+ * Real traffic only: Cloud Monitoring counts every request the revision served, the gate's own probes included, and
+ * its labels can't tell them apart. So the window's probes that got an HTTP answer (and those of them that were 5xx) are
+ * subtracted. The metric lags, so a probe can be subtracted before it's counted; clamping at zero keeps that from going
+ * negative, and it can only make the gate see fewer requests (more often inconclusive), never hide a real error rate
+ * above the probes' own.
+ */
+export function realTraffic(counted: { total: number; errors: number }, w: Pick<WindowResult, "responses" | "http5xx">): { total: number; errors: number } {
+  const total = Math.max(0, counted.total - w.responses);
+  const errors = Math.min(total, Math.max(0, counted.errors - w.http5xx));
+  return { total, errors };
+}
+
+export type RollbackCheck =
+  /** The service's template isn't this commit's: the rollout never got as far as creating a revision. */
+  | "nothing-ours"
+  /** 100% on one revision that isn't ours, no tag: already safe. */
+  | "already-safe"
+  /** 100% on our revision with the tag dropped: the rollout finished. */
+  | "promoted"
+  | "rolled-back";
+
+/**
+ * Idempotent clean-up for a rollout that may have been interrupted (job cancelled, timed out, killed). It reads only
+ * Cloud Run: if this commit's revision exists and traffic is split, tagged, or on it without the finished state (100%,
+ * no tag), it puts 100% back on the revision recorded in PREVIOUS_LABEL. Throws RollbackFailedError if that fails.
+ */
+export async function rollbackIfNeeded(api: CloudRunApi, sha: string, log: RolloutDeps["log"]): Promise<RollbackCheck> {
+  if (!SHA_PATTERN.test(sha)) throw new Error("sha must be 40 lowercase hex characters");
+  const svc = await api.getService();
+  const now = routed(svc);
+  const tagged = (svc.traffic ?? []).some((t) => t.tag) || (svc.trafficStatuses ?? []).some((t) => t.tag);
+  const ours = svc.template.labels?.[COMMIT_LABEL] === sha ? svc.template.revision : undefined;
+  const only = now.size === 1 && [...now.values()][0] === 100 ? [...now.keys()][0] : undefined;
+  if (!ours) {
+    log("rollout.recover", { result: "nothing-ours" });
+    return "nothing-ours";
+  }
+  if (only !== undefined && !tagged) {
+    const result = only === ours ? "promoted" : "already-safe";
+    log("rollout.recover", { result });
+    return result;
+  }
+  const previous = svc.template.labels?.[PREVIOUS_LABEL];
+  if (!previous || !REVISION_PATTERN.test(previous) || previous === ours) {
+    throw new RollbackFailedError("finalize", previous ?? "(unrecorded)", new Error("the previous revision isn't recorded on this commit's revision"));
+  }
+  log("rollout.recover", { result: "rolling-back", previous });
+  await rollback(api, previous, "finalize", log);
+  return "rolled-back";
+}
 
 /**
  * Puts 100% of traffic on `previous` and confirms it, retrying. Changes nothing but traffic (so no new revision is

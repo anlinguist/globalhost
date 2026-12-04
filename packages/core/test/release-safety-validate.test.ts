@@ -10,7 +10,7 @@ const profile: ProfileDescriptor = {
   id: "web",
   configSchema: z.object({}),
   preview: { kinds: [], outputs: [], inputs: [] },
-  release: { allowedAdapters: ["safe", "unsafe", "silent", "throws", "staged-by-config", "truthy"] },
+  release: { allowedAdapters: ["safe", "unsafe", "silent", "throws", "staged-by-config", "truthy", "parses-to-undefined"] },
 };
 const adapters: AdapterDescriptor[] = [
   { id: "safe", configSchema: z.object({}), releaseSafety: () => ALL },
@@ -29,6 +29,9 @@ const adapters: AdapterDescriptor[] = [
     releaseSafety: (cfg) => ({ ...ALL, stagedRollout: (cfg as { steps: number[] }).steps.some((s) => s < 100) }),
   },
   // A declaration that is truthy but not `true` is not a guarantee.
+  // A schema whose output is `undefined` (e.g. a transform): the L3 check still runs and fails closed, even though this
+  // adapter would declare everything for any config.
+  { id: "parses-to-undefined", configSchema: z.object({}).transform(() => undefined), releaseSafety: () => ALL },
   { id: "truthy", configSchema: z.object({}), releaseSafety: () => ({ buildDeploySplit: "yes", stagedRollout: 1, autoRollback: true }) as never },
 ];
 const registry = createRegistry([profile], adapters);
@@ -87,6 +90,10 @@ describe("L3 release safety", () => {
     expect(validateFactoryConfig(yaml("L3", [{ adapter: "staged-by-config" }]), registry).ok).toBe(true);
     const r = validateFactoryConfig(yaml("L3", [{ adapter: "staged-by-config", config: { steps: [100] } }]), registry);
     expect(codes(r)).toEqual(["parts.web.release[0].adapter l3_release_unsafe"]);
+  });
+
+  it("doesn't skip the check when an adapter's config parses to undefined: fails closed", () => {
+    expect(codes(validateFactoryConfig(yaml("L3", [{ adapter: "parses-to-undefined" }]), registry))).toEqual(["parts.web.release[0].adapter l3_release_unsafe"]);
   });
 
   it("reports a bad adapter config as adapter_config, not as unsafe", () => {

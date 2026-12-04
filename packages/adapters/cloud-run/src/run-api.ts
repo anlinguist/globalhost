@@ -6,8 +6,11 @@ import { z } from "@globalhost/core";
 export const CLOUD_RUN_API = "https://run.googleapis.com/v2";
 export const MONITORING_API = "https://monitoring.googleapis.com/v3";
 export const REQUEST_TIMEOUT_MS = 30_000;
-/** How long one service update may take to reconcile (a new revision starting included). */
-export const OPERATION_TIMEOUT_MS = 10 * 60_000;
+/**
+ * How long one service update may take to reconcile (a new revision starting included). Bounded so the release
+ * workflow's job timeout can cover the worst case: every write timing out, then a full rollback (render.ts).
+ */
+export const OPERATION_TIMEOUT_MS = 5 * 60_000;
 export const OPERATION_POLL_MS = 3000;
 
 export const TRAFFIC_REVISION = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION";

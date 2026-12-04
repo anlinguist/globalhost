@@ -15,6 +15,7 @@ export interface ProbeResult {
   ok: boolean;
   latencyMs: number;
   reason?: ProbeFailure;
+  /** The HTTP status, whenever there was an answer. */
   status?: number;
 }
 
@@ -67,19 +68,20 @@ export async function probe(baseUrl: string, sha: string, s: HealthSettings, dep
     return { ok: false, reason: "unreachable", latencyMs: deps.now() - started };
   }
   const latencyMs = deps.now() - started;
-  if (res.status !== 200) return { ok: false, reason: "http", status: res.status, latencyMs };
-  if (latencyMs > s.maxLatencyMs) return { ok: false, reason: "slow", latencyMs };
-  if (!s.expectCommit) return { ok: true, latencyMs };
-  if (text.length > PROBE_MAX_BYTES) return { ok: false, reason: "malformed", latencyMs };
+  const status = res.status;
+  if (status !== 200) return { ok: false, reason: "http", status, latencyMs };
+  if (latencyMs > s.maxLatencyMs) return { ok: false, reason: "slow", status, latencyMs };
+  if (!s.expectCommit) return { ok: true, status, latencyMs };
+  if (text.length > PROBE_MAX_BYTES) return { ok: false, reason: "malformed", status, latencyMs };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { ok: false, reason: "malformed", latencyMs };
+    return { ok: false, reason: "malformed", status, latencyMs };
   }
   const b = body.safeParse(parsed);
-  if (!b.success) return { ok: false, reason: "malformed", latencyMs };
-  return b.data.commit === sha ? { ok: true, latencyMs } : { ok: false, reason: "wrong-commit", latencyMs };
+  if (!b.success) return { ok: false, reason: "malformed", status, latencyMs };
+  return b.data.commit === sha ? { ok: true, status, latencyMs } : { ok: false, reason: "wrong-commit", status, latencyMs };
 }
 
 export interface WindowResult {
@@ -89,6 +91,9 @@ export interface WindowResult {
   /** Failure counts by reason; fixed strings, safe to log. */
   reasons: Partial<Record<ProbeFailure, number>>;
   maxLatencyMs: number;
+  /** Probes that got an HTTP answer, and how many of those were 5xx: the error-rate gate subtracts them. */
+  responses: number;
+  http5xx: number;
 }
 
 /**
@@ -100,12 +105,16 @@ export async function healthWindow(baseUrl: string, sha: string, s: HealthSettin
   const planned = Math.max(window.minProbes, Math.ceil(window.durationMs / intervalMs));
   const budget = Math.floor(s.maxFailureRatio * planned);
   const start = deps.now();
-  const out: WindowResult = { passed: false, probes: 0, failures: 0, reasons: {}, maxLatencyMs: 0 };
+  const out: WindowResult = { passed: false, probes: 0, failures: 0, reasons: {}, maxLatencyMs: 0, responses: 0, http5xx: 0 };
   let last: ProbeResult | undefined;
   for (;;) {
     last = await probe(baseUrl, sha, s, deps);
     out.probes++;
     out.maxLatencyMs = Math.max(out.maxLatencyMs, last.latencyMs);
+    if (last.status !== undefined) {
+      out.responses++;
+      if (last.status >= 500) out.http5xx++;
+    }
     if (!last.ok) {
       out.failures++;
       out.reasons[last.reason!] = (out.reasons[last.reason!] ?? 0) + 1;

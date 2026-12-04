@@ -2,7 +2,9 @@
 // whole release execution set. `templates/cloud-run/` holds it rendered for a sample product; a test keeps that
 // byte-identical to this code, so CI's zizmor and actionlint check exactly what the adapter renders.
 import { fileURLToPath } from "node:url";
-import { cloudRunConfigSchema, type CloudRunConfigInput } from "./config.js";
+import { cloudRunConfigSchema, type CloudRunConfig, type CloudRunConfigInput } from "./config.js";
+import { ROLLBACK_ATTEMPTS } from "./rollout.js";
+import { OPERATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./run-api.js";
 
 /** Same path as the observer-only template, which this replaces. */
 export const RELEASE_WORKFLOW = ".github/workflows/globalhost-release.yml";
@@ -35,6 +37,29 @@ export interface RenderInput {
   ownerIds?: readonly string[];
 }
 
+/** Minutes the rollback step may take: every attempt's write timing out, plus installing the factory action. */
+export const ROLLBACK_STEP_MINUTES = Math.ceil((ROLLBACK_ATTEMPTS * (OPERATION_TIMEOUT_MS + 3 * REQUEST_TIMEOUT_MS)) / 60_000) + 5;
+/** Pushing the image and installing the factory action, generously. */
+const PUSH_AND_SETUP_MINUTES = 30;
+
+/** The download and auth steps before the deploy step. */
+const PRE_STEPS_MINUTES = 10;
+
+/**
+ * Timeouts for the deploy job. The deploy step's covers its worst case: every health window at its longest, every
+ * write waiting out its operation, then its own rollback. If it is hit anyway, the step fails and the rollback step
+ * runs with its own budget, which the job's timeout leaves room for: the job can't time out mid-rollback.
+ */
+export function deployTimeouts(config: CloudRunConfig): { stepMinutes: number; jobMinutes: number } {
+  const { health, rollout } = config;
+  const probeMs = health.intervalSeconds * 1000 + 2 * health.maxLatencyMs;
+  const windowsMs = (rollout.steps.length + 1) * health.probes * probeMs + rollout.steps.length * (rollout.soakSeconds * 1000 + probeMs);
+  const writesMs = (rollout.steps.length + 2) * (OPERATION_TIMEOUT_MS + 3 * REQUEST_TIMEOUT_MS);
+  const inStepRollbackMs = ROLLBACK_ATTEMPTS * (OPERATION_TIMEOUT_MS + 3 * REQUEST_TIMEOUT_MS);
+  const stepMinutes = Math.ceil((windowsMs + writesMs + inStepRollbackMs) / 60_000) + PUSH_AND_SETUP_MINUTES;
+  return { stepMinutes, jobMinutes: PRE_STEPS_MINUTES + stepMinutes + ROLLBACK_STEP_MINUTES + 5 };
+}
+
 const FACTORY_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 export const TEMPLATE_DIR = `${FACTORY_ROOT}templates/cloud-run/`;
 
@@ -51,9 +76,8 @@ export function renderReleaseWorkflow(input: RenderInput): string {
   const configJson = JSON.stringify({ ...config, releaseInputs: undefined });
   if (configJson.includes("'")) throw new Error("config renders with a quote");
   const action = `anlinguist/globalhost/packages/action@${actionSha} # globalhost-action-sha (set by \`globalhost install\`)`;
-  const soakMinutes = Math.ceil(
-    ((config.health.probes * config.health.intervalSeconds) * (config.rollout.steps.length + 1) + config.rollout.soakSeconds * config.rollout.steps.length) / 60,
-  );
+  const { stepMinutes, jobMinutes } = deployTimeouts(config);
+  if (jobMinutes > 360) throw new Error("the rollout's worst case exceeds GitHub's 6-hour job limit; use fewer steps or shorter soaks");
 
   return `# globalhost release, cloud-run adapter (ADR-0033, ADR-0015 §9). Rendered by the adapter; it is the adapter's release
 # execution set (ADR-0015 §10), so any change to this file escalates to the owner.
@@ -64,7 +88,9 @@ export function renderReleaseWorkflow(input: RenderInput): string {
 #   deploy   runs no product code. As the deployer, verifies the layout against the build's digest, pushes exactly those
 #            bytes to Artifact Registry, then rolls out: tagged no-traffic revision, health checks, traffic
 #            ${config.rollout.steps.join("% → ")}%, each soaked ${config.rollout.soakSeconds}s and checked; any failure puts 100% back on the previous revision.
-#   observe  confirms the service serves the merged commit by digest and reports on the PR.
+#            If the job fails or is cancelled, its last step does the same again from what Cloud Run records.
+#   observe  runs whatever the deploy's result: confirms the service serves the merged commit by digest, or reports
+#            the rollback (or a rollback that didn't finish), on the PR and to the owner's phone.
 # Repo variables (identifiers, not secrets): GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER, GLOBALHOST_RUN_DEPLOY_SA,
 # GLOBALHOST_RELEASE_WIF_PROVIDER, GLOBALHOST_RELEASE_SA, GLOBALHOST_APP_SLUG. Optional: GLOBALHOST_NOTIFY_URL.
 # Restrict the \`${RELEASE_ENVIRONMENT}\` environment to the default branch.
@@ -132,8 +158,8 @@ jobs:
   deploy:
     needs: [verify, build]
     runs-on: ubuntu-24.04
-    # Health checks and soaks take about ${soakMinutes} min; the rest is the push and setup.
-    timeout-minutes: ${Math.min(360, soakMinutes + 30)}
+    # Room for the deploy step's worst case and then the rollback step's (deployTimeouts in the adapter's render.ts).
+    timeout-minutes: ${jobMinutes}
     environment: ${RELEASE_ENVIRONMENT}
     # One deploy at a time. A queued one is replaced by a newer push, which descends from it.
     concurrency:
@@ -152,6 +178,9 @@ jobs:
           workload_identity_provider: \${{ vars.GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER }}
           service_account: \${{ vars.GLOBALHOST_RUN_DEPLOY_SA }}
       - uses: ${action}
+        # Every health window and Cloud Run write at its limit, then its own rollback. Past this the step fails and
+        # the rollback step below still runs.
+        timeout-minutes: ${stepMinutes}
         with:
           step: cloud-run-deploy
         env:
@@ -160,9 +189,21 @@ jobs:
           GLOBALHOST_IMAGE_DIGEST: \${{ needs.build.outputs.digest }}
           GLOBALHOST_PROD_PROJECT: ${prodProject}
           GLOBALHOST_CLOUD_RUN_CONFIG: '${configJson}'
+      # Cancelled, timed out or failed anywhere above: put 100% back on the previous revision unless the rollout
+      # finished. Idempotent, reads only Cloud Run, runs no product code.
+      - if: cancelled() || failure()
+        uses: ${action}
+        timeout-minutes: ${ROLLBACK_STEP_MINUTES}
+        with:
+          step: cloud-run-rollback
+        env:
+          GLOBALHOST_PROD_PROJECT: ${prodProject}
+          GLOBALHOST_CLOUD_RUN_CONFIG: '${configJson}'
 
   observe:
-    needs: deploy
+    needs: [verify, deploy]
+    # Also after a failed or cancelled deploy, so a rollback (or one that didn't finish) reaches the PR and the phone.
+    if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -182,5 +223,6 @@ jobs:
           GITHUB_TOKEN: \${{ github.token }}
           GLOBALHOST_APP_SLUG: \${{ vars.GLOBALHOST_APP_SLUG }}
           GLOBALHOST_NOTIFY_URL: \${{ vars.GLOBALHOST_NOTIFY_URL }}
+          GLOBALHOST_DEPLOY_RESULT: \${{ needs.deploy.result }}
 `;
 }

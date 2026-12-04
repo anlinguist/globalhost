@@ -7,7 +7,9 @@
 #   deploy   runs no product code. As the deployer, verifies the layout against the build's digest, pushes exactly those
 #            bytes to Artifact Registry, then rolls out: tagged no-traffic revision, health checks, traffic
 #            10% → 50% → 100%, each soaked 180s and checked; any failure puts 100% back on the previous revision.
-#   observe  confirms the service serves the merged commit by digest and reports on the PR.
+#            If the job fails or is cancelled, its last step does the same again from what Cloud Run records.
+#   observe  runs whatever the deploy's result: confirms the service serves the merged commit by digest, or reports
+#            the rollback (or a rollback that didn't finish), on the PR and to the owner's phone.
 # Repo variables (identifiers, not secrets): GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER, GLOBALHOST_RUN_DEPLOY_SA,
 # GLOBALHOST_RELEASE_WIF_PROVIDER, GLOBALHOST_RELEASE_SA, GLOBALHOST_APP_SLUG. Optional: GLOBALHOST_NOTIFY_URL.
 # Restrict the `release` environment to the default branch.
@@ -75,8 +77,8 @@ jobs:
   deploy:
     needs: [verify, build]
     runs-on: ubuntu-24.04
-    # Health checks and soaks take about 13 min; the rest is the push and setup.
-    timeout-minutes: 43
+    # Room for the deploy step's worst case and then the rollback step's (deployTimeouts in the adapter's render.ts).
+    timeout-minutes: 139
     environment: release
     # One deploy at a time. A queued one is replaced by a newer push, which descends from it.
     concurrency:
@@ -95,6 +97,9 @@ jobs:
           workload_identity_provider: ${{ vars.GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER }}
           service_account: ${{ vars.GLOBALHOST_RUN_DEPLOY_SA }}
       - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        # Every health window and Cloud Run write at its limit, then its own rollback. Past this the step fails and
+        # the rollback step below still runs.
+        timeout-minutes: 99
         with:
           step: cloud-run-deploy
         env:
@@ -103,9 +108,21 @@ jobs:
           GLOBALHOST_IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
           GLOBALHOST_PROD_PROJECT: example-prod
           GLOBALHOST_CLOUD_RUN_CONFIG: '{"service":"example","region":"us-central1","image":"us-central1-docker.pkg.dev/example-prod/app/example","build":{"context":".","dockerfile":"Dockerfile"},"health":{"path":"/api/health","expectCommit":true,"probes":10,"intervalSeconds":6,"maxLatencyMs":2000,"maxFailureRatio":0},"rollout":{"steps":[10,50,100],"soakSeconds":180}}'
+      # Cancelled, timed out or failed anywhere above: put 100% back on the previous revision unless the rollout
+      # finished. Idempotent, reads only Cloud Run, runs no product code.
+      - if: cancelled() || failure()
+        uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        timeout-minutes: 25
+        with:
+          step: cloud-run-rollback
+        env:
+          GLOBALHOST_PROD_PROJECT: example-prod
+          GLOBALHOST_CLOUD_RUN_CONFIG: '{"service":"example","region":"us-central1","image":"us-central1-docker.pkg.dev/example-prod/app/example","build":{"context":".","dockerfile":"Dockerfile"},"health":{"path":"/api/health","expectCommit":true,"probes":10,"intervalSeconds":6,"maxLatencyMs":2000,"maxFailureRatio":0},"rollout":{"steps":[10,50,100],"soakSeconds":180}}'
 
   observe:
-    needs: deploy
+    needs: [verify, deploy]
+    # Also after a failed or cancelled deploy, so a rollback (or one that didn't finish) reaches the PR and the phone.
+    if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -125,3 +142,4 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
           GLOBALHOST_NOTIFY_URL: ${{ vars.GLOBALHOST_NOTIFY_URL }}
+          GLOBALHOST_DEPLOY_RESULT: ${{ needs.deploy.result }}
