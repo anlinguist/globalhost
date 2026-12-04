@@ -2,7 +2,7 @@
 // live in their own packages and are handed to core through a Registry (CLAUDE.md #1). Nothing here may name a
 // framework, manifest or API format.
 import type { z } from "zod";
-import type { AdapterDescriptor, PreviewKind, ProfileDescriptor } from "./factory-yaml/registry.js";
+import type { AdapterDescriptor, PreviewKind, ProfileDescriptor, ReleaseSafety } from "./factory-yaml/registry.js";
 import type { Toolchain } from "./toolchain.js";
 
 /** A read-only view of a repo at one commit. Detection reads only through this, so it never touches a disk. */
@@ -289,4 +289,6 @@ export interface DeployAdapter<Cfg = unknown> extends AdapterDescriptor {
    * trips a trigger on every PR, so a new adapter can't quietly skip it. Pure: no I/O, config only.
    */
   releaseExecutionSet?(part: { name: string; path: string }, cfg: Cfg): ReleaseExecutionSet;
+  /** ADR-0015 §9 guarantees for this config (ADR-0032). Leaving it out declares none, so L3 is refused. */
+  releaseSafety?(cfg: Cfg): ReleaseSafety;
 }

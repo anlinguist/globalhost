@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { cloudBuildTrigger } from "@globalhost/adapter-cloud-build-trigger";
+import { cloudRun } from "@globalhost/adapter-cloud-run";
 import { gceVmPull } from "@globalhost/adapter-gce-vm-pull";
 import {
   createRegistry,
@@ -71,7 +72,7 @@ export interface CliDeps {
 
 /** Every profile and adapter the factory knows. Adding one is a package plus an entry here; core doesn't change. */
 export const PROFILES: readonly Profile[] = [webApp];
-export const ADAPTERS: readonly DeployAdapter[] = [cloudBuildTrigger, gceVmPull];
+export const ADAPTERS: readonly DeployAdapter[] = [cloudBuildTrigger, gceVmPull, cloudRun];
 
 /** The factory checkout this CLI runs from (src/ and dist/ are both three levels down). */
 const FACTORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
