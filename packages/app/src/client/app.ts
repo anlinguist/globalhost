@@ -24,7 +24,7 @@ import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDe
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
 import { icon } from "./icons.js";
-import { findConfirmLink, type ConfirmKind } from "./links.js";
+import { confirmSummary, confirmTitle, findConfirmLink, type ConfirmKind } from "./links.js";
 import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
@@ -488,7 +488,7 @@ function runAction(id: ActionId, repo: string, number: number, isPr: boolean): v
     case "steer":
       return steerSheet(repo, number, isPr);
     case "ship":
-      return confirmOnShipPage(`Ship ${ref}`, "ship", { repo, pr: number }, "ship");
+      return confirmOnShipPage("ship", repo, number, { repo, pr: number }, "ship");
     case "share":
       return shareSheet(repo, number);
     case "revoke":
@@ -595,7 +595,7 @@ function shareSheet(repo: string, number: number): void {
     if (!addr) return email.focus();
     const n = days.value === "" ? undefined : Number(days.value);
     const args: Record<string, unknown> = { repo, number, email: addr, ...(n !== undefined && Number.isInteger(n) ? { days: n } : {}) };
-    confirmOnShipPage(`Share ${repo}#${number}`, "share_preview", args, "share");
+    confirmOnShipPage("share_preview", repo, number, args, "share");
   });
   openSheet(
     sheetBody(
@@ -626,10 +626,12 @@ function revokeSheet(repo: string, number: number): void {
 }
 
 /**
- * Ship and share: the tool only returns a link to ship.globalhost.ai. The sheet shows the server's text and opens that
- * page as a top-level window, where the owner checks it and uses the ship passkey. Nothing is confirmed in the app.
+ * Ship and share: the tool only returns a link to ship.globalhost.ai. The sheet says in one line what confirming does
+ * (links.ts confirmSummary, from the checked link's own fields) and opens that page as a top-level window, where the
+ * owner checks it and uses the ship passkey. Nothing is confirmed in the app. Without a usable link, the server's text.
  */
-function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: Record<string, unknown>, kind: ConfirmKind): void {
+function confirmOnShipPage(tool: "ship" | "share_preview", repo: string, number: number, args: Record<string, unknown>, kind: ConfirmKind): void {
+  const title = confirmTitle(kind, repo, number);
   openSheet(sheetBody(title, el("p", "muted", "Asking the factory…")));
   void callTool(tool, args).then((r) => {
     if (!r.ok) {
@@ -638,17 +640,17 @@ function confirmOnShipPage(title: string, tool: "ship" | "share_preview", args: 
       return;
     }
     const link = r.isError ? null : findConfirmLink(r.text, kind);
-    const parts: Child[] = [renderToolText(doc, r.text) as unknown as Node];
-    const buttons: HTMLElement[] = [button("Close", () => sheet.dismiss(), "btn quiet")];
-    if (link) {
-      const a = el("a", "btn primary", kind === "ship" ? "Open the ship page" : "Open the share page");
-      a.href = link.url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      parts.push(el("p", "note", "Nothing has happened yet. Check what the page shows, then confirm there with your ship passkey."));
-      buttons.push(a);
+    const summary = link ? confirmSummary(link, repo, number) : null;
+    const close = button("Close", () => sheet.dismiss(), "btn quiet");
+    if (!link || !summary) {
+      openSheet(sheetBody(`${title}: not ready`, renderToolText(doc, r.text) as unknown as Node, sheetButtons(close)));
+      return;
     }
-    openSheet(sheetBody(link ? title : `${title}: not ready`, ...parts, sheetButtons(...buttons)));
+    const a = el("a", "btn primary", kind === "ship" ? "Open the ship page" : "Open the share page");
+    a.href = link.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    openSheet(sheetBody(summary.title, el("p", undefined, summary.line), sheetButtons(close, a)));
   });
 }
 

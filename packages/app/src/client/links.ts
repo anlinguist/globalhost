@@ -33,6 +33,32 @@ export function parseConfirmLink(raw: string): ConfirmLink | null {
   return { kind, url: u.toString() };
 }
 
+export interface ConfirmSummary {
+  /** "Ship numu-know #58". */
+  title: string;
+  /** One line: what confirming does. */
+  line: string;
+}
+
+/** "Ship numu-know #58": the repo's short name and the number. */
+export function confirmTitle(kind: ConfirmKind, repo: string, number: number): string {
+  return `${kind === "ship" ? "Ship" : "Share"} ${repo.slice(repo.indexOf("/") + 1)} #${number}`;
+}
+
+/**
+ * The confirm sheet's words, built only from the checked link's own fields, and only when it names the repo and PR the
+ * owner asked about (else null: the sheet shows the tool's text instead). No URL, no full SHA, no guest's email.
+ */
+export function confirmSummary(link: ConfirmLink, repo: string, number: number): ConfirmSummary | null {
+  const f = new URLSearchParams(link.url.slice(link.url.indexOf("#") + 1));
+  if ((f.get("repo") ?? "").toLowerCase() !== repo.toLowerCase() || f.get("pr") !== String(number)) return null;
+  const title = confirmTitle(link.kind, repo, number);
+  if (link.kind === "share") return { title, line: "Shares the preview with your guest after you confirm with your passkey on the share page." };
+  const sha = f.get("sha") ?? "";
+  if (!/^[0-9a-f]{40}$/.test(sha)) return null;
+  return { title, line: `Merges commit ${sha.slice(0, 7)} after you confirm with your passkey on the ship page.` };
+}
+
 /** The one confirmation link in a tool's trusted text, or null (none, or more than one). Fenced text is never searched. */
 export function findConfirmLink(text: string, expected: ConfirmKind): ConfirmLink | null {
   const found: ConfirmLink[] = [];

@@ -307,6 +307,9 @@ button, input, textarea { font: inherit; color: inherit; }
   border: 0; border-radius: 22px 22px 0 0; padding: 0 18px calc(18px + env(safe-area-inset-bottom));
   background: var(--ground); color: var(--text); overflow-y: auto; overscroll-behavior: contain;
 }
+/* No ring around the sheet itself. It takes focus on open (sheet.ts), and WebKit counts that as :focus-visible, so the
+   global ring drew a line 2px above the sheet's top edge. Its controls keep their own focus rings. */
+dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 .sheet[open] { animation: rise 0.34s cubic-bezier(0.22, 0.9, 0.25, 1); }
 .sheet::backdrop { background: rgb(8 16 12 / 0.42); }
 .sheet.settling, .sheet.leaving { transition: transform 0.26s cubic-bezier(0.22, 0.9, 0.25, 1); }
@@ -331,9 +334,8 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .sheet-back { margin-left: -10px; }
 .sheet-done { justify-self: end; font-weight: 600; margin-right: -6px; }
-/* Keyboard focus on the bar's text buttons: a soft rounded ring, not a square box. The sheet itself takes focus on open. */
+/* Keyboard focus on the bar's text buttons: a soft rounded ring, not a square box. */
 .sheet-back:focus-visible, .sheet-done:focus-visible { border-radius: 10px; outline-offset: 0; }
-dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 .panel-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
 .panel-frame { grid-template-columns: minmax(0, 1fr); }
 .panel-body > .panel + .group-title, .panel-body > .group-title:first-child { margin-top: 8px; }

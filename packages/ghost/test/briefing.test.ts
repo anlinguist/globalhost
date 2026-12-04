@@ -70,10 +70,22 @@ describe("briefing cache key", () => {
 });
 
 describe("briefing instruction", () => {
-  it("offers no Steer button, and says the owner can just reply to change the work", () => {
+  it("offers no Steer button, and doesn't have Ghost tell the owner to reply (the app says so)", () => {
     const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
     expect(t).not.toMatch(/"steer"/);
-    expect(t).toContain("they can just reply here to change it");
+    expect(t).not.toContain("reply here to change it");
+    expect(t).toContain("don't tell the owner to reply here");
+  });
+
+  it("asks for a short briefing: at most 3 sentences, about 50 words, no recap of earlier rounds or guest shares", () => {
+    for (const again of [false, true]) {
+      const t = briefInstruction("owner/pub-app", 7, OFFERED, again, ["/"]);
+      expect(t).toContain("Write at most 3 short sentences, about 50 words in all");
+      expect(t).toContain("what changed, whether anything blocks it, and what to do next");
+      expect(t).toContain("Don't restate earlier rounds");
+      expect(t).toContain("don't list guest shares unless they matter");
+      expect(t).not.toMatch(/3 to 6|one or two of your sentences/);
+    }
   });
 
   it("ties any claim that a check doesn't block to ship's own Ship checks line, and doesn't excuse tests-first by name", () => {

@@ -309,3 +309,24 @@ describe("the screen's source", () => {
     expect(src).toMatch(/up\.done\.catch\(\(\): UploadResult => \(\{ ok: false, error: "error" \}\)\)\.then\(/);
   });
 });
+
+describe("layout rules the owner asked for", () => {
+  const file = async (f: string) => (await import("node:fs/promises")).readFile(new URL(`../public/${f}`, import.meta.url), "utf8");
+
+  it("the buttons under a briefing's lead one are equal columns, an odd one out spanning the row", async () => {
+    const c = await file("chat.css");
+    expect(c).toMatch(/\.chat-brief-more \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+    expect(c).toMatch(/\.chat-brief-more \.btn:last-child:nth-child\(odd\) \{ grid-column: 1 \/ -1; \}/);
+    expect(c).not.toMatch(/\.chat-brief-more \.btn \{[^}]*flex:/);
+  });
+
+  it("no sheet draws a focus ring around itself (it takes focus on open); the global ring stays for controls", async () => {
+    const s = await file("styles.css");
+    expect(s).toContain("dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }");
+    expect(s).toContain(":focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }");
+    // Every sheet is a dialog.sheet.
+    const dialogs = (await file("index.html")).match(/<dialog[^>]*>/g) ?? [];
+    expect(dialogs.length).toBeGreaterThan(0);
+    for (const d of dialogs) expect(d).toMatch(/class="sheet[ "]/);
+  });
+});
