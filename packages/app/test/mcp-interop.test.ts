@@ -77,7 +77,8 @@ describe("the committed configuration", () => {
     expect(text).toContain('"run_worker_first": true');
     expect(text).toContain('"workers_dev": false');
     expect(text).toContain('"invocation_logs": false');
-    expect(wranglerVar(APP_WRANGLER, "ACCESS_AUD")).toBe("");
+    // Empty until `ghostApp: on` is applied; then the ghost-app Access application's AUD (64 hex, public).
+    expect(wranglerVar(APP_WRANGLER, "ACCESS_AUD")).toMatch(/^(|[0-9a-f]{64})$/);
     expect(text).not.toMatch(/GRANT_ENC_KEY"\s*:|OWNER_EMAILS"\s*:/);
   });
 });
