@@ -85,11 +85,12 @@ function cardRow(doc: MiniDocument, c: Card, h: InboxHandlers): MiniElement {
   const li = make(doc, "li", "row-item");
   const b = make(doc, "button", "row");
   b.setAttribute("type", "button");
-  b.setAttribute("aria-label", `${c.repo} #${c.number}: ${c.chip.label}`);
+  b.setAttribute("aria-label", `${c.repo} #${c.number}: ${c.line}`);
   const top = make(doc, "span", "row-top");
   top.append(textInline(doc, c.title, "row-title"));
   const meta = make(doc, "span", "row-meta");
-  meta.append(make(doc, "span", "row-ref", `${shortRepo(c.repo)} #${c.number}`), chip(doc, c.chip));
+  // Where it stands, in Ghost's words from its state (never a label name), in the tone's color.
+  meta.append(make(doc, "span", `row-line tone-${c.chip.tone}`, c.line), make(doc, "span", "row-ref", `${shortRepo(c.repo)} #${c.number}`));
   b.append(top, meta);
   b.addEventListener("click", () => h.open(c.repo, c.number));
   li.append(b);

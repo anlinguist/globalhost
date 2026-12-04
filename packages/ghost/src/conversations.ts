@@ -14,10 +14,14 @@
 import { z } from "zod";
 import { fenceUntrusted, maskSecrets } from "@globalhost/sanitize";
 import { ALLOWED_TYPES, ID_RE } from "./attachments.js";
+import { BRIEF_ACTIONS, MAX_OFFERED } from "./briefing.js";
 import type { ObjectStore } from "./gcp.js";
 
 export const CONVERSATIONS_PREFIX = "ghost/conversations/";
 export const INDEX_OBJECT = `${CONVERSATIONS_PREFIX}index.json`;
+/** Which conversation briefs which inbox item, and the key of its last briefing (briefing.ts). */
+export const BRIEFS_OBJECT = `${CONVERSATIONS_PREFIX}briefs.json`;
+const BRIEFS_MAX = 300;
 /** The lifecycle rule deletes a transcript this long after its last write; the index forgets it at the same age. */
 export const RETENTION_MS = 90 * 24 * 3600 * 1000;
 export const LIST_MAX = 50;
@@ -31,6 +35,7 @@ const ITEM_TEXT_MAX = 20_000;
 export const SEED_MAX_ITEMS = 40;
 export const SEED_MAX_CHARS = 60_000;
 
+const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const text = z.string().max(ITEM_TEXT_MAX + 200);
 const AttachmentRef = z.strictObject({ id: z.string().regex(ID_RE), name: z.string().min(1).max(100), type: z.enum(ALLOWED_TYPES), size: z.number().int().nonnegative() });
 
@@ -55,6 +60,9 @@ export const ItemSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("notice"), code: z.string().max(40), text: z.string().max(500) }),
   z.strictObject({ type: z.literal("error"), code: z.string().max(40) }),
+  // A briefing turn started here (the app asked; no owner text), and the button Ghost recommended in it.
+  z.strictObject({ type: z.literal("brief"), repo: z.string().regex(REPO_RE), number: z.number().int().min(1) }),
+  z.strictObject({ type: z.literal("suggest"), action: z.enum(BRIEF_ACTIONS) }),
 ]);
 export type Item = z.infer<typeof ItemSchema>;
 
@@ -72,6 +80,8 @@ export const TranscriptSchema = z.strictObject({
     .default({ usd: 0, turns: 0, inputTokens: 0, outputTokens: 0 }),
   /** Every attachment bound to the conversation, deleted with it even when trimming dropped its items. */
   attachmentIds: z.array(z.string().regex(ID_RE)).max(1000).default([]),
+  /** The inbox item this conversation is about (briefings), and the buttons last offered under its briefing. */
+  subject: z.strictObject({ repo: z.string().regex(REPO_RE), number: z.number().int().min(1), offered: z.array(z.enum(BRIEF_ACTIONS)).max(MAX_OFFERED) }).optional(),
   items: z.array(ItemSchema).max(ITEMS_MAX),
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
@@ -81,7 +91,11 @@ const IndexEntry = z.strictObject({ id: z.string().regex(ID_RE), title: z.string
 const IndexSchema = z.strictObject({ version: z.literal(1), conversations: z.array(IndexEntry).max(INDEX_MAX) });
 export type Summary = z.infer<typeof IndexEntry>;
 
-export const transcriptObject = (id: string) => `${CONVERSATIONS_PREFIX}${id}/transcript.json`;
+const BriefEntrySchema = z.strictObject({ repo: z.string().regex(REPO_RE), number: z.number().int().min(1), id: z.string().regex(ID_RE), key: z.string().max(64), at: z.string().max(40) });
+const BriefsSchema = z.strictObject({ version: z.literal(1), briefs: z.array(BriefEntrySchema).max(BRIEFS_MAX) });
+export type BriefEntry = z.infer<typeof BriefEntrySchema>;
+
+export const transcriptObject =(id: string) => `${CONVERSATIONS_PREFIX}${id}/transcript.json`;
 
 /** Email-shaped strings: a guest's address goes only into the share tools' arguments, never into history (ADR-0026). */
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+/g;
@@ -193,7 +207,43 @@ export class Conversations {
     const t = await this.load(id);
     await this.store.delete(transcriptObject(id));
     await this.updateIndex((list) => list.filter((e) => e.id !== id));
+    if (t?.subject) await this.updateBriefs((list) => list.filter((b) => b.id !== id)).catch(() => undefined);
     return t;
+  }
+
+  /** The conversation that briefs this item, and its last briefing's key; null if none. */
+  async briefFor(repo: string, number: number): Promise<BriefEntry | null> {
+    const { list } = await this.readBriefs();
+    return list.find((b) => b.repo.toLowerCase() === repo.toLowerCase() && b.number === number) ?? null;
+  }
+
+  /** Records the item's conversation and the key of the briefing it now holds. */
+  async setBrief(entry: Omit<BriefEntry, "at">): Promise<void> {
+    const at = new Date(this.now()).toISOString();
+    await this.updateBriefs((list) => [{ ...entry, at }, ...list.filter((b) => !(b.repo.toLowerCase() === entry.repo.toLowerCase() && b.number === entry.number))]);
+  }
+
+  private async readBriefs(): Promise<{ list: BriefEntry[]; generation: string }> {
+    const obj = await this.store.read(BRIEFS_OBJECT);
+    if (!obj) return { list: [], generation: "0" };
+    let list: BriefEntry[] = [];
+    try {
+      const r = BriefsSchema.safeParse(JSON.parse(obj.body));
+      if (r.success) list = r.data.briefs;
+    } catch {
+      // A corrupt map only costs a fresh briefing.
+    }
+    const cutoff = this.now() - RETENTION_MS;
+    return { list: list.filter((b) => Date.parse(b.at) > cutoff), generation: obj.generation };
+  }
+
+  private async updateBriefs(change: (list: BriefEntry[]) => BriefEntry[]): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { list, generation } = await this.readBriefs();
+      const body = { version: 1, briefs: change(list).slice(0, BRIEFS_MAX) };
+      if ((await this.store.write(BRIEFS_OBJECT, `${JSON.stringify(body)}\n`, generation)) === "ok") return;
+    }
+    throw new Error("briefs map busy");
   }
 
   private async readIndex(): Promise<{ list: Summary[]; generation: string }> {
@@ -267,6 +317,10 @@ function renderItem(i: Item): string | null {
     }
     case "error":
       return `(The turn ended with an error: ${i.code}.)`;
+    case "brief":
+      return `(The app asked you to brief the owner on ${i.repo}#${i.number}.)`;
+    case "suggest":
+      return `(You suggested the ${JSON.stringify(i.action)} button.)`;
     case "notice":
       return null;
   }

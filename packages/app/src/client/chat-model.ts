@@ -2,6 +2,7 @@
 // conversations and attachments it lists, checked field by field before the screen uses them. No DOM here, so it is
 // tested directly.
 import { TYPES } from "./attachments.js";
+import { isBriefAction, type BriefActionId } from "./briefing.js";
 
 export type ChatEvent =
   | { type: "conversation"; id: string }
@@ -12,6 +13,8 @@ export type ChatEvent =
   | { type: "memory"; id: string; repo: string; before: string[]; after: string[] }
   | { type: "notice"; code: string; text: string }
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
+  | { type: "brief"; repo: string; number: number; cached: boolean }
+  | { type: "suggest"; action: BriefActionId }
   | { type: "error"; code: string };
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
@@ -20,6 +23,8 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const id = (x: unknown): x is string => typeof x === "string" && ID.test(x);
 const strings = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 50 && x.every((s) => str(s, 400));
 const money = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 10_000;
+const repoRef = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(x) && !x.includes("..");
+const num = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 9_999_999_999;
 
 /** What a message with files and no text says to the model (the backend refuses an empty message). */
 export const FILES_ONLY_MESSAGE = "Here are some files.";
@@ -56,6 +61,12 @@ export function parseChatEvent(v: unknown): ChatEvent | null {
       return str(v.stop, 40) && money(v.sessionUsd) && (v.todayUsd === null || money(v.todayUsd)) && money(v.limitUsd)
         ? { type: "done", stop: v.stop, sessionUsd: v.sessionUsd, todayUsd: v.todayUsd, limitUsd: v.limitUsd }
         : null;
+    case "brief":
+      // Saved briefing markers carry no `cached`: they were fresh when they ran.
+      return repoRef(v.repo) && num(v.number) ? { type: "brief", repo: v.repo, number: v.number, cached: v.cached === true } : null;
+    case "suggest":
+      // Only an id the app knows; whether it is highlighted is up to the buttons the app itself offers.
+      return isBriefAction(v.action) ? { type: "suggest", action: v.action } : null;
     case "error":
       return str(v.code, 40) ? { type: "error", code: v.code } : null;
     default:
@@ -108,9 +119,12 @@ export const ERROR_TEXT: Record<string, string> = {
   budget_unreadable: "Ghost couldn't check today's spending, so it isn't answering. Try again shortly.",
   upstream: "Something upstream didn't answer. Try again.",
   offline: "You're offline.",
+  off: "Chat is off.",
   access_expired: "Your Cloudflare Access session has ended. Reload to sign in.",
   attachment_unavailable: "An attachment in this chat is no longer available (attachments expire). Send your message again without it, or attach the file again.",
   attachments_over_budget: "Those images or PDFs would go over today's chat budget. Send fewer or smaller files, or try again tomorrow.",
+  not_configured: "Ghost isn't set up for that product.",
+  item_unavailable: "Ghost couldn't read that item.",
 };
 
 // ---- the screen's presentation rules, as data (chat.ts draws them) -------------------------------------------------
@@ -238,6 +252,8 @@ export interface Conversation {
   title: string;
   updatedAt: number;
   items: HistoryItem[];
+  /** The inbox item it briefs, if it is an item's conversation. */
+  subject?: { repo: string; number: number };
 }
 
 /** A time as milliseconds: a number in seconds or milliseconds, or an ISO date string. */
@@ -301,7 +317,8 @@ export function parseConversation(v: unknown): Conversation | null {
     const item = isObject(raw) && raw.type === "owner" ? parseOwner(raw) : parseChatEvent(raw);
     if (item) items.push(item);
   }
-  return { id: v.id, title: str(v.title, 200) && v.title.trim() ? v.title : "Untitled chat", updatedAt: time(v.updatedAt) ?? 0, items };
+  const s = isObject(v.subject) && repoRef(v.subject.repo) && num(v.subject.number) ? { repo: v.subject.repo, number: v.subject.number } : undefined;
+  return { id: v.id, title: str(v.title, 200) && v.title.trim() ? v.title : "Untitled chat", updatedAt: time(v.updatedAt) ?? 0, items, ...(s ? { subject: s } : {}) };
 }
 
 /** The history list's sections, newest first: Today, Yesterday, Previous 7 days, Older. Empty sections are left out. */
@@ -320,4 +337,22 @@ export function historySections(list: readonly ConversationSummary[], now = Date
   return sections.filter((s) => s.items.length > 0).map(({ title, items }) => ({ title, items }));
 }
 
+/**
+ * The button Ghost recommended in the latest briefing: the last `suggest` after the last `brief` marker, and only if it
+ * is one of the buttons the app offers now (`offered`, from the item's state). Anything else highlights nothing.
+ */
+export function suggestionOf(items: readonly HistoryItem[], offered: readonly BriefActionId[]): BriefActionId | null {
+  let start = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.type === "brief") {
+      start = i;
+      break;
+    }
+  }
+  for (let i = items.length - 1; i >= start; i--) {
+    const it = items[i]!;
+    if (it.type === "suggest") return offered.includes(it.action) ? it.action : null;
+  }
+  return null;
+}
 

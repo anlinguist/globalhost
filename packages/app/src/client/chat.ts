@@ -18,6 +18,7 @@
 import { MCP_AUTHORIZE } from "./api.js";
 import { formatSize, shortName } from "./attachments.js";
 import { assistantText, argList, toolResult } from "./chat-blocks.js";
+import { FALLBACK_DEFAULT, FALLBACK_REASON, type BriefActionId } from "./briefing.js";
 import {
   canSend,
   confirmKindOf,
@@ -29,6 +30,7 @@ import {
   pendingConfirmOf,
   serialRunner,
   SUGGESTIONS,
+  suggestionOf,
   takeFrames,
   toolLine,
   type AttachmentMeta,
@@ -202,8 +204,11 @@ async function streamOnce(path: string, body: unknown, onError?: ErrorHook): Pro
   const r = await post(path, body, ctl.signal);
   try {
     if (ctl.signal.aborted) return void showError("stopped");
-    if (typeof r === "string") return void showError(r);
-    if (!r.ok || !r.body) return void showError("upstream");
+    if (typeof r === "string") return void (onError?.(r) || showError(r));
+    if (!r.ok || !r.body) {
+      const code = r.status === 404 ? "off" : "upstream";
+      return void (onError?.(code) || showError(code));
+    }
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -395,6 +400,18 @@ function handle(e: ChatEvent, live = true): void {
       return append(memoryCard(e, live));
     case "notice":
       return append(el("p", "chat-notice", e.text));
+    case "brief":
+      // A briefing started (or, live and cached, is being replayed). In saved history, a later one is marked.
+      if (live) briefCached = e.cached;
+      else {
+        if (thread.childElementCount > 0) append(el("p", "chat-notice chat-brief-mark", "Briefed again"), false);
+        turnStart = true;
+      }
+      return;
+    case "suggest":
+      // Only remembered: the buttons are the app's, drawn once the turn ends; the highlight applies only to one of them.
+      if (live) turnSuggest = e.action;
+      return;
     case "done":
       // The turn's cost is the backend's to count; the screen doesn't show it (Settings will, later).
       return;
@@ -502,7 +519,13 @@ function submit(): void {
   toBottom(true);
   const ids = files.map((f) => f.meta!.id);
   // The backend needs some text; files sent on their own go with a short default line.
-  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) });
+  turnSuggest = null;
+  const ctx = brief;
+  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) }).then(() => {
+    // In an item's conversation, a reply that recommends one of its buttons brings the buttons back.
+    const pick = turnSuggest;
+    if (ctx && brief === ctx && pick && ctx.offered.some((o) => o.id === pick)) appendButtons(ctx, pick);
+  });
 }
 
 /** Shows the confirmation the backend is waiting on, live, read back from the saved conversation. */
@@ -521,6 +544,158 @@ async function recoverPending(id: string): Promise<void> {
   toBottom(true);
 }
 
+// ---- briefings: an inbox item opened as a conversation ---------------------------------------------------------------
+// The app opens an item here: Ghost's briefing streams in, then the app's own buttons for the item (briefing.ts),
+// computed from its state. Ghost may have recommended one of them (`suggest`); only one the app offers is highlighted.
+// A button runs the app's own path for that action (confirm sheet, steer sheet, ship page), exactly as the Details sheet
+// does: tapping it is the owner's instruction, and nothing runs on Ghost's say-so.
+
+export interface BriefContext {
+  repo: string;
+  number: number;
+  /** "numu-know #58 · <title>": the chip above the conversation (plain text). */
+  label: string;
+  /** The buttons, in order, with their words (the app's, from the item's state). */
+  offered: Array<{ id: BriefActionId; label: string }>;
+  /** The plain summary from state, shown if Ghost can't brief. */
+  fallback: string;
+  act(id: BriefActionId): void;
+}
+
+/** The briefing showing now (its buttons stay live while it does). */
+let brief: BriefContext | null = null;
+let briefCached = false;
+/** The button Ghost recommended in the stream running now. */
+let turnSuggest: BriefActionId | null = null;
+let openDetails: ((repo: string, number: number) => void) | null = null;
+const subjectBar = el("div", "chat-subject");
+subjectBar.hidden = true;
+
+/** Where the chip above an item's conversation leads: the item's Details sheet (app.ts). */
+export function onSubjectDetails(f: (repo: string, number: number) => void): void {
+  openDetails = f;
+}
+
+function showSubject(s: { repo: string; number: number; label: string } | null): void {
+  subjectBar.replaceChildren();
+  subjectBar.hidden = !s;
+  if (!s) return;
+  const b = el("button", "chat-subject-chip");
+  b.type = "button";
+  b.setAttribute("aria-label", `${s.label}. Open details`);
+  b.append(el("span", "chat-subject-text", s.label), el("span", "chat-subject-more", "Details"), icon("chevron", 16));
+  b.addEventListener("click", () => openDetails?.(s.repo, s.number));
+  subjectBar.append(b);
+}
+
+/** The buttons under a briefing. The recommended one leads, under "Ghost suggests"; otherwise the state's first does. */
+function briefButtons(ctx: BriefContext, suggested: BriefActionId | null): HTMLElement | null {
+  if (ctx.offered.length === 0) return null;
+  const box = el("div", "chat-brief-actions");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "What you can do");
+  const lead = ctx.offered.find((o) => o.id === suggested) ?? ctx.offered[0]!;
+  const make = (o: { id: BriefActionId; label: string }, cls: string) => button(o.label, () => ctx.act(o.id), cls);
+  if (suggested && lead.id === suggested) {
+    const pick = el("div", "chat-suggested");
+    const said = el("p", "chat-suggested-label");
+    said.append(mark(15), el("span", undefined, "Ghost suggests"));
+    pick.append(said, make(lead, "btn primary"));
+    box.append(pick);
+  } else box.append(make(lead, "btn primary"));
+  const rest = ctx.offered.filter((o) => o !== lead);
+  if (rest.length) {
+    const row = el("div", "chat-brief-more");
+    for (const o of rest) row.append(make(o, "btn quiet"));
+    box.append(row);
+  }
+  return box;
+}
+
+function appendButtons(ctx: BriefContext, suggested: BriefActionId | null): void {
+  if (brief !== ctx) return;
+  const b = briefButtons(ctx, suggested);
+  if (b) append(b, false);
+}
+
+/** The app's own summary, when Ghost can't brief (over budget, chat off, not connected, an error). Same buttons. */
+function showFallback(ctx: BriefContext, code: string): void {
+  if (brief !== ctx) return;
+  turnStart = true;
+  append(asNode(assistantText(mdoc, ctx.fallback)));
+  append(el("p", "chat-notice", FALLBACK_REASON[code] ?? FALLBACK_DEFAULT), false);
+  appendButtons(ctx, null);
+}
+
+/** Draws a saved conversation's items (the one pending confirmation offered live). */
+function drawItems(items: readonly HistoryItem[]): void {
+  const pending = pendingConfirmOf(items);
+  for (const item of items) {
+    if (item.type === "owner") {
+      append(ownerMessage(item.text, item.attachments.map(fromSaved)), false);
+      turnStart = true;
+    } else if (item === pending) append(confirmCard(item, true));
+    else handle(item, false);
+  }
+}
+
+/**
+ * Opens an item's conversation and asks for its briefing. Unchanged since the last one, the backend replays it at no
+ * cost; changed, Ghost briefs again in the same conversation. "busy" while Ghost is answering elsewhere.
+ */
+export function openBriefing(ctx: BriefContext): "ok" | "busy" {
+  if (busy) return "busy";
+  clear();
+  brief = ctx;
+  briefCached = false;
+  turnSuggest = null;
+  thread.replaceChildren();
+  showSubject(ctx);
+  refreshComposer();
+  let failed: string | null = null;
+  const offered = ctx.offered.map((o) => o.id);
+  void stream("/api/ghost/brief", { repo: ctx.repo, number: ctx.number }, (code) => {
+    failed ??= code;
+    return true;
+  }).then(async () => {
+    if (brief !== ctx) return;
+    if (failed || !conversation) return showFallback(ctx, failed ?? "upstream");
+    const id = conversation;
+    // A replay, or a new briefing in a conversation with earlier turns: draw the whole saved conversation.
+    const c = await getConversation(id);
+    if (brief !== ctx || conversation !== id) return;
+    if (c && typeof c !== "string") {
+      const earlier = c.items.findIndex((i) => i.type === "brief") < c.items.map((i) => i.type).lastIndexOf("brief");
+      if (briefCached || earlier) {
+        thread.replaceChildren();
+        toolLines.clear();
+        turnStart = true;
+        drawItems(c.items);
+        turnStart = true;
+        appendButtons(ctx, suggestionOf(c.items, offered));
+        stick = true;
+        toBottom(false);
+        return;
+      }
+    } else if (briefCached) return showFallback(ctx, "upstream");
+    appendButtons(ctx, turnSuggest && offered.includes(turnSuggest) ? turnSuggest : null);
+  });
+  return "ok";
+}
+
+/** The item whose briefing the chat shows now, if any (cleared by a new chat or opening another conversation). */
+export function briefSubject(): { repo: string; number: number } | null {
+  return brief ? { repo: brief.repo, number: brief.number } : null;
+}
+
+/** The item's state changed under the briefing (the owner acted): its buttons are redrawn from the new state. */
+export function refreshBriefing(repo: string, number: number, offered: BriefContext["offered"]): void {
+  if (!brief || brief.repo !== repo || brief.number !== number) return;
+  brief = { ...brief, offered };
+  for (const old of thread.querySelectorAll(".chat-brief-actions")) old.remove();
+  appendButtons(brief, null);
+}
+
 // ---- conversations: new, open a saved one ------------------------------------------------------------------------------
 
 function clear(): void {
@@ -532,6 +707,10 @@ function clear(): void {
   toolLines.clear();
   for (const u of sentUrls) URL.revokeObjectURL(u);
   sentUrls = [];
+  brief = null;
+  briefCached = false;
+  turnSuggest = null;
+  showSubject(null);
 }
 
 /** Starts a fresh conversation. The one showing stays saved in Chats. Not while Ghost is answering. */
@@ -553,15 +732,10 @@ export async function openConversation(id: string): Promise<"ok" | "gone" | "bus
   clear();
   conversation = c.id;
   thread.replaceChildren();
+  // An item's conversation keeps its chip (to Details); its buttons were for the state then, so they aren't redrawn.
+  if (c.subject) showSubject({ ...c.subject, label: c.title });
   // The confirmation it still waits on, if any, is offered live; every other card is history.
-  const pending = pendingConfirmOf(c.items);
-  for (const item of c.items as HistoryItem[]) {
-    if (item.type === "owner") {
-      append(ownerMessage(item.text, item.attachments.map(fromSaved)), false);
-      turnStart = true;
-    } else if (item === pending) append(confirmCard(item, true));
-    else handle(item, false);
-  }
+  drawItems(c.items);
   if (c.items.length === 0) thread.append(emptyState());
   turnStart = true;
   refreshComposer();
@@ -663,6 +837,6 @@ export async function renderChat(root: HTMLElement): Promise<void> {
   inner.append(composer.error, composer.root);
   dock.append(jump, inner);
   refreshComposer();
-  root.replaceChildren(log, dock, dropHint);
+  root.replaceChildren(subjectBar, log, dock, dropHint);
   toBottom(false);
 }
