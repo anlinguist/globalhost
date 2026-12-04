@@ -125,3 +125,16 @@ describe("config: max_grant_s", () => {
     }
   });
 });
+
+describe("wrangler.jsonc: MCP_CLIENTS", () => {
+  it("loads, and registers the G.Host chat backend with no grant cap and no push devices (ADR-0024)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const w = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+    const raw = /"MCP_CLIENTS": "((?:[^"\\]|\\.)*)"/.exec(w)![1]!;
+    const cfg = loadConfig(makeEnv({ MCP_CLIENTS: JSON.parse(`"${raw}"`) as string }).env);
+    expect([...cfg.clients.keys()].sort()).toEqual(["claude-ai", "ghost-app", "globalhost-ghost"]);
+    const ghost = cfg.clients.get("globalhost-ghost")!;
+    expect(ghost).toEqual({ id: "globalhost-ghost", name: "G.Host chat", redirect_uris: ["https://app.globalhost.ai/api/ghost/oauth/callback"] });
+    expect(cfg.clients.get("ghost-app")).toMatchObject({ max_grant_s: CAP, push_devices: true });
+  });
+});
