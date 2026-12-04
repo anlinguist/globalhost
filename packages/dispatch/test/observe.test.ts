@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cloudBuildTrigger } from "@globalhost/adapter-cloud-build-trigger";
 import { createRegistry, z, type DeployAdapter, type ProfileDescriptor } from "@globalhost/core";
 import { ACTIONS_BOT, NOT_LIVE_TEXT, buildLink, consoleUrl, factoryIssue, observeStep, releaseMarker, type ObserveDeps } from "../src/observe.js";
-import { pullRequestBody } from "../src/publish.js";
+import { pullRequestBody, withRoutesMarker } from "../src/publish.js";
 
 const REPO = "anlinguist/demo";
 const SHA = "a".repeat(40);
@@ -948,6 +948,14 @@ describe("factory PR body", () => {
     const body = pullRequestBody(12);
     expect(body).toContain("#12");
     expect(body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b[\s:]*#\d+/i);
+  });
+
+  it("carries only checked target routes, at most six, as one line; replaces or removes an earlier line", () => {
+    expect(pullRequestBody(12)).not.toContain("globalhost-routes");
+    expect(pullRequestBody(12, ["/a", "/a", "//evil.com", "/x/../y", "/b;id", "/c"]).split("\n").at(-1)).toBe("<!-- globalhost-routes: /a,/c -->");
+    expect(withRoutesMarker("x", ["/1", "/2", "/3", "/4", "/5", "/6", "/7"])).toBe("x\n\n<!-- globalhost-routes: /1,/2,/3,/4,/5,/6 -->");
+    expect(withRoutesMarker("x\r\n<!-- globalhost-routes: /old -->\r\nafter", ["/new"])).toBe("x\r\nafter\n\n<!-- globalhost-routes: /new -->");
+    expect(withRoutesMarker("x\n\n<!-- globalhost-routes: /old -->", [])).toBe("x");
   });
 });
 

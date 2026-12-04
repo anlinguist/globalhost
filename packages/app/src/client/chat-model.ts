@@ -15,7 +15,16 @@ export type ChatEvent =
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
   | { type: "brief"; repo: string; number: number; cached: boolean }
   | { type: "suggest"; action: BriefActionId }
+  | { type: "shots"; repoId: string; pr: number; sha12: string; shots: ShotRef[] }
   | { type: "error"; code: string };
+
+/** One preview screenshot under a briefing: its route (shown as plain text) and the file the app's shot route serves. */
+export interface ShotRef {
+  route: string;
+  vp: "mobile" | "desktop";
+  file: string;
+  targeted: boolean;
+}
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 const str = (x: unknown, max: number): x is string => typeof x === "string" && x.length <= max;
@@ -32,6 +41,33 @@ export const FILES_ONLY_MESSAGE = "Here are some files.";
 /** A saved confirm card's outcome (history only). */
 const CONFIRM_STATES = ["pending", "approved", "declined", "expired"] as const;
 export type ConfirmState = (typeof CONFIRM_STATES)[number];
+
+const SHOT_ROUTE = /^\/[A-Za-z0-9/_.~-]{0,100}$/;
+const SHOT_FILE = /^(desktop|mobile)-[A-Za-z0-9-]{1,120}\.png$/;
+export const MAX_SHOTS = 4;
+
+/**
+ * A briefing's screenshots, every field checked: they become an `<img src>` on this origin's shot route, so only
+ * values that make exactly `/api/ghost/shot/<digits>/<digits>/<12 hex>/<plain png name>` pass; one bad entry drops all.
+ */
+function parseShots(v: Record<string, unknown>): ChatEvent | null {
+  if (typeof v.repoId !== "string" || !/^[1-9][0-9]{0,19}$/.test(v.repoId)) return null;
+  if (typeof v.pr !== "number" || !Number.isInteger(v.pr) || v.pr < 1 || v.pr > 9_999_999) return null;
+  if (typeof v.sha12 !== "string" || !/^[0-9a-f]{12}$/.test(v.sha12)) return null;
+  if (!Array.isArray(v.shots) || v.shots.length < 1 || v.shots.length > MAX_SHOTS) return null;
+  const shots: ShotRef[] = [];
+  for (const s of v.shots) {
+    if (!isObject(s) || typeof s.route !== "string" || !SHOT_ROUTE.test(s.route) || s.route.includes("..") || s.route.includes("//")) return null;
+    if ((s.vp !== "mobile" && s.vp !== "desktop") || typeof s.file !== "string" || !SHOT_FILE.test(s.file) || !s.file.startsWith(`${s.vp}-`)) return null;
+    shots.push({ route: s.route, vp: s.vp, file: s.file, targeted: s.targeted === true });
+  }
+  return { type: "shots", repoId: v.repoId, pr: v.pr, sha12: v.sha12, shots };
+}
+
+/** Where the app's Worker serves one screenshot (same origin, so the CSP's img-src 'self' allows it). */
+export function shotUrl(set: { repoId: string; pr: number; sha12: string }, shot: ShotRef): string {
+  return `/api/ghost/shot/${set.repoId}/${set.pr}/${set.sha12}/${shot.file}`;
+}
 
 /** One event, or null when it isn't one this screen knows (ignored). */
 export function parseChatEvent(v: unknown): ChatEvent | null {
@@ -67,6 +103,8 @@ export function parseChatEvent(v: unknown): ChatEvent | null {
     case "suggest":
       // Only an id the app knows; whether it is highlighted is up to the buttons the app itself offers.
       return isBriefAction(v.action) ? { type: "suggest", action: v.action } : null;
+    case "shots":
+      return parseShots(v);
     case "error":
       return str(v.code, 40) ? { type: "error", code: v.code } : null;
     default:

@@ -6,7 +6,7 @@ import { DEFAULT_LIMITS } from "../src/config.js";
 import { Budget } from "../src/budget.js";
 import { MemoryStore } from "../src/gcp.js";
 import type { CallOutcome } from "../src/grant.js";
-import { Harness, type ChatEvent } from "../src/harness.js";
+import { Harness, type ChatEvent, type HarnessDeps } from "../src/harness.js";
 import { silentLogger } from "../src/log.js";
 import { Memory } from "../src/memory.js";
 
@@ -167,7 +167,7 @@ export const REPOS: GhostRepo[] = [
   { name: "owner/other-private", id: "303", visibility: "private" },
 ];
 
-export function setup(brain: Brain, o: { answer?: (name: string, args: Record<string, unknown>) => CallOutcome; limits?: Partial<typeof DEFAULT_LIMITS>; connectors?: Partial<Record<"cloudflare" | "gcp" | "sentry" | "posthog", "off" | "read">>; store?: MemoryStore; clock?: { t: number } } = {}) {
+export function setup(brain: Brain, o: { answer?: (name: string, args: Record<string, unknown>) => CallOutcome; limits?: Partial<typeof DEFAULT_LIMITS>; connectors?: Partial<Record<"cloudflare" | "gcp" | "sentry" | "posthog", "off" | "read">>; store?: MemoryStore; clock?: { t: number }; shots?: HarnessDeps["shots"] } = {}) {
   const clock = o.clock ?? { t: Date.parse("2026-12-03T12:00:00Z") };
   const now = () => clock.t;
   const store = o.store ?? new MemoryStore();
@@ -185,6 +185,7 @@ export function setup(brain: Brain, o: { answer?: (name: string, args: Record<st
     memory: new Memory(store, now),
     conversations,
     attachments,
+    ...(o.shots ? { shots: o.shots } : {}),
     log: silentLogger,
     now,
   });

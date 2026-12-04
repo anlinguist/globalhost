@@ -65,7 +65,7 @@ Each is outward-facing; none is done by an agent.
    digest-pinned name. Set `ghost.image` to it (`…/globalhost-images/ghost@sha256:…`) by PR, then `pulumi up`. Note the
    output `ghostServiceUrl`.
 6. **App Worker.** In `packages/app/wrangler.jsonc` set `GHOST_BACKEND_URL` to `ghostServiceUrl` and `GHOST_CHAT` to
-   `"on"`, by PR; then `pnpm build` and `npx wrangler@4.162.0 deploy` from `packages/app`.
+   `"on"`, and `GHOST_SHOT_BUCKETS` to the `ghostShotBuckets` output, by PR; then `pnpm build` and `npx wrangler@4.162.0 deploy` from `packages/app`.
 7. **Connect.** Open G.Host, tap **Chat** in the header, then **Connect G.Host**, and approve with the passkey on
    `mcp.globalhost.ai`.
 
@@ -89,5 +89,6 @@ Environment variables, set by Pulumi (`infra/factory/src/ghost.ts`) and checked 
 `GHOST_PROJECT`, `GHOST_GRANT_SECRET`, `GHOST_KMS_KEY`, `GHOST_CONTROL_BUCKET`, `GHOST_DAILY_USD`, `GHOST_REPOS`,
 `GHOST_CONNECTORS`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`,
 `ANTHROPIC_WORKSPACE_ID`; optional caps `GHOST_SESSION_USD`, `GHOST_SESSION_MAX_TURNS`, `GHOST_SESSION_MAX_TOKENS`,
-`GHOST_IDLE_MINUTES`, `GHOST_TOOL_CALLS_PER_TURN`, `GHOST_TURN_SECONDS`, `GHOST_MAX_CONVERSATIONS`, `GHOST_MODEL`.
+`GHOST_IDLE_MINUTES`, `GHOST_TOOL_CALLS_PER_TURN`, `GHOST_TURN_SECONDS`, `GHOST_MAX_CONVERSATIONS`, `GHOST_MODEL`;
+`GHOST_PREVIEW_BUCKETS` (repo id to preview bucket, JSON, from Pulumi; screenshots in briefings).
 None of them is a secret.

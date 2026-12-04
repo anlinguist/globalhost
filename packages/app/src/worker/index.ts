@@ -10,6 +10,7 @@
 //   GET  /api/push/key          whether push is on, and the VAPID public key (from the MCP server, ADR-0031)
 //   POST /api/push/subscribe    relays this device's push subscription to the MCP server with the grant
 //   POST /api/push/unsubscribe  relays forgetting this device
+//   GET  /api/ghost/shot/<repo-id>/<pr>/<sha12>/<file>  a briefing's preview screenshot (src/worker/shots.ts)
 //   GET  anything else   the static shell (Workers assets), with the strict headers
 //
 // Push notifications (ADR-0031 §6): the MCP Worker sends them and keeps the devices; this Worker only relays the owner's
@@ -28,7 +29,8 @@ import {
   type SessionInfo,
   type StorageLike,
 } from "./grant.js";
-import { GHOST_PREFIX, proxyGhost } from "./ghost-proxy.js";
+import { GHOST_PREFIX, ghostBackend, proxyGhost } from "./ghost-proxy.js";
+import { SHOT_PREFIX, serveShot } from "./shots.js";
 import { json, page, withSecurityHeaders } from "./headers.js";
 import { defaultLog, getCookie, randomToken, readBody, sha256b64url, type FetchLike, type LogEntry } from "./util.js";
 
@@ -319,6 +321,8 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       return pushResponse(await state<PushOutcome>(env, { op: "push", push: "unsubscribe", body: { endpoint: parsed.data.endpoint } }), "unsubscribe");
     }
   }
+  // A briefing's preview screenshot, from the product's screenshot bucket (only while G.Host chat is on).
+  if (path.startsWith(SHOT_PREFIX)) return ghostBackend(env) ? serveShot(req, url, env, deps.fetch) : notFound();
   // G.Host chat (ADR-0024): forwarded to globalhost-ghost when GHOST_CHAT is on; 404 otherwise.
   if (path.startsWith(GHOST_PREFIX)) return proxyGhost(req, url, env, deps.fetch);
   if (path.startsWith("/api/") || path.startsWith("/oauth/")) return notFound();

@@ -18,6 +18,7 @@
 import { MCP_AUTHORIZE } from "./api.js";
 import { formatSize, shortName } from "./attachments.js";
 import { assistantText, argList, toolResult } from "./chat-blocks.js";
+import { shotStrip } from "./shot-strip.js";
 import { FALLBACK_DEFAULT, FALLBACK_REASON, type BriefActionId } from "./briefing.js";
 import {
   canSend,
@@ -31,6 +32,7 @@ import {
   serialRunner,
   SUGGESTIONS,
   suggestionOf,
+  shotUrl,
   takeFrames,
   toolLine,
   type AttachmentMeta,
@@ -38,6 +40,7 @@ import {
   type HistoryItem,
 } from "./chat-model.js";
 import { Composer, KIND_LABEL, type Attached } from "./composer.js";
+import { Sheet } from "./sheet.js";
 import { attachmentUrl, getConversation, ghostSession, post } from "./ghost-api.js";
 import { icon } from "./icons.js";
 import { findConfirmLink } from "./links.js";
@@ -414,6 +417,9 @@ function handle(e: ChatEvent, live = true): void {
       // Only remembered: the buttons are the app's, drawn once the turn ends; the highlight applies only to one of them.
       if (live) turnSuggest = e.action;
       return;
+    case "shots":
+      // Under the briefing's text: the preview screenshots the backend picked (from trusted state, never from text).
+      return append(shotRow(e), false);
     case "done":
       // The turn's cost is the backend's to count; the screen doesn't show it (Settings will, later).
       return;
@@ -424,6 +430,62 @@ function handle(e: ChatEvent, live = true): void {
       if (e.code === "awaiting_confirmation" && conversation) return void recoverPending(conversation);
       return showError(e.code);
   }
+}
+
+// ---- preview screenshots under a briefing ------------------------------------------------------------------------------
+// A row of thumbnails, each labelled with its route as plain text; a tap opens the viewer sheet. The images come from the
+// app Worker's shot route (same origin), which checks every part of the path and that the bytes are a PNG.
+
+type ShotSet = Extract<ChatEvent, { type: "shots" }>;
+
+let viewer: Sheet | null = null;
+function viewerSheet(): Sheet | null {
+  const d = document.getElementById("viewer");
+  if (!(d instanceof HTMLDialogElement)) return null;
+  viewer ??= new Sheet(d);
+  return viewer;
+}
+
+/** The full-size viewer: the route as its title, the image at full width (scrolls when tall), back and forth. */
+function openShot(set: ShotSet, index: number): void {
+  const sheet = viewerSheet();
+  const shot = set.shots[index];
+  if (!sheet || !shot) return;
+  const frame = el("div", "sheet-content viewer-frame");
+  const head = el("div", "sheet-head");
+  const bar = el("div", "sheet-bar");
+  const count = el("div", "sheet-bar-start viewer-count", set.shots.length > 1 ? `${index + 1} of ${set.shots.length}` : "");
+  const title = el("h2", "sheet-title viewer-title", shot.route);
+  bar.append(count, title, button("Done", () => sheet.close(), "sheet-done"));
+  head.append(el("div", "grabber"), bar);
+  const img = el("img", "viewer-img");
+  img.src = shotUrl(set, shot);
+  img.alt = `Preview screenshot of ${shot.route}`;
+  img.decoding = "async";
+  const note = el("p", "viewer-note muted", `${shot.vp === "mobile" ? "Phone" : "Desktop"} · commit ${set.sha12}${shot.targeted ? " · a page this change affects" : ""}`);
+  frame.append(head, img, note);
+  if (set.shots.length > 1) {
+    const nav = el("div", "sheet-actions viewer-nav");
+    const prev = button("Previous", () => openShot(set, index - 1), "btn quiet");
+    const next = button("Next", () => openShot(set, index + 1), "btn quiet");
+    prev.disabled = index === 0;
+    next.disabled = index === set.shots.length - 1;
+    nav.append(prev, next);
+    frame.append(nav);
+  }
+  sheet.show(frame, `Screenshot: ${shot.route}`);
+}
+
+function shotRow(set: ShotSet): HTMLElement {
+  const box = asNode(shotStrip(mdoc, set, (i) => openShot(set, i)));
+  // An image that isn't there (an expired object): its tile goes, and the strip with the last one.
+  for (const img of box.querySelectorAll("img")) {
+    img.addEventListener("error", () => {
+      img.closest(".shot-item")?.remove();
+      if (!box.querySelector(".shot-item")) box.remove();
+    });
+  }
+  return box;
 }
 
 function connectButton(label: string, cls = "btn primary"): HTMLButtonElement {

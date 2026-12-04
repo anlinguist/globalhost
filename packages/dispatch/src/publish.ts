@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { evaluatePathPolicy, pathPolicyAllows, type FactoryConfig, type RunProvenance } from "@globalhost/core";
-import { inspectResultBundle, type RepoBundle, type RunRecord } from "@globalhost/runner";
+import { MAX_TARGET_ROUTES, inspectResultBundle, isTargetRoute, type RepoBundle, type RunRecord } from "@globalhost/runner";
 import { z } from "zod";
 import { UnsafeCommitError, neutralizeClosingKeywords, rewriteClosingKeywords } from "./closing-keywords.js";
 import { GitHubClient, GitHubError, PullSchema, marker, type Pull } from "./github.js";
@@ -228,7 +228,10 @@ async function publishBuild(ctx: PublishContext): Promise<PublishResult> {
       headSha = (await exec("git", ["rev-parse", RESULT_REF], { cwd: ctx.base.bareDir })).stdout.trim();
       ctx.log(`rewrote closing keywords in ${rewritten} commit message(s)`);
     }
-    await pushBranch(ctx.base.bareDir, ctx.remoteUrl ?? `https://github.com/${repo}.git`, branch, ctx.pushToken);
+    // Best-effort, and before the push: the preview run it starts reads the routes line. A failure costs only the
+    // targeted screenshots.
+    await syncRoutesMarker(ctx, branch, record.report?.targetRoutes).catch(() => ctx.log("couldn't update the PR's routes line"));
+    await pushBranch(ctx.base.bareDir,ctx.remoteUrl ?? `https://github.com/${repo}.git`, branch, ctx.pushToken);
   } catch (err) {
     const what = err instanceof UnsafeCommitError ? `**Nothing was pushed to \`${branch}\`:**` : `**Push to \`${branch}\` failed:**`;
     await comment(gh, repo, ctx.pullRequest ?? issue, runReport(record, ["", `${what} ${asPostable((err as Error).message, 500)}`]));
@@ -258,17 +261,34 @@ async function getPull(gh: GitHubClient, repo: string, n: number): Promise<Pull>
  * The factory PR's description. No closing keyword (`Closes #n` would close the issue at merge, before the
  * deploy): `globalhost dispatch observe` closes it once the merge commit's prod build succeeds.
  */
-export function pullRequestBody(issue: number): string {
-  return [
-    `Refs #${issue}. The factory closes the issue once this merge deploys.`,
-    "",
-    "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR.",
-    "",
-    "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0034); below L3 it only records what it would have done.",
-  ].join("\n");
+export function pullRequestBody(issue: number, routes: readonly string[] = []): string {
+  return withRoutesMarker(
+    [
+      `Refs #${issue}. The factory closes the issue once this merge deploys.`,
+      "",
+      "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR.",
+      "",
+      "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0034); below L3 it only records what it would have done.",
+    ].join("\n"),
+    routes,
+  );
 }
 
-async function findOrCreatePull(ctx: PublishContext, branch: string): Promise<Pull> {
+const ROUTES_LINE = /^<!-- globalhost-routes: [^\n]*-->[ \t]*\r?$\n?/gm;
+
+/**
+ * The hidden line naming the routes the builder said its change affects, which the product's preview workflow
+ * screenshots in addition to factory.yaml's (it reads the line only on a PR the factory bot opened, and checks every
+ * route again). Only routes that pass `isTargetRoute` are written, at most six; any earlier line is replaced, and an
+ * empty list removes it. The rest of the body (the owner may have edited it) is kept.
+ */
+export function withRoutesMarker(body: string, routes: readonly string[]): string {
+  const ok = [...new Set(routes.filter(isTargetRoute))].slice(0, MAX_TARGET_ROUTES);
+  const rest = body.replace(ROUTES_LINE, "").replace(/\s+$/, "");
+  return ok.length ? `${rest}\n\n<!-- globalhost-routes: ${ok.join(",")} -->` : rest;
+}
+
+async function openPull(ctx: PublishContext, branch: string): Promise<Pull | undefined> {
   const owner = ctx.repo.split("/")[0]!;
   const open = await ctx.gh.request(
     "GET",
@@ -276,8 +296,27 @@ async function findOrCreatePull(ctx: PublishContext, branch: string): Promise<Pu
     undefined,
     z.array(PullSchema),
   );
-  if (open[0]) return open[0];
-  const body = pullRequestBody(ctx.issue);
+  return open[0];
+}
+
+/**
+ * Before a push to an existing PR: its body's routes line follows the new report, so the preview run the push starts
+ * reads this round's routes. A report without `targetRoutes` leaves the line as it was.
+ */
+async function syncRoutesMarker(ctx: PublishContext, branch: string, routes: readonly string[] | undefined): Promise<void> {
+  if (routes === undefined) return;
+  const found = ctx.pullRequest ? await getPull(ctx.gh, ctx.repo, ctx.pullRequest) : await openPull(ctx, branch);
+  if (!found) return;
+  const pull = ctx.pullRequest ? found : await getPull(ctx.gh, ctx.repo, found.number);
+  const body = pull.body ?? "";
+  const next = withRoutesMarker(body, routes);
+  if (next !== body.replace(/\s+$/, "")) await ctx.gh.request("PATCH", `/repos/${ctx.repo}/pulls/${pull.number}`, { body: next });
+}
+
+async function findOrCreatePull(ctx: PublishContext, branch: string): Promise<Pull> {
+  const open = await openPull(ctx, branch);
+  if (open) return open;
+  const body = pullRequestBody(ctx.issue, ctx.record.report?.targetRoutes ?? []);
   return ctx.gh.request(
     "POST",
     `/repos/${ctx.repo}/pulls`,

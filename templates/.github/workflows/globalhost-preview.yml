@@ -9,10 +9,15 @@
 # from main's copy of it, so no PR can change what runs with these credentials. It never checks out or runs PR
 # code: it loads the image globalhost-preview-build.yml built.
 # - resolve:     the build succeeded for a same-repo PR into main, by the owner or the factory bot; main's
-#                factory.yaml enables previews and doesn't name the prod project.
-# - deploy:      push, deploy the `app` container (the access-guard sidecar stays), allow the owner and guest hosts
+#                factory.yaml enables previews and doesn't name the prod project. Routes: main's factory.yaml
+#                `routes`, plus (only on a PR the factory bot opened) the routes the builder said its change affects,
+#                from the publisher's `<!-- globalhost-routes: … -->` line in the PR body, checked again here.
+# - deploy:     push, deploy the `app` container (the access-guard sidecar stays), allow the owner and guest hosts
 #                for sign-in.
-# - screenshots: main's routes through Access with a pinned Playwright from main; comment on the PR.
+# - screenshots: those routes through Access with a pinned Playwright from main; the PNGs and a checked results.json
+#                go to the screenshot bucket (G.Host's briefings read them, ADR-0024).
+# - comment:     a fresh preview comment for each new head (the bot's previous one is deleted), so it sits with the
+#                latest activity instead of at the top of the thread.
 # - teardown:    on close, remove the tag and both authorized domains. The factory's nightly cleanup removes any
 #                a failed teardown left (packages/dispatch, ADR-0020).
 name: globalhost-preview
@@ -40,6 +45,8 @@ env:
   BUCKET: example-dev-previews
   DEPLOYER: preview-deployer@example-dev.iam.gserviceaccount.com
   SCREENSHOTTER: preview-screenshots@example-dev.iam.gserviceaccount.com
+  # The factory App's bot user (the second of the factory's Pulumi previewActorIds): only its PRs' route lines count.
+  FACTORY_BOT_ID: "350478808"
 
 jobs:
   resolve:
@@ -61,6 +68,7 @@ jobs:
       pr: ${{ steps.pr.outputs.pr }}
       sha: ${{ steps.pr.outputs.sha }}
       routes: ${{ steps.config.outputs.routes }}
+      targeted: ${{ steps.targeted.outputs.targeted }}
     steps:
       - id: pr
         name: Find the PR this build was for
@@ -70,12 +78,39 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          # The open PR into main whose head is exactly the commit that was built.
-          pr="$(gh api "repos/${REPO}/pulls?state=open&base=main&per_page=100" --paginate \
-            | jq -r --arg sha "$HEAD_SHA" --arg ref "$HEAD_BRANCH" --arg repo "$REPO" \
-              '.[] | select(.head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo) | .number' | head -1)"
+          # The open PR into main whose head is exactly the commit that was built. Its author and body go to a file
+          # for the next step, never into a command line or an output.
+          gh api "repos/${REPO}/pulls?state=open&base=main&per_page=100" --paginate \
+            | jq -c --arg sha "$HEAD_SHA" --arg ref "$HEAD_BRANCH" --arg repo "$REPO" \
+              '.[] | select(.head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo) | {number, author: (.user.id | tostring), body: (.body // "")}' \
+            | head -1 > "$RUNNER_TEMP/pr.json"
+          pr="$(jq -r '.number // empty' "$RUNNER_TEMP/pr.json" 2>/dev/null || true)"
           if ! [[ "$pr" =~ ^[1-9][0-9]{0,6}$ ]]; then echo "::notice::no open PR into main at ${HEAD_SHA}"; exit 0; fi
           { echo "pr=$pr"; echo "sha=$HEAD_SHA"; } >> "$GITHUB_OUTPUT"
+      - id: targeted
+        name: Read the builder's targeted routes
+        if: steps.pr.outputs.pr != ''
+        run: |
+          # Only on a PR the factory bot opened: there the line was written by the publisher (trusted code) from the
+          # builder's report, after its own checks. Each route is checked again: a plain path of at most 101
+          # characters, no `..`, no `//`; at most 6, duplicates dropped. Anything else is ignored, not an error.
+          targeted=""
+          if [ "$(jq -r '.author' "$RUNNER_TEMP/pr.json")" = "$FACTORY_BOT_ID" ]; then
+            line="$(jq -r '.body' "$RUNNER_TEMP/pr.json" | tr -d '\r' | grep -m1 -E '^<!-- globalhost-routes: [^>]+ -->$' || true)"
+            [ "${#line}" -le 800 ] || line=""
+            line="${line#<!-- globalhost-routes: }"
+            line="${line% -->}"
+            n=0
+            IFS=',' read -r -a parts <<< "$line"
+            for r in "${parts[@]}"; do
+              [ "$n" -lt 6 ] || break
+              if [[ "$r" =~ ^/[A-Za-z0-9/_.~-]{0,100}$ ]] && [[ "$r" != *..* ]] && [[ "$r" != *//* ]] && [[ ",${targeted}," != *",${r},"* ]]; then
+                targeted="${targeted:+${targeted},}${r}"
+                n=$((n + 1))
+              fi
+            done
+          fi
+          echo "targeted=${targeted}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.pr.outputs.pr != ''
         with:
@@ -86,6 +121,8 @@ jobs:
       - id: config
         name: Check main's factory.yaml allows previews
         if: steps.pr.outputs.pr != ''
+        env:
+          TARGETED: ${{ steps.targeted.outputs.targeted }}
         run: |
           # Not `// true`: the alternative operator treats an explicit false as missing.
           enabled="$(yq -r '.parts.web.preview.enabled' factory.yaml)"
@@ -102,7 +139,14 @@ jobs:
           fi
           routes="$(yq -r '.parts.web.config.routes // ["/"] | join(",")' factory.yaml)"
           if ! [[ "$routes" =~ ^/[A-Za-z0-9/_,.~-]*$ ]]; then echo "::error::routes must be plain paths"; exit 1; fi
-          { echo "enabled=true"; echo "routes=$routes"; } >> "$GITHUB_OUTPUT"
+          # The builder's routes first, then main's, without duplicates, at most 10 in all.
+          all=""; n=0
+          IFS=',' read -r -a parts <<< "${TARGETED:+${TARGETED},}${routes}"
+          for r in "${parts[@]}"; do
+            [ "$n" -lt 10 ] || break
+            if [ -n "$r" ] && [[ ",${all}," != *",${r},"* ]]; then all="${all:+${all},}${r}"; n=$((n + 1)); fi
+          done
+          { echo "enabled=true"; echo "routes=$all"; } >> "$GITHUB_OUTPUT"
 
   deploy:
     name: deploy
@@ -197,6 +241,7 @@ jobs:
       PR: ${{ needs.resolve.outputs.pr }}
       SHA: ${{ needs.resolve.outputs.sha }}
       ROUTES: ${{ needs.resolve.outputs.routes }}
+      TARGETED: ${{ needs.resolve.outputs.targeted }}
     steps:
       # Before auth: checkout cleans the workspace, which holds the credentials file. Main's copy, never the PR's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,7 +256,7 @@ jobs:
           workload_identity_provider: ${{ vars.GLOBALHOST_PREVIEW_WIF_PROVIDER }}
           service_account: ${{ env.SCREENSHOTTER }}
           token_format: access_token
-      - name: Screenshot main's routes through Access
+      - name: Screenshot the routes through Access
         working-directory: tools/.github/preview-tools
         env:
           TOKEN: ${{ steps.auth.outputs.access_token }}
@@ -236,12 +281,24 @@ jobs:
           # token minted before it ran.
           rm -f "$CREDS"
           env -i PATH="$PATH" HOME="$HOME" HOST="$host" ROUTES="$ROUTES" CF_ID="$id" CF_SECRET="$secret" \
-            node shoot.mjs > "$RUNNER_TEMP/results.json"
+            node shoot.mjs > "$RUNNER_TEMP/raw-results.json"
+          # The browser ran PR code, so its list is checked before anything reads it: the shape, each route one this job
+          # was asked to shoot, a plain PNG name for its viewport, and whether the builder named the route.
+          jq -c --arg routes ",${ROUTES}," --arg targeted ",${TARGETED}," '[(if type == "array" then .[] else empty end)
+            | select(type == "object" and (.vp == "desktop" or .vp == "mobile") and (.route | type) == "string" and (.file | type) == "string")
+            | select(.route as $r | .vp as $v | ($routes | contains("," + $r + ",")) and (.file | test("^(desktop|mobile)-[A-Za-z0-9-]{1,120}[.]png$")) and (.file | startswith($v + "-")))
+            | {route, vp, status: (if (.status | type) == "number" then .status else 0 end), file, targeted: (.route as $r | $targeted | contains("," + $r + ","))}][:40]' \
+            "$RUNNER_TEMP/raw-results.json" > "$RUNNER_TEMP/results.json" || echo '[]' > "$RUNNER_TEMP/results.json"
+          up() {
+            curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: $2" --data-binary "@$1" \
+              "https://storage.googleapis.com/upload/storage/v1/b/${BUCKET}/o?uploadType=media&name=pr-${PR}/${SHA::12}/$(basename "$1")" > /dev/null || true
+          }
           for f in shots/*.png; do
             [ -e "$f" ] || continue
-            curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: image/png" --data-binary "@$f" \
-              "https://storage.googleapis.com/upload/storage/v1/b/${BUCKET}/o?uploadType=media&name=pr-${PR}/${SHA::12}/$(basename "$f")" > /dev/null || true
+            up "$f" image/png
           done
+          # Last, so a reader that finds it finds the images too.
+          up "$RUNNER_TEMP/results.json" application/json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-results
@@ -253,8 +310,12 @@ jobs:
     needs: [resolve, screenshots]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # One comment change at a time per PR; a run for a head the PR has moved past then posts nothing.
+    concurrency:
+      group: globalhost-preview-comment-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
     permissions:
-      pull-requests: write # the preview comment
+      pull-requests: write # post the preview comment and delete the bot's previous one
     env:
       PR: ${{ needs.resolve.outputs.pr }}
       SHA: ${{ needs.resolve.outputs.sha }}
@@ -278,17 +339,25 @@ jobs:
             echo
             echo "| Route | Status | Desktop | Mobile |"
             echo "|---|---|---|---|"
-            jq -r --arg b "$base" 'group_by(.route)[] | (map({(.vp): .}) | add) as $v |
-              "| `\($v.desktop.route)` | \($v.desktop.status) / \($v.mobile.status) | <img src=\"\($b)/\($v.desktop.file)\" width=\"360\"> | <img src=\"\($b)/\($v.mobile.file)\" width=\"160\"> |"' \
+            # Routes the builder said this change affects come first, marked.
+            jq -r --arg b "$base" 'group_by(.route) | sort_by(if .[0].targeted then 0 else 1 end)[] | (map({(.vp): .}) | add) as $v |
+              "| `\($v.desktop.route)`\(if $v.desktop.targeted then " (this change)" else "" end) | \($v.desktop.status) / \($v.mobile.status) | <img src=\"\($b)/\($v.desktop.file)\" width=\"360\"> | <img src=\"\($b)/\($v.mobile.file)\" width=\"160\"> |"' \
               "$RUNNER_TEMP/results.json"
           } > "$RUNNER_TEMP/body.md"
-          existing="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- globalhost-preview -->")))][0].id // empty')"
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F "body=@${RUNNER_TEMP}/body.md" > /dev/null
-          else
-            gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F "body=@${RUNNER_TEMP}/body.md" > /dev/null
-          fi
+          # A run for a head the PR has since moved past posts nothing: the newer head's run will.
+          head="$(gh api "repos/${REPO}/pulls/${PR}" --jq '.head.sha')"
+          if [ "$head" != "$SHA" ]; then echo "::notice::PR #${PR} has moved past ${SHA::12}; no comment"; exit 0; fi
+          # A new comment for each head, so it sits with the latest activity; then the bot's earlier ones go.
+          new="$(gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F "body=@${RUNNER_TEMP}/body.md" --jq '.id')"
+          if ! [[ "$new" =~ ^[1-9][0-9]*$ ]]; then echo "::error::posting the preview comment failed"; exit 1; fi
+          gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))) | .id' \
+            > "$RUNNER_TEMP/old-comments"
+          while read -r old; do
+            if [[ "$old" =~ ^[1-9][0-9]*$ ]] && [ "$old" != "$new" ]; then
+              gh api -X DELETE "repos/${REPO}/issues/comments/${old}" > /dev/null || echo "::warning::couldn't delete an earlier preview comment"
+            fi
+          done < "$RUNNER_TEMP/old-comments"
 
   teardown:
     name: teardown

@@ -10,7 +10,7 @@ import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js"
 import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
-import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, type GhostPrivateConfig } from "./ghost.js";
+import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, ghostShotBuckets, type GhostPrivateConfig } from "./ghost.js";
 import { createPreviews } from "./previews.js";
 import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
@@ -637,5 +637,7 @@ export function createFactory({
     ghostServiceUrl: ghost?.url,
     ghostServiceAccount: ghost?.serviceAccount,
     ghostServiceAccountUniqueId: ghost?.serviceAccountUniqueId,
+    // The app Worker's GHOST_SHOT_BUCKETS (packages/app/wrangler.jsonc), as JSON.
+    ghostShotBuckets: JSON.stringify(ghostShotBuckets(config.previews)),
   };
 }

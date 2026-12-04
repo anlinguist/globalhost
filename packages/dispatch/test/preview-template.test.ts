@@ -166,3 +166,182 @@ describe("globalhost-preview.yml template", () => {
     });
   });
 });
+
+// ---- targeted routes (the builder's, via the publisher's PR-body line) and the fresh preview comment ------------------
+
+const FACTORY_BOT_ID = String((workflow.env as Record<string, unknown>).FACTORY_BOT_ID);
+const TARGETED = (() => {
+  const steps = workflow.jobs.resolve!.steps.filter((s) => (s as { id?: string }).id === "targeted");
+  expect(steps).toHaveLength(1);
+  return { body: steps[0]!.run!, shell: steps[0]!.shell };
+})();
+const CONFIG = script("resolve", /factory\.yaml allows previews/);
+const COMMENT = script("comment", /Comment on the PR/);
+
+/** Runs a step with GITHUB_OUTPUT and RUNNER_TEMP in the work dir; returns its outputs. */
+function runStep(step: Script, env: Record<string, string>): Record<string, string> {
+  const out = join(work, "github-output");
+  writeFileSync(out, "");
+  execFileSync("bash", [...githubBashFlags(step.shell), "-c", step.body], {
+    cwd: work,
+    env: { PATH: `${work}:${process.env.PATH}`, WORK: work, RUNNER_TEMP: work, GITHUB_OUTPUT: out, FACTORY_BOT_ID, ...env },
+    encoding: "utf8",
+  });
+  return Object.fromEntries(
+    readFileSync(out, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+  );
+}
+
+function targeted(body: string, author = FACTORY_BOT_ID): string {
+  writeFileSync(join(work, "pr.json"), JSON.stringify({ number: 58, author, body }));
+  return runStep(TARGETED, {}).targeted!;
+}
+
+const marker = (routes: string) => `Refs #12.\n\nBuilt by the globalhost builder.\n\n<!-- globalhost-routes: ${routes} -->`;
+
+describe("targeted routes", () => {
+  it("reads the publisher's line on a PR the factory bot opened", () => {
+    expect(FACTORY_BOT_ID).toMatch(/^[1-9][0-9]+$/);
+    expect(targeted(marker("/learn,/dictionary"))).toBe("/learn,/dictionary");
+    expect(targeted(marker("/learn,/dictionary").replace(/\n/g, "\r\n"))).toBe("/learn,/dictionary");
+  });
+
+  it("ignores the line on a PR anyone else opened, the owner included", () => {
+    expect(targeted(marker("/learn"), "47403803")).toBe("");
+    expect(targeted(marker("/learn"), "999")).toBe("");
+  });
+
+  it("keeps only plain paths: no traversal, other hosts, encodings or shell metacharacters", () => {
+    const hostile = ["//evil.com", "/../x", "/a/../b", "/%2e%2e", "/a?x=1", "/$(id)", "/`id`", "/a;id", "/a|b", "/a&b", "/a'b", '/a"b', "/a\\b", "/a b", "dictionary", `/${"a".repeat(101)}`];
+    expect(targeted(marker([...hostile, "/ok"].join(",")))).toBe("/ok");
+    // Nothing the line held ran: the hostile entries are only ever compared, never evaluated.
+    expect(() => readFileSync(join(work, "pwned"))).toThrow();
+    expect(targeted(marker("/$(touch pwned),/`touch pwned`"))).toBe("");
+    expect(() => readFileSync(join(work, "pwned"))).toThrow();
+  });
+
+  it("caps at six and drops duplicates", () => {
+    expect(targeted(marker("/1,/1,/2,/3,/4,/5,/6,/7,/8"))).toBe("/1,/2,/3,/4,/5,/6");
+  });
+
+  it("reads only a whole line in the publisher's form, and nothing else in the body", () => {
+    expect(targeted("text <!-- globalhost-routes: /learn -->")).toBe("");
+    expect(targeted("<!-- globalhost-routes: /learn --> trailing")).toBe("");
+    expect(targeted("no marker at all")).toBe("");
+    expect(targeted("")).toBe("");
+  });
+});
+
+/** A yq stand-in for the config step: answers its five queries from a fixed factory.yaml. */
+const FAKE_YQ = `#!/usr/bin/env bash
+case "$*" in
+  *".parts.web.preview.enabled"*) echo true ;;
+  *".environments.prod.gcpProject"*) echo example ;;
+  *".environments.dev.gcpProject"*) echo example-dev ;;
+  *"-o=json"*) echo '{}' ;;
+  *".parts.web.config.routes"*) echo "$ROUTES_YAML" ;;
+esac
+`;
+
+describe("the routes to shoot", () => {
+  const routes = (targetedRoutes: string, main: string) => {
+    writeFileSync(join(work, "yq"), FAKE_YQ);
+    chmodSync(join(work, "yq"), 0o755);
+    return runStep(CONFIG, { TARGETED: targetedRoutes, ROUTES_YAML: main, DEV_PROJECT }).routes;
+  };
+
+  it("puts the builder's routes first, then main's, without duplicates", () => {
+    expect(routes("/learn/1,/store", "/,/dictionary,/learn,/store")).toBe("/learn/1,/store,/,/dictionary,/learn");
+    expect(routes("", "/,/dictionary")).toBe("/,/dictionary");
+  });
+
+  it("shoots at most ten in all", () => {
+    expect(routes("/t1,/t2,/t3,/t4,/t5,/t6", "/,/a,/b,/c,/d,/e")!.split(",")).toEqual(["/t1", "/t2", "/t3", "/t4", "/t5", "/t6", "/", "/a", "/b", "/c"]);
+  });
+});
+
+describe("the results.json the bucket gets", () => {
+  // The screenshot step's own jq filter, run on what a browser that ran PR code might print.
+  const shoot = script("screenshots", /Screenshot the routes/).body;
+  const filter = /jq -c --arg routes ",\$\{ROUTES\}," --arg targeted ",\$\{TARGETED\}," '([\s\S]*?)' \\\n/.exec(shoot)?.[1];
+  const check = (raw: unknown, routes: string, targetedRoutes: string) => {
+    writeFileSync(join(work, "raw.json"), JSON.stringify(raw));
+    return JSON.parse(execFileSync("jq", ["-c", "--arg", "routes", `,${routes},`, "--arg", "targeted", `,${targetedRoutes},`, filter!, join(work, "raw.json")], { encoding: "utf8" }));
+  };
+
+  it("keeps entries for asked routes with a plain PNG name for their viewport, and marks the builder's", () => {
+    expect(filter).toBeDefined();
+    const out = check(
+      [
+        { vp: "mobile", route: "/learn", status: 200, file: "mobile-learn.png" },
+        { vp: "desktop", route: "/", status: 200, file: "desktop-home.png", extra: "dropped" },
+        { vp: "mobile", route: "/evil", status: 200, file: "mobile-evil.png" },
+        { vp: "mobile", route: "/", status: 200, file: "../../x.png" },
+        { vp: "mobile", route: "/", status: 200, file: "desktop-home.png" },
+        { vp: "tablet", route: "/", status: 200, file: "tablet-home.png" },
+        { vp: "mobile", route: "/", status: "200", file: "mobile-home.png" },
+        "junk",
+      ],
+      "/learn,/",
+      "/learn",
+    );
+    expect(out).toEqual([
+      { route: "/learn", vp: "mobile", status: 200, file: "mobile-learn.png", targeted: true },
+      { route: "/", vp: "desktop", status: 200, file: "desktop-home.png", targeted: false },
+      { route: "/", vp: "mobile", status: 0, file: "mobile-home.png", targeted: false },
+    ]);
+  });
+});
+
+/** A gh stand-in: the PR's head, a POST that returns id 900, the bot's comments, and a log of every call. */
+const FAKE_GH = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$WORK/gh-calls"
+case "$*" in
+  *"-X POST"*) echo 900 ;;
+  *"-X DELETE"*) : ;;
+  *"/pulls/"*) echo "$PR_HEAD" ;;
+  *"/comments --paginate"*) printf '%s\\n' 700 900 701 ;;
+esac
+`;
+
+describe("the preview comment", () => {
+  const SHA = "a".repeat(40);
+  function comment(head: string): string[] {
+    writeFileSync(join(work, "gh"), FAKE_GH);
+    chmodSync(join(work, "gh"), 0o755);
+    writeFileSync(join(work, "gh-calls"), "");
+    writeFileSync(
+      join(work, "results.json"),
+      JSON.stringify([
+        { route: "/", vp: "desktop", status: 200, file: "desktop-home.png", targeted: false },
+        { route: "/", vp: "mobile", status: 200, file: "mobile-home.png", targeted: false },
+        { route: "/learn", vp: "desktop", status: 200, file: "desktop-learn.png", targeted: true },
+        { route: "/learn", vp: "mobile", status: 200, file: "mobile-learn.png", targeted: true },
+      ]),
+    );
+    runStep(COMMENT, { PR: "58", SHA, PR_HEAD: head, REPO: "o/r", GH_TOKEN: "t", BUCKET: "example-dev-previews", HOST_PREFIX, ZONE });
+    return readFileSync(join(work, "gh-calls"), "utf8").trim().split("\n");
+  }
+
+  it("posts a new comment, then deletes the bot's earlier ones (never the new one)", () => {
+    const calls = comment(SHA);
+    expect(calls.findIndex((c) => c.includes("-X POST"))).toBeLessThan(calls.findIndex((c) => c.includes("-X DELETE")));
+    expect(calls.filter((c) => c.includes("-X DELETE"))).toEqual(["api -X DELETE repos/o/r/issues/comments/700", "api -X DELETE repos/o/r/issues/comments/701"]);
+    expect(calls.some((c) => c.includes("PATCH"))).toBe(false);
+    // Only the bot's own marked comments are listed for deletion.
+    expect(calls.find((c) => c.includes("--paginate"))).toContain('.user.login == "github-actions[bot]" and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))');
+    const body = readFileSync(join(work, "body.md"), "utf8");
+    expect(body.startsWith("<!-- globalhost-preview -->")).toBe(true);
+    // The builder's route first, marked.
+    expect(body.indexOf("`/learn` (this change)")).toBeGreaterThan(0);
+    expect(body.indexOf("`/learn` (this change)")).toBeLessThan(body.indexOf("`/` |"));
+  });
+
+  it("posts nothing when the PR has moved past this head", () => {
+    const calls = comment("b".repeat(40));
+    expect(calls.some((c) => c.includes("-X POST") || c.includes("-X DELETE"))).toBe(false);
+  });
+});

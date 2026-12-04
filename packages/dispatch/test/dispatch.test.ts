@@ -409,7 +409,44 @@ describe("publish", () => {
     expect([...cloud.labels.get(12)!]).toEqual(["factory:in-review"]);
   });
 
-  it.each([".github/workflows/evil.yml", "factory.yaml", "CODEOWNERS", ".GitHub/workflows/x.yml", ".env", ".env.production", ".ENV.local", "sub/.env", "apps/web/sub/.env.local", ".env.example", ".envrc", "sub/.env.d/x"])(
+  it("writes the builder's target routes into the new PR's body as one hidden line", async () => {
+    const fx0 = gitFixture();
+    const base = record(fx0).report!;
+    const { cloud } = await publishWith({ "button.css": ".b { color: blue }\n" }, { report: { ...base, targetRoutes: ["/learn", "/"] } });
+    const body = (cloud.pulls[0] as unknown as { body: string }).body;
+    expect(body.match(/^<!-- globalhost-routes: .* -->$/gm)).toEqual(["<!-- globalhost-routes: /learn,/ -->"]);
+  });
+
+  it("updates an existing PR's routes line before pushing, keeping the rest of its body", async () => {
+    const fx = gitFixture();
+    const cloud = new FakeCloud();
+    const owner = REPO.split("/")[0]!;
+    const pr = { number: 30, state: "open", head: { ref: "factory/issue-12", repo: { full_name: REPO } }, base: { ref: "main" }, html_url: "https://x" };
+    cloud.routes.set(`GET /repos/${REPO}/pulls/30`, { ...pr, body: "Refs #12.\n\nOwner's note.\n\n<!-- globalhost-routes: /old -->" });
+    cloud.routes.set(`GET /repos/${REPO}/pulls?state=open&head=${encodeURIComponent(`${owner}:factory/issue-12`)}`, [pr]);
+    cloud.routes.set(`PATCH /repos/${REPO}/pulls/30`, pr);
+    const outDir = mkdtempSync(join(tmpdir(), "out-"));
+    fx.resultBundle(outDir, 12, { "button.css": ".b { color: blue }\n" });
+    const r = record(fx);
+    await publish({
+      gh: new GitHubClient("app-token", cloud.fetch),
+      pushToken: "app-token",
+      repo: REPO,
+      issue: 12,
+      issueTitle: "Make the button blue",
+      config,
+      record: { ...r, report: { ...r.report!, targetRoutes: ["/dictionary"] } },
+      outDir,
+      base: fx.baseClone(),
+      log: () => undefined,
+      remoteUrl: fx.remote,
+    });
+    const patch = cloud.calls.find((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/30`);
+    expect((patch?.body as { body: string }).body).toBe("Refs #12.\n\nOwner's note.\n\n<!-- globalhost-routes: /dictionary -->");
+    expect(cloud.pulls).toEqual([]);
+  });
+
+  it.each([".github/workflows/evil.yml", "factory.yaml","CODEOWNERS", ".GitHub/workflows/x.yml", ".env", ".env.production", ".ENV.local", "sub/.env", "apps/web/sub/.env.local", ".env.example", ".envrc", "sub/.env.d/x"])(
     "rejects a bundle touching %s and pushes nothing",
     async (path) => {
       const { fx, cloud, result } = await publishWith({ [path]: "x\n", "ok.ts": "1\n" });

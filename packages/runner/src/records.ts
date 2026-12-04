@@ -6,6 +6,21 @@ import { z } from "zod";
 // Agent-written text is clipped, not rejected: one over-long check name shouldn't fail a run that did the work.
 const text = (max: number) => z.string().transform((s) => (s.length > max ? `${s.slice(0, max - 1)}…` : s));
 
+/** One app route the builder says its change affects: a plain path, at most 101 characters, no `..`, no `//`. */
+export const TARGET_ROUTE = /^\/[A-Za-z0-9/_.~-]{0,100}$/;
+export const MAX_TARGET_ROUTES = 6;
+export const isTargetRoute = (s: unknown): s is string => typeof s === "string" && TARGET_ROUTE.test(s) && !s.includes("..") && !s.includes("//");
+
+/**
+ * `targetRoutes` in the builder's report: the routes its change affects, which the preview workflow screenshots in
+ * addition to factory.yaml's (the publisher carries them into the PR body, `routesMarker`). Agent-written, so all or
+ * nothing: one bad entry, or more than six, drops the whole list. Duplicates are dropped.
+ */
+export const TargetRoutesSchema = z
+  .array(z.string().refine(isTargetRoute))
+  .max(MAX_TARGET_ROUTES)
+  .transform((a) => [...new Set(a)]);
+
 export const AgentReportSchema = z
   .object({
     outcome: z.enum(["done", "blocked", "failed"]),
@@ -32,6 +47,8 @@ export const AgentReportSchema = z
      * report; the harness compares the raw value separately (checkToolchain) and records that it was ignored.
      */
     toolchain: ReportedToolchainSchema.optional().catch(undefined),
+    /** The app routes the change affects (builder, UI changes); an invalid list is dropped, not the report. */
+    targetRoutes: TargetRoutesSchema.optional().catch(undefined),
   })
   .strip();
 export type AgentReport = z.infer<typeof AgentReportSchema>;

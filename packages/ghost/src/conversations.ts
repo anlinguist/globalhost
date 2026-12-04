@@ -16,6 +16,7 @@ import { fenceUntrusted, maskSecrets } from "@globalhost/sanitize";
 import { ALLOWED_TYPES, ID_RE } from "./attachments.js";
 import { BRIEF_ACTIONS, MAX_OFFERED } from "./briefing.js";
 import type { ObjectStore } from "./gcp.js";
+import { isShotRoute, MAX_SHOTS, REPO_ID, SHOT_FILE } from "./shots.js";
 
 export const CONVERSATIONS_PREFIX = "ghost/conversations/";
 export const INDEX_OBJECT = `${CONVERSATIONS_PREFIX}index.json`;
@@ -63,6 +64,17 @@ export const ItemSchema = z.discriminatedUnion("type", [
   // A briefing turn started here (the app asked; no owner text), and the button Ghost recommended in it.
   z.strictObject({ type: z.literal("brief"), repo: z.string().regex(REPO_RE), number: z.number().int().min(1) }),
   z.strictObject({ type: z.literal("suggest"), action: z.enum(BRIEF_ACTIONS) }),
+  // The preview screenshots shown under a briefing: the backend picked them from trusted state (shots.ts).
+  z.strictObject({
+    type: z.literal("shots"),
+    repoId: z.string().regex(REPO_ID),
+    pr: z.number().int().min(1).max(9_999_999),
+    sha12: z.string().regex(/^[0-9a-f]{12}$/),
+    shots: z
+      .array(z.strictObject({ route: z.string().refine(isShotRoute), vp: z.enum(["mobile", "desktop"]), file: z.string().regex(SHOT_FILE), targeted: z.boolean() }))
+      .min(1)
+      .max(MAX_SHOTS),
+  }),
 ]);
 export type Item = z.infer<typeof ItemSchema>;
 
@@ -339,6 +351,8 @@ function renderItem(i: Item): string | null {
       return `(The app asked you to brief the owner on ${i.repo}#${i.number}.)`;
     case "suggest":
       return `(You suggested the ${JSON.stringify(i.action)} button.)`;
+    case "shots":
+      return `(The app showed the owner preview screenshots of ${i.shots.map((s) => s.route).join(", ")} at commit ${i.sha12}; not re-sent.)`;
     case "notice":
       return null;
   }

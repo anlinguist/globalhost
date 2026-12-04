@@ -26,6 +26,7 @@ import { readSkillFiles, type GhostAgentsApi, type GhostEvent, type MessageBlock
 import { infoOf, isImage, MAX_PDF_PAGES, pdfPages, type Attachments, type LoadedAttachment } from "./attachments.js";
 import { briefInstruction, briefKey, type BriefAction } from "./briefing.js";
 import { offeredFor } from "./offered.js";
+import { fitsModel, type LoadedShot, type PreviewShots, type Shot, type ShotSet } from "./shots.js";
 import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import { scrubItem, seedText, titleOf, type Conversations, type Item, type Summary, type Transcript } from "./conversations.js";
@@ -45,6 +46,7 @@ export type ChatEvent =
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
   | { type: "brief"; repo: string; number: number; cached: boolean }
   | { type: "suggest"; action: BriefAction }
+  | { type: "shots"; repoId: string; pr: number; sha12: string; shots: Shot[] }
   | { type: "error"; code: ErrorCode };
 
 export type ErrorCode =
@@ -69,7 +71,7 @@ export type Sink = (e: ChatEvent) => void;
 /** What a turn carries: the owner's message, or a briefing the app asked for (with the item the backend read). */
 type TurnInput =
   | { kind: "owner"; text: string; attachmentIds: readonly string[] }
-  | { kind: "brief"; repo: string; number: number; offered: BriefAction[]; read: { text: string; structured?: Record<string, unknown> }; title: string; again: boolean };
+  | { kind: "brief"; repo: string; number: number; offered: BriefAction[]; read: { text: string; structured?: Record<string, unknown> }; title: string; again: boolean; shots?: { set: ShotSet; loaded: LoadedShot[] } };
 
 interface PendingWrite {
   action: string;
@@ -123,6 +125,8 @@ export interface HarnessDeps {
   memory: Memory;
   conversations: Conversations;
   attachments: Attachments;
+  /** Preview screenshots for briefings on PRs (shots.ts); absent: none. */
+  shots?: Pick<PreviewShots, "find" | "load">;
   log: Logger;
   now: () => number;
 }
@@ -175,6 +179,16 @@ export function messageBlocks(text: string, atts: readonly LoadedAttachment[], s
   }
   blocks.push({ type: "text", text });
   return blocks;
+}
+/**
+ * A briefing's preview screenshots as content blocks: each labelled with its route, then the image. The label is the
+ * backend's own text (routes passed the shot checks); what the image shows was rendered from PR code and is data.
+ */
+export function shotBlocks(shots: readonly LoadedShot[]): MessageBlock[] {
+  return shots.flatMap((s): MessageBlock[] => [
+    { type: "text", text: `Screenshot: ${s.route} (${s.vp}${s.targeted ? ", a route the builder said this change affects" : ""})` },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(s.bytes).toString("base64") } },
+  ]);
 }
 const id = () => randomBytes(18).toString("base64url");
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -284,7 +298,12 @@ export class Harness {
     if (o.isError) return sink({ type: "error", code: "item_unavailable" });
     // The buttons are derived here from the item read just now; whatever the client shows, only these can be suggested.
     const offered = offeredFor(o.structured);
-    const key = briefKey(o.structured, o.text, offered);
+    // A PR's preview screenshots: found from trusted state only (this repo's configured bucket, the PR number asked
+    // for, the head commit in the structured copy read just now), never from the model or the item's text.
+    const head = o.structured?.kind === "pr" ? (o.structured.pr as { headSha?: unknown } | undefined)?.headSha : undefined;
+    const set = head !== undefined && this.d.shots ? await this.d.shots.find(r.id, number, head).catch(() => null) : null;
+    // Screenshots arriving (or changing) brief again: they are part of the key.
+    const key = briefKey(o.structured, o.text, offered, set ? set.shots.map((s) => `${set.sha12}/${s.file}`) : []);
     const entry = await this.d.conversations.briefFor(r.name, number).catch(() => null);
     let existing: string | undefined;
     if (entry) {
@@ -301,9 +320,19 @@ export class Harness {
     }
     const titleText = typeof (o.structured?.title as { text?: unknown } | undefined)?.text === "string" ? String((o.structured!.title as { text: string }).text) : "";
     const ref = `${r.name.split("/")[1]} #${number}`;
+    const loaded = set && this.d.shots ? await this.d.shots.load(set).catch(() => []) : [];
     const done = await this.run(
       existing,
-      { kind: "brief", repo: r.name, number, offered, read: o, title: titleOf(titleText ? `${ref} · ${titleText}` : ref), again: existing !== undefined },
+      {
+        kind: "brief",
+        repo: r.name,
+        number,
+        offered,
+        read: o,
+        title: titleOf(titleText ? `${ref} · ${titleText}` : ref),
+        again: existing !== undefined,
+        ...(set && loaded.length ? { shots: { set, loaded } } : {}),
+      },
       sink,
     );
     if (!done || done.stop !== "end_turn") return;
@@ -366,7 +395,8 @@ export class Harness {
       if (grant === null) return undefined;
       // Images, PDFs, seeded history and a briefing's item cost input tokens: the reservation must cover an estimate.
       const extra = (seed?.length ?? 0) + (input.kind === "brief" ? Math.min(input.read.text.length, MAX_TOOL_TEXT) : 0);
-      const estimate = inputEstimateUsd(atts, extra);
+      const shotImages = input.kind === "brief" ? (input.shots?.loaded ?? []).filter(fitsModel) : [];
+      const estimate = inputEstimateUsd(atts, extra) + shotImages.length * IMAGE_TOKENS * USD_PER_INPUT_TOKEN;
       if (estimate > 0 && grant < estimate + 0.02) {
         await this.d.budget.release(holdId).catch(() => undefined);
         return error("attachments_over_budget");
@@ -423,13 +453,19 @@ export class Harness {
         rec({ type: "tool_result", call, name: "item", text: input.read.text, isError: false });
         blocks = [
           ...(seed ? [{ type: "text" as const, text: seed }] : []),
-          { type: "text", text: briefInstruction(input.repo, input.number, input.offered, input.again) },
+          { type: "text", text: briefInstruction(input.repo, input.number, input.offered, input.again, shotImages.map((s) => s.route)) },
           { type: "text", text: fenceUntrusted({ source: "mcp:item", text: input.read.text }, { maxLength: MAX_TOOL_TEXT }) },
+          ...shotBlocks(shotImages),
         ];
         c.briefing = true;
       }
       try {
         const stop = await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), rec, true);
+        // Under the briefing's text: the screenshots that loaded (the app serves them through its own shot route).
+        if (input.kind === "brief" && input.shots) {
+          const { set, loaded } = input.shots;
+          rec({ type: "shots", repoId: set.repoId, pr: set.pr, sha12: set.sha12, shots: loaded.map((s) => ({ route: s.route, vp: s.vp, file: s.file, targeted: s.targeted })) });
+        }
         return { conv: c, stop };
       } catch (e) {
         c.items.push({ type: "error", code: "upstream" });
@@ -964,6 +1000,8 @@ function toItem(e: ChatEvent): Item | null {
       return { ...e };
     case "suggest":
       return { type: "suggest", action: e.action };
+    case "shots":
+      return { type: "shots", repoId: e.repoId, pr: e.pr, sha12: e.sha12, shots: e.shots.map((s) => ({ ...s })) };
     case "confirm":
       return { ...e, state: "pending" };
     default:
