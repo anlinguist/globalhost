@@ -2,6 +2,7 @@
 // every rule; free text on the item can't add, rename or reorder one; Ghost's suggestion highlights only an offered
 // button; the fallback summary and the inbox's one-liners never show a label name.
 import { describe, expect, it } from "vitest";
+import { offeredFor } from "../../ghost/src/offered.js";
 import { BRIEF_ACTIONS, briefActionLabel, briefActions, fallbackBrief, type BriefActionId } from "../src/client/briefing.js";
 import { parseChatEvent, parseConversation, suggestionOf, type HistoryItem } from "../src/client/chat-model.js";
 import { derive, itemSituation, parseInbox, parseItem, STATE_RULES, type Item } from "../src/client/model.js";
@@ -10,6 +11,9 @@ import { doc, type FakeElement } from "./fakedom.js";
 import { HOSTILE_TITLE, SAMPLE_INBOX, SAMPLE_ITEM } from "./sample.js";
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** Each fixture's raw structured copy (what the MCP server's `item` returns), for the backend's own derivation. */
+const RAW = new WeakMap<Item, Record<string, unknown>>();
 
 type Raw = ReturnType<typeof clone<typeof SAMPLE_ITEM>> & Record<string, unknown>;
 const PASS = { verdict: "pass", onHead: true, escalations: false, body: { text: "ok", trusted: false, by: "bot" } };
@@ -26,6 +30,7 @@ function prItem(issueLabels: string[], review: unknown, patch: (r: Raw) => void 
   patch(raw);
   const it = parseItem(raw);
   if (!it) throw new Error("fixture didn't parse");
+  RAW.set(it, clone(raw));
   return it;
 }
 
@@ -35,6 +40,7 @@ function issueItem(labels: string[], o: { factoryPr?: number | null; checked?: b
   Object.assign(raw, { number: 57, kind: "issue", author: "owner", pr: null, labels, factoryPr: o.factoryPr ?? null, factoryPrChecked: o.checked ?? false, title: { text: "Spaced repetition", trusted: true, by: "owner" } });
   const it = parseItem(raw);
   if (!it) throw new Error("fixture didn't parse");
+  RAW.set(it, clone(raw));
   return it;
 }
 
@@ -77,6 +83,8 @@ describe("the buttons under a briefing, for every state", () => {
   it.each(ROWS)("%s", (_name, item, rule, actions) => {
     expect(derive(itemSituation(item)).rule).toBe(rule);
     expect(briefActions(item)).toEqual(actions);
+    // The backend derives the same set from the same item (ghost/src/offered.ts): it checks suggest_action against it.
+    expect(offeredFor(RAW.get(item))).toEqual(actions);
     expect(actions.length).toBeLessThanOrEqual(3);
     for (const a of actions) expect(BRIEF_ACTIONS).toContain(a);
   });

@@ -20,7 +20,7 @@ import {
   type ToolResult,
 } from "./api.js";
 import { briefActionLabel, briefActions, fallbackBrief, type BriefActionId } from "./briefing.js";
-import { currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, renderChat, type BriefContext } from "./chat.js";
+import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, renderChat, type BriefContext } from "./chat.js";
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
 import { icon } from "./icons.js";
@@ -307,9 +307,6 @@ async function renderItem(repo: string, number: number): Promise<void> {
 // the item's state (briefing.ts). Each runs the same path as in Details. Everything else about the item is behind the
 // chip above the conversation (Details, `#/details/…`).
 
-/** The item whose briefing the chat shows (its buttons are redrawn after an action). */
-let briefing: { repo: string; number: number } | null = null;
-
 function briefContext(item: Item): BriefContext {
   const isPr = item.kind === "pr";
   const label = `${item.repo.split("/")[1]} #${item.number} · ${item.title.text.replace(/\s+/g, " ").trim() || "(no title)"}`;
@@ -344,7 +341,6 @@ async function briefItem(repo: string, number: number): Promise<void> {
     box.append(el("p", "lead", "Ghost is still answering in the chat. Open this again when the reply is done."), button("Details", () => go({ screen: "details", repo, number }), "btn quiet"));
     return show(title, false, box);
   }
-  briefing = { repo, number };
   panel.close();
 }
 
@@ -537,9 +533,11 @@ function showResult(title: string, r: ToolResult): void {
     () => {
       sheet.close();
       if (!r.isError) {
-        // Under a briefing, only its buttons are redrawn from the new state: a new briefing waits until the owner opens it.
-        if (briefing) void refreshBriefButtons(briefing.repo, briefing.number);
-        if (!briefing || parseRoute(location.hash).screen === "details") route();
+        // The briefing the chat shows (if any) gets its buttons redrawn from the new state; a new briefing waits until
+        // the owner opens the item again. A screen over the chat (Details, Inbox…) is drawn again.
+        const shown = briefSubject();
+        if (shown) void refreshBriefButtons(shown.repo, shown.number);
+        if (panel.open || !shown) route();
         void refreshBadge(true);
       }
     },

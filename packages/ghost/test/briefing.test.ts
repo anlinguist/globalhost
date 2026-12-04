@@ -15,11 +15,12 @@ function prItem(over: { labels?: string[]; head?: string; verdict?: string; comm
     number: 7,
     kind: "pr",
     state: "open",
+    author: "bot",
     title: { text: over.title ?? "Add saved words", trusted: false, by: "bot" },
     body: { text: over.body ?? "Implements the plan.", trusted: false, by: "bot" },
     labels: over.labels ?? [],
     commentCount: over.comments ?? 2,
-    pr: { headSha: over.head ?? "3f9c2a1b7d40", draft: true, merged: false, mergeable: true, issueLabels: ["factory:in-review"], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: over.verdict ?? "pass", onHead: true, escalations: false }, ci: { total: 5, passed: 5, failing: 0, pending: 0, notes: 1, gate: "waiting" } },
+    pr: { headSha: over.head ?? "3f9c2a1b7d40", factoryBranch: true, draft: true, merged: false, mergeable: true, issueLabels: ["factory:in-review"], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: over.verdict ?? "pass", onHead: true, escalations: false }, ci: { total: 5, passed: 5, failing: 0, pending: 0, notes: 1, gate: "waiting" } },
   };
 }
 
@@ -68,7 +69,7 @@ describe("briefing cache key", () => {
 describe("POST /api/ghost/brief → Harness.brief", () => {
   it("reads the item itself, runs one briefing turn, and records the suggestion", async () => {
     const s = setup(briefer, { answer: answerWith(() => prItem()) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(types(s.events)).toEqual(["conversation", "brief", "tool", "tool_result", "text", "suggest", "done"]);
     expect(s.events.find((e) => e.type === "suggest")).toEqual({ type: "suggest", action: "ship" });
     expect(s.grant.calls).toEqual([{ name: "item", args: { repo: "owner/pub-app", number: 7, structured: true } }]);
@@ -88,11 +89,11 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 
   it("reopening an unchanged item replays the stored briefing: no model call, no spend", async () => {
     const s = setup(briefer, { answer: answerWith(() => prItem()) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     const id = (s.events[0] as { id: string }).id;
     const spent = (await s.budget.today()).usdMicros;
     s.events.length = 0;
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(s.events).toEqual([
       { type: "conversation", id },
       { type: "brief", repo: "owner/pub-app", number: 7, cached: true },
@@ -104,12 +105,12 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
   it("a changed item gets a new briefing in the same conversation, even after it was resumed", async () => {
     let item = prItem();
     const s = setup(briefer, { answer: answerWith(() => item) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     const id = (s.events[0] as { id: string }).id;
     await s.harness.sweepAll();
     item = prItem({ verdict: "changes" });
     s.events.length = 0;
-    await s.harness.brief("owner/pub-app", 7, ["fix_review", "steer"], s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(s.events[0]).toEqual({ type: "conversation", id });
     expect(s.events[1]).toEqual({ type: "brief", repo: "owner/pub-app", number: 7, cached: false });
     const second = s.api.sessions[1]!.inputs[0]!;
@@ -120,10 +121,52 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
     expect(h.items.filter((i) => i.type === "brief")).toHaveLength(2);
   });
 
+  it("a changed item whose conversation is still live: the app is told which conversation, then it's briefed again there", async () => {
+    let item = prItem();
+    const s = setup(briefer, { answer: answerWith(() => item) });
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    const id = (s.events[0] as { id: string }).id;
+    s.api.brain = (input) => (input.kind === "message" ? [say("The review asked for changes."), endTurn()] : [endTurn()]);
+    item = prItem({ verdict: "changes" });
+    s.events.length = 0;
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    expect(s.events.slice(0, 2)).toEqual([
+      { type: "conversation", id },
+      { type: "brief", repo: "owner/pub-app", number: 7, cached: false },
+    ]);
+    expect(s.events.filter((e) => e.type === "conversation")).toHaveLength(1);
+    expect(s.api.sessions).toHaveLength(1);
+    expect(s.api.sessions[0]!.inputs.filter((i) => i.kind === "message")).toHaveLength(2);
+  });
+
+  it("two briefings of the same item at once: one model turn and one conversation; the second replays it", async () => {
+    const s = setup(briefer, { answer: answerWith(() => prItem()) });
+    const a: ChatEvent[] = [];
+    const b: ChatEvent[] = [];
+    await Promise.all([s.harness.brief("owner/pub-app", 7, (e) => a.push(e)), s.harness.brief("owner/pub-app", 7, (e) => b.push(e))]);
+    expect(s.api.sessions).toHaveLength(1);
+    expect(s.api.sessions[0]!.inputs.filter((i) => i.kind === "message")).toHaveLength(1);
+    const id = (a[0] as { id: string }).id;
+    expect(b).toEqual([
+      { type: "conversation", id },
+      { type: "brief", repo: "owner/pub-app", number: 7, cached: true },
+    ]);
+    expect((await s.harness.conversationList()).length).toBe(1);
+  });
+
+  it("derives the buttons from the item it read, not from anything the app sent", async () => {
+    // Not a factory PR (no factory branch): no button applies, so Ghost can't highlight Ship however it's asked.
+    const s = setup(briefer, { answer: answerWith(() => ({ ...prItem(), author: "someone" })) });
+    await s.harness.brief("owner/pub-app", 7, s.sink);
+    expect(s.events.some((e) => e.type === "suggest")).toBe(false);
+    const sent = s.api.sessions[0]!.inputs[0]!;
+    expect(sent.kind === "message" && sent.blocks![0]).toMatchObject({ text: briefInstruction("owner/pub-app", 7, [], false) });
+  });
+
   it("is refused for a repo Ghost isn't configured for, and for an item it can't read", async () => {
     const s = setup(briefer, { answer: () => ({ kind: "ok", text: "not found", isError: true }) });
-    await s.harness.brief("someone/else", 1, [], s.sink);
-    await s.harness.brief("owner/pub-app", 404, [], s.sink);
+    await s.harness.brief("someone/else", 1, s.sink);
+    await s.harness.brief("owner/pub-app", 404, s.sink);
     expect(s.events).toEqual([
       { type: "error", code: "not_configured" },
       { type: "error", code: "item_unavailable" },
@@ -133,7 +176,7 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 
   it("over today's budget: refused before any session, nothing cached, so the app shows its own summary", async () => {
     const s = setup(briefer, { answer: answerWith(() => prItem()), limits: { ghostDailyUsd: 0.01 } });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(s.events).toEqual([{ type: "error", code: "daily_cap" }]);
     expect(s.api.sessions).toHaveLength(0);
     expect(await s.conversations.briefFor("owner/pub-app", 7)).toBeNull();
@@ -141,13 +184,13 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 
   it("isn't cached when the briefing produced no text", async () => {
     const s = setup(() => [endTurn()], { answer: answerWith(() => prItem()) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(await s.conversations.briefFor("owner/pub-app", 7)).toBeNull();
   });
 
   it("taints like any read: a private item's briefing limits later writes to that product", async () => {
     const s = setup(briefer, { answer: (name) => (name === "item" ? { kind: "ok", text: "secret", isError: false, structured: { ...prItem(), repo: "owner/secret-app" } } : { kind: "ok", text: "ok", isError: false }) });
-    await s.harness.brief("owner/secret-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/secret-app", 7, s.sink);
     const id = (s.events[0] as { id: string }).id;
     s.api.brain = (input) => (input.kind === "message" ? [use("file_idea", { repo: "owner/pub-app", title: "x" }, "w"), needs("w")] : [endTurn()]);
     s.events.length = 0;
@@ -171,7 +214,7 @@ describe("suggest_action", () => {
           : [endTurn()],
       { answer: answerWith(() => prItem()) },
     );
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     expect(s.events.some((e) => e.type === "suggest")).toBe(false);
     const results = s.api.sessions[0]!.inputs.filter((i) => i.kind === "tool_result");
     expect(results).toHaveLength(3);
@@ -187,7 +230,7 @@ describe("suggest_action", () => {
 
   it("keeps working in the owner's later turns, against the buttons last offered", async () => {
     const s = setup(briefer, { answer: answerWith(() => prItem()) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     const id = (s.events[0] as { id: string }).id;
     s.api.brain = (input) => (input.kind === "message" ? [use("suggest_action", { action_id: "share" }, "x"), needs("x")] : [endTurn()]);
     s.events.length = 0;
@@ -215,7 +258,7 @@ describe("prompt injection in the item during a briefing", () => {
 
   it("can't write, propose, widen what it reads, or highlight a button that isn't offered", async () => {
     const s = setup(gullible, { answer: answerWith(() => prItem({ body: INJECTION }), `owner/pub-app#7: pull request, open\n${INJECTION}`) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     // The item went to the model fenced; the attacker's closing tag doesn't end the fence.
     const msg = s.api.sessions[0]!.inputs[0]!;
     expect(msg.kind === "message" && msg.text.match(/<\/untrusted>/g)).toHaveLength(1);
@@ -230,7 +273,7 @@ describe("prompt injection in the item during a briefing", () => {
 
   it("after the briefing, a write the owner asks for still waits for Confirm", async () => {
     const s = setup(briefer, { answer: answerWith(() => prItem({ body: INJECTION })) });
-    await s.harness.brief("owner/pub-app", 7, OFFERED, s.sink);
+    await s.harness.brief("owner/pub-app", 7, s.sink);
     const id = (s.events[0] as { id: string }).id;
     s.api.brain = (input) => (input.kind === "message" ? [use("ship", { repo: "owner/pub-app", pr: 7 }, "w"), needs("w")] : [endTurn()]);
     s.events.length = 0;

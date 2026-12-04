@@ -654,7 +654,7 @@ export function openBriefing(ctx: BriefContext): "ok" | "busy" {
   refreshComposer();
   let failed: string | null = null;
   const offered = ctx.offered.map((o) => o.id);
-  void stream("/api/ghost/brief", { repo: ctx.repo, number: ctx.number, offered }, (code) => {
+  void stream("/api/ghost/brief", { repo: ctx.repo, number: ctx.number }, (code) => {
     failed ??= code;
     return true;
   }).then(async () => {
@@ -681,6 +681,11 @@ export function openBriefing(ctx: BriefContext): "ok" | "busy" {
     appendButtons(ctx, turnSuggest && offered.includes(turnSuggest) ? turnSuggest : null);
   });
   return "ok";
+}
+
+/** The item whose briefing the chat shows now, if any (cleared by a new chat or opening another conversation). */
+export function briefSubject(): { repo: string; number: number } | null {
+  return brief ? { repo: brief.repo, number: brief.number } : null;
 }
 
 /** The item's state changed under the briefing (the owner acted): its buttons are redrawn from the new state. */

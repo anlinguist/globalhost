@@ -25,6 +25,7 @@ import { ghostRoleDefinition } from "@globalhost/roles";
 import { readSkillFiles, type GhostAgentsApi, type GhostEvent, type MessageBlock } from "./agents.js";
 import { infoOf, isImage, MAX_PDF_PAGES, pdfPages, type Attachments, type LoadedAttachment } from "./attachments.js";
 import { briefInstruction, briefKey, type BriefAction } from "./briefing.js";
+import { offeredFor } from "./offered.js";
 import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import { scrubItem, seedText, titleOf, type Conversations, type Item, type Summary, type Transcript } from "./conversations.js";
@@ -187,6 +188,8 @@ export class Harness {
   private readonly convs = new Map<string, Conversation>();
   /** Stored conversations being resumed right now (one resume at a time per id). */
   private readonly opening = new Set<string>();
+  /** Briefings running now, per item (`owner/name#n`, lowercased). */
+  private readonly briefsRunning = new Map<string, Promise<void>>();
   private readonly dir: Directory;
   private agent: Promise<{ agent: { id: string; version: number }; environmentId: string }> | undefined;
 
@@ -256,7 +259,22 @@ export class Harness {
    * briefing turn runs in that conversation (resumed if needed) or a new one. Over budget, the turn is refused as usual
    * (`daily_cap` and the rest) and the app shows its own summary instead.
    */
-  async brief(repo: string, number: number, offered: readonly BriefAction[], sink: Sink): Promise<void> {
+  async brief(repo: string, number: number, sink: Sink): Promise<void> {
+    // One briefing per item at a time: a second request waits for the first, then (usually) replays what it cached.
+    const k = `${repo.toLowerCase()}#${number}`;
+    for (let running = this.briefsRunning.get(k); running; running = this.briefsRunning.get(k)) await running;
+    const p = this.briefOnce(repo, number, sink);
+    const done: Promise<void> = p.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (this.briefsRunning.get(k) === done) this.briefsRunning.delete(k);
+    });
+    this.briefsRunning.set(k, done);
+    await p;
+  }
+
+  private async briefOnce(repo: string, number: number, sink: Sink): Promise<void> {
     const r = this.dir.get(repo);
     if (!r) return sink({ type: "error", code: "not_configured" });
     if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
@@ -264,6 +282,8 @@ export class Harness {
     if (o.kind === "not_connected") return sink({ type: "error", code: "not_connected" });
     if (o.kind !== "ok") return sink({ type: "error", code: "upstream" });
     if (o.isError) return sink({ type: "error", code: "item_unavailable" });
+    // The buttons are derived here from the item read just now; whatever the client shows, only these can be suggested.
+    const offered = offeredFor(o.structured);
     const key = briefKey(o.structured, o.text, offered);
     const entry = await this.d.conversations.briefFor(r.name, number).catch(() => null);
     let existing: string | undefined;
@@ -283,7 +303,7 @@ export class Harness {
     const ref = `${r.name.split("/")[1]} #${number}`;
     const done = await this.run(
       existing,
-      { kind: "brief", repo: r.name, number, offered: [...offered], read: o, title: titleOf(titleText ? `${ref} · ${titleText}` : ref), again: existing !== undefined },
+      { kind: "brief", repo: r.name, number, offered, read: o, title: titleOf(titleText ? `${ref} · ${titleText}` : ref), again: existing !== undefined },
       sink,
     );
     if (!done || done.stop !== "end_turn") return;
@@ -297,6 +317,7 @@ export class Harness {
     const L = this.d.cfg.limits;
     let conv: Conversation | undefined;
     let resume: Transcript | undefined;
+    let announced = false;
     const error = (code: ErrorCode): undefined => {
       sink({ type: "error", code });
       return undefined;
@@ -358,6 +379,7 @@ export class Harness {
         }
         conv = made;
         sink({ type: "conversation", id: conv.id });
+        announced = true;
       } else {
         // The session's server-side cap becomes exactly what was reserved. If it can't be set, nothing runs.
         try {
@@ -391,6 +413,8 @@ export class Harness {
         // A briefing: the app asked, not the owner. Its item read is shown and taints like any read.
         if (!c.items.some((i) => i.type === "owner" || i.type === "brief")) c.title = input.title;
         c.subject = { repo: input.repo, number: input.number, offered: input.offered };
+        // The app learns which conversation it is in on every path (new, resumed or still live).
+        if (!announced) sink({ type: "conversation", id: c.id });
         c.items.push({ type: "brief", repo: input.repo, number: input.number });
         sink({ type: "brief", repo: input.repo, number: input.number, cached: false });
         const call = `brief_${id()}`;
