@@ -79,8 +79,9 @@ export const DECISION_REASONS = {
   "not-owner-originated": ["escalate", "the factory issue wasn't opened by an owner"],
   "origin-unknown": ["escalate", "the factory issue's origin couldn't be read"],
   "run-tainted": ["escalate", "a run in this PR's chain was tainted: it saw untrusted input, or an owner action behind it was made through an App"],
-  "provenance-unverified": ["escalate", "a run in this PR's chain has no recorded provenance, or the run records couldn't all be read"],
+  "provenance-unverified": ["escalate", "a run in this PR's chain isn't proven clean (no untrusted input, no egress beyond the allowed set, no owner action through an App), or the run records couldn't all be read"],
   "verdict-pending": ["wait", "no review of this head yet"],
+  "review-in-flight": ["wait", "a review of this head is still running (an open reservation in the ledger)"],
   "verdict-unavailable": ["escalate", "the review ledger couldn't be read"],
   "verdict-invalid": ["escalate", "the review ledger is corrupt"],
   "verdict-incomplete": ["escalate", "the review of this head didn't complete (missing, invalid or timed-out output)"],
@@ -127,7 +128,7 @@ export type LedgerRead = { status: "ok"; ledger: ReviewLedger } | { status: "mis
 
 export interface BoundReview {
   entry: ShadowEntry;
-  /** True when the entry reviewed another SHA with the same `git patch-id --stable` (a rebase; ADR-0015 §6). */
+  /** True when the entry reviewed another SHA with the same exact tree diff (a rebase that changed nothing; ADR-0034 §3). */
   carried: boolean;
   /** Every entry that counts for this head: the exact SHA's, or the carried patch's. */
   all: ShadowEntry[];
@@ -238,6 +239,9 @@ export function decideAutonomousMerge(input: AutonomousMergeInput): AutonomousMe
     const diffRead = input.headPatchId !== null && input.scanHits !== null && input.guardrails !== null;
     if (runs && input.reviewPerPrUsd !== null && runs.reviewSpendUsd > input.reviewPerPrUsd) reasons.add("review-budget");
     if (runs && input.reviewPerPrUsd === null && diffRead) reasons.add("review-budget");
+    // A review still running on this head (or on the head a carried review came from) may yet escalate or ask for
+    // changes: the policy waits for it, whatever an earlier review said (ADR-0034 §3).
+    if (runs && runs.reservations.some((r) => r.sha === input.headSha || (bound !== null && r.sha === bound.entry.sha))) reasons.add("review-in-flight");
     if (!bound) {
       // A head with no review of its own may still get a carried one once the final diff's patch ID is known.
       reasons.add("verdict-pending");
@@ -296,11 +300,19 @@ function provenanceOf(r: ChainRun): RunProvenance | undefined {
 
 export type DemotionState = "none" | "demoted" | "unknown";
 
+/** The title the release observer gives a demotion issue (packages/dispatch demotion.ts). */
+export const DEMOTION_ISSUE_TITLE = "Factory demoted to L2: an agent merge caused an incident";
+
 export interface DemotionIssue {
   number: number;
   state: "open" | "closed";
   /** Labels on the issue now. */
   labels: readonly string[];
+  /**
+   * The issue was a demotion issue at some point even if the label is gone now: its events show `factory:demoted`
+   * applied, or it has the observer's title. Removing the label never restores the level (ADR-0034 §7).
+   */
+  everDemotion?: boolean;
   /** The newest `closed` event (closed issues only): who, and whether through an App (null: GitHub says directly). */
   closedBy: { actor: { id: number; type: string } | null; viaApp: boolean | null } | null;
 }
@@ -313,7 +325,7 @@ export interface DemotionIssue {
 export function demotionState(issues: readonly DemotionIssue[], complete: boolean, ownerIds: readonly number[]): DemotionState {
   if (!complete) return "unknown";
   for (const i of issues) {
-    if (!i.labels.includes(DEMOTED_LABEL)) continue;
+    if (!i.labels.includes(DEMOTED_LABEL) && i.everDemotion !== true) continue;
     if (i.state === "open") return "demoted";
     const c = i.closedBy;
     if (!c || !c.actor || c.viaApp !== false || !isOwnerActor(c.actor, ownerIds)) return "demoted";

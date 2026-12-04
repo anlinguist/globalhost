@@ -93,11 +93,15 @@ export interface Scenario {
   pause: { status: number; body: string };
   labelled: number[];
   mergeStatus: number;
+  /** HTTP status for PATCHing a check run; unset: success. */
+  patchCheckStatus?: number;
   /** What the last look before merging sees, if different from `labels`. */
   labelsAtMerge?: string[];
   /** The merge policy's own reads (ADR-0034): comments on the factory issue (#7), issues labelled factory:demoted. */
   issueComments?: unknown[];
   demoted?: unknown[];
+  /** Issues the release observer (github-actions[bot]) opened, labelled or not. */
+  observerIssues?: unknown[];
   /** Events of a demotion issue, by number. */
   demotedEvents?: Record<number, unknown[]>;
   /** The head as a second read sees it (a push mid-decision). */
@@ -186,6 +190,7 @@ export function fakeGitHub(s: Scenario) {
         ]);
       if (url.pathname === `${r}/issues/7/comments`) return json(paged(s.issueComments ?? []));
       if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:demoted") return json(s.demoted ?? []);
+      if (url.pathname === `${r}/issues` && url.searchParams.get("creator") === "github-actions[bot]") return json(s.observerIssues ?? []);
       const demotedEvents = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(url.pathname);
       if (demotedEvents && s.demotedEvents?.[Number(demotedEvents[1])]) return json(paged(s.demotedEvents[Number(demotedEvents[1])]!));
       if (url.pathname === `${r}/pulls/${n}`)
@@ -215,7 +220,9 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === `${r}/rules/branches/main`) return json(s.rules);
     }
     if (method === "POST" && path === `${r}/check-runs`) return json({ id: ++checkId });
-    if (method === "PATCH" && url.pathname.startsWith(`${r}/check-runs/`)) return json({ id: Number(url.pathname.split("/").pop()) });
+    if (method === "PATCH" && url.pathname.startsWith(`${r}/check-runs/`)) {
+      return s.patchCheckStatus ? json({ message: "no" }, s.patchCheckStatus) : json({ id: Number(url.pathname.split("/").pop()) });
+    }
     if (method === "DELETE" && url.pathname === `${r}/issues/${n}/labels/factory%3Aship`) {
       s.labels = s.labels.filter((l) => l !== "factory:ship");
       return json([]);

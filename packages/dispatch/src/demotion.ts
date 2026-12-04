@@ -5,11 +5,12 @@
 // The release observer (observe.ts) calls this after a push to the default branch:
 //   - the release of a commit the merge policy merged by itself failed (build, liveness, health);
 //   - a merged PR from GitHub's revert branch (`revert-<n>-…`) reverted a PR the merge policy merged by itself.
-// "Merged by itself" is read from the merge App's own decision record on the merged head (`…:acted:…`, merge-decision.ts).
-// If that record can't be read, a merge made by the merge App's bot counts as one: this fails toward demoting.
+// "Merged by itself" is read from the merge App's own decision record on the merged head (`…:acted:…`, merge-decision.ts),
+// which the policy posts only after its merge succeeded. An owner's ship never has one. If the record can't be read,
+// nothing is attributed (an owner's ship would otherwise demote the repo): the observer logs it instead.
 //
 // Its token is the release job's GITHUB_TOKEN (issues write, checks read). Posted text is fixed text and PR numbers.
-import { DEMOTED_LABEL, MERGE_DECISION_CHECK, parseDecisionExternalId, revertedPr } from "@globalhost/core";
+import { DEMOTED_LABEL, DEMOTION_ISSUE_TITLE, MERGE_DECISION_CHECK, parseDecisionExternalId, revertedPr } from "@globalhost/core";
 import { z } from "zod";
 import type { GitHubClient } from "./github.js";
 
@@ -25,13 +26,19 @@ const MergedPull = z.object({
 const Runs = z.object({ check_runs: z.array(z.object({ id: z.number().int(), external_id: z.string().nullable().optional(), app: z.object({ slug: z.string().optional() }).nullable().optional() })) });
 
 /**
- * Whether the merge policy merged this PR by itself (L3). The merge App's decision record on the merged head says so;
- * when the record can't be read, a merge by the merge App's bot counts, so an unreadable record never hides one.
+ * Whether the merge policy merged this PR by itself (L3): it merged, the merge App's bot merged it, and the merge App's
+ * `acted` record is on the merged head. Null when that can't be read: unknown, which never demotes.
  */
-export async function mergedByPolicy(gh: GitHubClient, repo: string, pr: number, mergeAppSlug: string): Promise<boolean> {
-  const pull = await gh.request("GET", `/repos/${repo}/pulls/${pr}`, undefined, MergedPull);
+export async function mergedByPolicy(gh: GitHubClient, repo: string, pr: number, mergeAppSlug: string): Promise<boolean | null> {
+  let pull;
+  try {
+    pull = await gh.request("GET", `/repos/${repo}/pulls/${pr}`, undefined, MergedPull);
+  } catch {
+    return null;
+  }
   if (!pull.merged_at && pull.merged !== true) return false;
   const byMergeApp = pull.merged_by?.type === "Bot" && pull.merged_by.login === `${mergeAppSlug}[bot]`;
+  if (!byMergeApp) return false;
   try {
     const runs = await gh.request(
       "GET",
@@ -42,29 +49,39 @@ export async function mergedByPolicy(gh: GitHubClient, repo: string, pr: number,
     const acted = runs.check_runs.some((r) => r.app?.slug === mergeAppSlug && parseDecisionExternalId(r.external_id ?? null)?.acted === true);
     return acted;
   } catch {
-    return byMergeApp;
+    return null;
   }
 }
 
-/** The incidents in this push that demote: failed releases of policy merges, and reverts of policy merges. */
+/**
+ * The incidents in this push that demote: releases of policy merges that weren't confirmed live (failed, or still
+ * pending or unverified when the observer gave up), and reverts of policy merges. `unknown`: PRs that couldn't be
+ * attributed; logged, never demoted.
+ */
 export async function demotionTriggers(
   gh: GitHubClient,
   repo: string,
   pulls: ReadonlyArray<{ number: number; head: { ref: string } }>,
   releaseFailed: boolean,
   mergeAppSlug: string,
-): Promise<Array<{ pr: number; reason: DemotionReason }>> {
-  const out: Array<{ pr: number; reason: DemotionReason }> = [];
+): Promise<{ triggers: Array<{ pr: number; reason: DemotionReason }>; unknown: number[] }> {
+  const triggers: Array<{ pr: number; reason: DemotionReason }> = [];
+  const unknown: number[] = [];
+  const check = async (pr: number, reason: DemotionReason) => {
+    const by = await mergedByPolicy(gh, repo, pr, mergeAppSlug);
+    if (by === true) triggers.push({ pr, reason });
+    else if (by === null) unknown.push(pr);
+  };
   for (const p of pulls) {
-    if (releaseFailed && (await mergedByPolicy(gh, repo, p.number, mergeAppSlug))) out.push({ pr: p.number, reason: "release-failed" });
+    if (releaseFailed) await check(p.number, "release-failed");
     const reverted = revertedPr(p.head.ref);
-    if (reverted !== null && (await mergedByPolicy(gh, repo, reverted, mergeAppSlug))) out.push({ pr: reverted, reason: "reverted" });
+    if (reverted !== null) await check(reverted, "reverted");
   }
-  return out;
+  return { triggers, unknown };
 }
 
 const REASON_TEXT: Record<DemotionReason, string> = {
-  "release-failed": "the release of a PR the merge policy merged by itself failed",
+  "release-failed": "the release of a PR the merge policy merged by itself failed or couldn't be confirmed live",
   reverted: "a PR the merge policy merged by itself was reverted",
 };
 
@@ -84,7 +101,7 @@ export async function openDemotionIssue(gh: GitHubClient, repo: string, triggers
     "POST",
     `/repos/${repo}/issues`,
     {
-      title: "Factory demoted to L2: an agent merge caused an incident",
+      title: DEMOTION_ISSUE_TITLE,
       labels: [DEMOTED_LABEL],
       body: [
         "The merge policy merged a PR by itself and then:",

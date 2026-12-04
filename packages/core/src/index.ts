@@ -316,6 +316,7 @@ export {
   DECISION_REASONS,
   decisionExternalId,
   DEMOTED_LABEL,
+  DEMOTION_ISSUE_TITLE,
   demotionState,
   effectiveLevel,
   ESCALATION_TRIGGERS,

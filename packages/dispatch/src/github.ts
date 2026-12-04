@@ -292,8 +292,9 @@ export const MarkerSchema = z.object({
   /** Present (true) when the run was tainted (ADR-0015 §7): later runs in the chain inherit it. */
   tainted: z.literal(true).optional(),
   /**
-   * Present (true) when the run's provenance was recorded and clean. A marker with neither flag (written before this
-   * field, or by a run with no provenance) counts as tainted for the merge policy (ADR-0034).
+   * Present (true) only when the run is proven clean by ADR-0015 §7's whole definition (no owner action through an
+   * App, no untrusted input seen, no egress beyond the allowed set). Nothing writes it yet (publish.ts
+   * provenanceFlag): a marker without it counts as unproven, so the merge policy escalates (ADR-0034 §3).
    */
   clean: z.literal(true).optional(),
 });

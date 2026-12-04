@@ -8,6 +8,7 @@ import { taintAllowsAutoMerge } from "@globalhost/core";
 import { gateStep, type DispatchDeps } from "../src/dispatch.js";
 import { GitHubClient, latestMarker, marker } from "../src/github.js";
 import { runProvenance } from "../src/provenance.js";
+import { provenanceFlag } from "../src/publish.js";
 import { BOT, FakeCloud, OWNER, REPO, STRANGER, registry } from "./fakes.js";
 
 const VIA_APP = { id: 123, slug: "globalhost-owner" };
@@ -92,6 +93,14 @@ describe("taint persists and blocks L3", () => {
     expect(latestMarker([{ id: 1, body, user: BOT }], BOT.login)?.marker.tainted).toBe(true);
     const clean = marker({ role: "planner", session: "sesn_1", run: "r1", costUsd: 1 });
     expect(clean).not.toContain("tainted");
+  });
+
+  it("no run marker says clean until the harness proves ADR-0015 §7's whole definition (ADR-0034 §3)", () => {
+    // Owner actions all direct is only one part of clean; untrusted input and egress aren't recorded yet.
+    expect(provenanceFlag({ viaOwnerApp: false, sources: [] })).toEqual({});
+    expect(provenanceFlag(undefined)).toEqual({});
+    expect(provenanceFlag({ viaOwnerApp: true, sources: ["label"] })).toEqual({ tainted: true });
+    expect(provenanceFlag({ viaOwnerApp: false, sources: ["earlier-run"] })).toEqual({ tainted: true });
   });
 
   it("a run made through the App is never L3-eligible; neither is one without provenance", () => {

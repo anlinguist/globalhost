@@ -109,7 +109,7 @@ describe("release workflow", () => {
   it("observes after publishing, with no cloud identity", () => {
     const o = job("observe");
     expect(needs(o)).toEqual(["publish"]);
-    expect(o.permissions).toEqual({ contents: "read", issues: "write", "pull-requests": "write" });
+    expect(o.permissions).toEqual({ contents: "read", issues: "write", "pull-requests": "write", checks: "read" });
     expect(o.steps.map((s) => s.with?.step)).toEqual(["observe"]);
   });
 

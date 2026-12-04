@@ -110,6 +110,8 @@ interface ShipConfig {
   ciChecks: string[];
   /** The merge policy's own decision (ADR-0034): off, shadow (default) or acting, written in the workflow file. */
   policyMode: "off" | "shadow" | "acting";
+  /** GITHUB_REPOSITORY_ID; null when missing (then the merge policy treats the repo as the factory's and can't act). */
+  repoId: number | null;
 }
 
 function readConfig(env: Env): ShipConfig {
@@ -154,6 +156,7 @@ function readConfig(env: Env): ShipConfig {
     alwaysRequireAttestation: bool("GLOBALHOST_REQUIRE_ATTESTATION", true),
     ciChecks,
     policyMode: readPolicyMode(env),
+    repoId: /^[1-9][0-9]{0,15}$/.test((env.GITHUB_REPOSITORY_ID ?? "").trim()) ? Number(env.GITHUB_REPOSITORY_ID!.trim()) : null,
   };
 }
 
@@ -449,28 +452,8 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
 
   const outcomes: ShipOutcome[] = [];
   const first = await eventPr(env);
-  // The merge policy's own decision first (ADR-0034), so it is recorded on a PR before an owner's ship merges it.
-  if (cfg.policyMode !== "off") {
-    const runEval = deps.runEval ?? (deps.childEntry ? spawnGuardrailsEval(deps.childEntry) : undefined);
-    const decisionDeps: DecisionDeps = {
-      readLedger: deps.decisionDeps?.readLedger ?? ledgerReader(env, { fetchImpl }),
-      finalDiff: deps.decisionDeps?.finalDiff ?? (runEval ? finalDiffFromGit({ token, runEval }) : async () => ({ ok: false })),
-    };
-    const reads = {
-      checks: (sha: string, base: string) => checksOn(gh, cfg, sha, base),
-      paused: () => pauseState(fetchImpl, cfg.pauseUrl),
-      // Provenance for the policy's own merge: only the owner's own issue counts, never a start label (ADR-0015 §7).
-      origin: (pull: Pick<PullT, "head">) => originOf(gh, cfg, pull, false),
-    };
-    const decided = await runMergeDecisions(
-      gh,
-      { repo: cfg.repo, ownerIds: cfg.ownerIds, factoryBotLogin: cfg.factoryBotLogin, mergeAppSlug: cfg.mergeAppSlug, mode: cfg.policyMode, mergeMethod: cfg.mergeMethod },
-      { defaultBranch, appActorIds, reads, deps: decisionDeps, log },
-      first,
-    );
-    outcomes.push(...decided.map(fromDecision));
-  }
 
+  // The owner's ships first: the merge policy never blocks or delays one (ADR-0034 §1).
   const queue: number[] = [];
   if (first !== undefined) queue.push(first);
   const labelled = await gh.request("GET", `/repos/${cfg.repo}/issues?state=open&labels=${encodeURIComponent(SHIP_LABEL)}&sort=created&direction=asc&per_page=50`, undefined, z.array(LabelledIssue));
@@ -487,13 +470,45 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
       outcomes.push({ pr: n, sha: null, action: "refuse", code: "error" });
     }
   }
+
+  // Then the merge policy's own decision (ADR-0034), on the factory PRs still open, within its own time budget. Its
+  // errors are recorded on the PR as an escalation and logged; they never fail the ship job.
+  if (cfg.policyMode !== "off") {
+    const runEval = deps.runEval ?? (deps.childEntry ? spawnGuardrailsEval(deps.childEntry) : undefined);
+    const decisionDeps: DecisionDeps = {
+      readLedger: deps.decisionDeps?.readLedger ?? ledgerReader(env, { fetchImpl }),
+      finalDiff: deps.decisionDeps?.finalDiff ?? (runEval ? finalDiffFromGit({ token, runEval }) : async () => ({ ok: false })),
+    };
+    const reads = {
+      checks: (sha: string, base: string) => checksOn(gh, cfg, sha, base),
+      paused: () => pauseState(fetchImpl, cfg.pauseUrl),
+      // Provenance for the policy's own merge: only the owner's own issue counts, never a start label (ADR-0015 §7).
+      origin: (pull: Pick<PullT, "head">) => originOf(gh, cfg, pull, false),
+    };
+    try {
+      const decided = await runMergeDecisions(
+        gh,
+        { repo: cfg.repo, repoId: cfg.repoId, ownerIds: cfg.ownerIds, factoryBotLogin: cfg.factoryBotLogin, mergeAppSlug: cfg.mergeAppSlug, mode: cfg.policyMode, mergeMethod: cfg.mergeMethod },
+        { defaultBranch, appActorIds, reads, deps: decisionDeps, log, now, deadline: now() + POLICY_BUDGET_MS },
+        first,
+      );
+      outcomes.push(...decided.map(fromDecision));
+    } catch (e) {
+      const why = e instanceof GitHubError ? `HTTP ${e.status}` : e instanceof z.ZodError ? "unexpected GitHub response" : (e as Error).name;
+      log(`merge-policy: error (${why}); nothing merged`);
+    }
+  }
   return outcomes;
 }
 
+/** The merge policy's time in one ship run, after the owner's ships: it starts no new PR after this. */
+export const POLICY_BUDGET_MS = 4 * 60_000;
+
 function fromDecision(o: DecisionOutcome): ShipOutcome {
   const action: ShipOutcome["action"] =
-    o.outcome === "merged" ? "merged" : o.outcome === "merge-failed" ? "merge-failed" : o.outcome === "update-branch" ? "update-branch" : o.outcome === "error" ? "refuse" : "decision";
-  return { pr: o.pr, sha: o.sha, action, code: o.outcome === "error" ? "error" : `decision:${o.action ?? o.outcome}` };
+    o.outcome === "merged" ? "merged" : o.outcome === "merge-failed" ? "merge-failed" : o.outcome === "update-branch" ? "update-branch" : "decision";
+  // A policy error is "decision:error", not "error": it's recorded on the PR and never fails the ship job.
+  return { pr: o.pr, sha: o.sha, action, code: `decision:${o.outcome === "error" ? "error" : (o.action ?? o.outcome)}` };
 }
 
 interface OneCtx {

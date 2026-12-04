@@ -24,6 +24,7 @@ import {
   decideAutonomousMerge,
   decisionExternalId,
   DEMOTED_LABEL,
+  DEMOTION_ISSUE_TITLE,
   demotionState,
   effectiveLevel,
   headPushTime,
@@ -59,8 +60,17 @@ import { readDiff } from "./review-inputs.js";
 
 /** The factory repo itself never goes above L2 (ADR-0015 §1), whatever its factory.yaml says. Lowercase. */
 export const FACTORY_REPOS: readonly string[] = Object.freeze(["anlinguist/globalhost"]);
+/** The factory repo by GitHub's repository ID, which a rename or transfer doesn't change. */
+export const FACTORY_REPO_IDS: readonly number[] = Object.freeze([1437394155]);
+
+/** The factory repo by name or ID; an unknown ID counts as the factory repo, so the policy can't act (fails closed). */
+export function isFactoryRepo(repo: string, repoId: number | null): boolean {
+  return repoId === null || FACTORY_REPO_IDS.includes(repoId) || FACTORY_REPOS.includes(repo.toLowerCase());
+}
 /** Open factory PRs decided per run: the event's PR first, then the oldest. */
 export const MAX_DECISIONS_PER_RUN = 10;
+/** Final diffs (a bare fetch and a guardrails child each) per run at most; the rest wait for the next run. */
+export const MAX_FINAL_DIFFS_PER_RUN = 3;
 const MAX_EVENT_PAGES = 5;
 const MAX_COMMENT_PAGES = 5;
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -80,6 +90,8 @@ export interface DecisionConfig {
   mergeAppSlug: string;
   mode: MergePolicyMode;
   mergeMethod: "merge" | "squash" | "rebase";
+  /** GitHub's ID of this repo (GITHUB_REPOSITORY_ID); null when unknown. */
+  repoId: number | null;
 }
 
 /** The reads the owner's ship already does (ship-step.ts), handed in so both paths judge CI and pause the same way. */
@@ -146,7 +158,15 @@ const IssueEvent = z.object({
 const Comment = z.object({ user: Actor, body: z.string().nullable() });
 const DecisionRun = z.object({ id: z.number().int(), external_id: z.string().nullable().optional(), app: z.object({ slug: z.string().optional() }).nullable().optional() });
 const DecisionRuns = z.object({ check_runs: z.array(DecisionRun) });
-const DemotedIssue = z.object({ number: z.number().int().positive(), state: z.enum(["open", "closed"]), labels: z.array(z.object({ name: z.string() })) });
+const DemotedIssue = z.object({
+  number: z.number().int().positive(),
+  title: z.string().optional(),
+  state: z.enum(["open", "closed"]),
+  labels: z.array(z.object({ name: z.string() })),
+  pull_request: z.unknown().optional(),
+});
+/** Who opens demotion issues: the release observer's job token. */
+const OBSERVER_LOGIN = "github-actions[bot]";
 const CheckRun = z.object({ id: z.number().int() });
 
 async function paged<T>(gh: GitHubClient, path: string, schema: z.ZodType<T>, pages: number): Promise<{ items: T[]; complete: boolean }> {
@@ -178,22 +198,30 @@ async function chainOf(gh: GitHubClient, cfg: DecisionConfig, issue: number, pr:
  */
 export async function readDemotion(gh: GitHubClient, repo: string, ownerIds: readonly number[]): Promise<DemotionState> {
   try {
-    const list = await gh.request("GET", `/repos/${repo}/issues?state=all&labels=${encodeURIComponent(DEMOTED_LABEL)}&per_page=100`, undefined, z.array(DemotedIssue));
-    if (list.length >= 100) return "unknown";
+    // The issues labelled now, and every issue the observer opened (so one whose label was removed still counts).
+    const labelled = await gh.request("GET", `/repos/${repo}/issues?state=all&labels=${encodeURIComponent(DEMOTED_LABEL)}&per_page=100`, undefined, z.array(DemotedIssue));
+    const byObserver = await gh.request("GET", `/repos/${repo}/issues?state=all&creator=${encodeURIComponent(OBSERVER_LOGIN)}&per_page=100`, undefined, z.array(DemotedIssue));
+    if (labelled.length >= 100 || byObserver.length >= 100) return "unknown";
+    const seen = new Map<number, z.infer<typeof DemotedIssue>>();
+    for (const i of [...labelled, ...byObserver]) if (i.pull_request === undefined) seen.set(i.number, i);
     const issues: DemotionIssue[] = [];
     let complete = true;
-    for (const i of list) {
+    for (const i of seen.values()) {
+      const labels = i.labels.map((l) => l.name);
+      let everDemotion = labels.includes(DEMOTED_LABEL) || i.title === DEMOTION_ISSUE_TITLE;
       let closedBy: DemotionIssue["closedBy"] = null;
-      if (i.state === "closed") {
+      // Open and labelled demotes without more reads; anything else needs the issue's history.
+      if (i.state === "closed" || !everDemotion) {
         const ev = await paged(gh, `/repos/${repo}/issues/${i.number}/events`, IssueEvent, MAX_EVENT_PAGES);
         if (!ev.complete) complete = false;
+        if (ev.items.some((e) => e.event === "labeled" && e.label?.name === DEMOTED_LABEL)) everDemotion = true;
         const closed = ev.items.filter((e) => e.event === "closed").at(-1);
         if (closed) {
           const app = closed.performed_via_github_app;
           closedBy = { actor: closed.actor, viaApp: app === undefined ? null : app !== null };
         }
       }
-      issues.push({ number: i.number, state: i.state, labels: i.labels.map((l) => l.name), closedBy });
+      issues.push({ number: i.number, state: i.state, labels, everDemotion, closedBy });
     }
     return demotionState(issues, complete, ownerIds);
   } catch {
@@ -260,6 +288,9 @@ export interface DecisionCtx {
   reads: ShipReads;
   deps: DecisionDeps;
   log: (line: string) => void;
+  /** The policy starts no new PR after `deadline` (ms, by `now`). Unset: no time limit (tests). */
+  now?: () => number;
+  deadline?: number;
 }
 
 function isFactoryPull(pull: PullT, cfg: DecisionConfig, defaultBranch: string): boolean {
@@ -274,20 +305,25 @@ function isFactoryPull(pull: PullT, cfg: DecisionConfig, defaultBranch: string):
   );
 }
 
+const ERROR_DECISION: AutonomousMergeDecision = { action: "escalate", reasons: ["error"], reviewedSha: null, carried: false, needsFinalDiff: false };
+
 export async function decideOne(gh: GitHubClient, cfg: DecisionConfig, ctx: DecisionCtx, n: number, opts: { force: boolean }): Promise<DecisionOutcome> {
   const pull = await gh.request("GET", `/repos/${cfg.repo}/pulls/${n}`, undefined, DecisionPull);
   const sha = pull.head.sha;
   if (pull.state !== "open" || pull.merged === true || !SHA40.test(sha) || !isFactoryPull(pull, cfg, ctx.defaultBranch)) return { pr: n, sha, outcome: "skipped" };
   // Already decided for this head, and nothing names this PR: leave it (the event's PR is always decided again).
   const prior = await latestRecord(gh, cfg, sha);
-  if (!opts.force && prior && prior.action !== "wait") return { pr: n, sha, outcome: "unchanged", action: prior.action };
+  // An error escalation isn't a decision: decide again next time.
+  if (!opts.force && prior && prior.action !== "wait" && prior.externalId !== decisionExternalId(ERROR_DECISION, false, sha)) {
+    return { pr: n, sha, outcome: "unchanged", action: prior.action };
+  }
   try {
     return await decideAndAct(gh, cfg, ctx, pull, prior?.externalId ?? null);
   } catch (e) {
     // Fail closed: record an escalation (best effort), never act. Only the error's kind and an HTTP status are logged.
     const why = e instanceof GitHubError ? `HTTP ${e.status}` : e instanceof z.ZodError ? "unexpected GitHub response" : (e as Error).name;
     ctx.log(`merge-policy: #${n}: error (${why}); nothing merged`);
-    const d: AutonomousMergeDecision = { action: "escalate", reasons: ["error"], reviewedSha: null, carried: false, needsFinalDiff: false };
+    const d = ERROR_DECISION;
     await postRecord(gh, cfg, sha, decisionExternalId(d, false, sha), renderDecision(d, sha, { configured: null, effective: null }, [], false)).catch(() => undefined);
     return { pr: n, sha, outcome: "error", action: "escalate", reasons: ["error"] };
   }
@@ -358,7 +394,7 @@ async function decideAndAct(gh: GitHubClient, cfg: DecisionConfig, ctx: Decision
   if (now.head.sha !== sha) d = decideAutonomousMerge({ ...base, headStable: false });
 
   const configured = policy?.autonomy ?? null;
-  const factoryRepo = FACTORY_REPOS.includes(cfg.repo.toLowerCase());
+  const factoryRepo = isFactoryRepo(cfg.repo, cfg.repoId);
   // Read only when it can matter: a decision to act on, or a configured L3 whose effective level the record shows.
   const needsDemotion = d.action === "merge" || (d.reasons.length === 1 && d.reasons[0] === "behind") || configured === "L3";
   const demotion: DemotionState = needsDemotion ? await readDemotion(gh, cfg.repo, cfg.ownerIds) : "none";
@@ -400,7 +436,6 @@ async function act(
     await postRecord(gh, cfg, sha, decisionExternalId(w, false, sha), renderDecision(w, sha, level, [], false));
     return { outcome: "recorded" };
   }
-  await postRecord(gh, cfg, sha, decisionExternalId(d, true, sha), renderDecision(d, sha, level, [], true));
   const created = await gh.request(
     "POST",
     `/repos/${cfg.repo}/check-runs`,
@@ -416,11 +451,21 @@ async function act(
   try {
     await gh.request("PUT", `/repos/${cfg.repo}/pulls/${pull.number}/merge`, { sha, merge_method: cfg.mergeMethod });
   } catch (e) {
-    // Leave nothing passing behind on a head that didn't merge.
-    await gh.request("PATCH", `/repos/${cfg.repo}/check-runs/${created.id}`, { status: "completed", conclusion: "failure", output: { title: "Merge failed", summary: `GitHub refused the merge. Head \`${sha}\`.` } }, CheckRun);
+    // Leave nothing passing behind on a head that didn't merge: turn the check to failure, or, if that fails, post a
+    // newer failing run of the same check, which GitHub reads instead.
+    const failed = { status: "completed", conclusion: "failure", output: { title: "Merge failed", summary: `GitHub refused the merge. Head \`${sha}\`.` } };
+    await gh.request("PATCH", `/repos/${cfg.repo}/check-runs/${created.id}`, failed, CheckRun).catch(async () => {
+      await gh.request("POST", `/repos/${cfg.repo}/check-runs`, { name: MERGE_POLICY_CHECK, head_sha: sha, ...failed }, CheckRun).catch(() => {
+        ctx.log(`merge-policy: #${pull.number} at ${sha.slice(0, 12)}: couldn't turn the merge-policy check to failure`);
+      });
+    });
     ctx.log(`merge-policy: #${pull.number} at ${sha.slice(0, 12)}: merge failed${e instanceof GitHubError ? ` (HTTP ${e.status})` : ""}`);
     return { outcome: "merge-failed" };
   }
+  // The acted record only once the merge happened: the release observer reads it to tell the policy's merges from an
+  // owner's ships (demotion.ts), so a merge that failed must never carry one.
+  const record = () => postRecord(gh, cfg, sha, decisionExternalId(d, true, sha), renderDecision(d, sha, level, [], true));
+  await record().catch(() => record().catch(() => ctx.log(`merge-policy: #${pull.number}: merged, but its acted record couldn't be posted`)));
   ctx.log(`merge-policy: #${pull.number}: merged ${sha.slice(0, 12)} on the policy's own decision (L3)`);
   return { outcome: "merged" };
 }
@@ -434,9 +479,25 @@ export async function runMergeDecisions(gh: GitHubClient, cfg: DecisionConfig, c
   const queue: number[] = eventPr !== undefined ? [eventPr] : [];
   for (const p of open) if (isFactoryPull(p, cfg, ctx.defaultBranch) && !queue.includes(p.number)) queue.push(p.number);
   const out: DecisionOutcome[] = [];
+  let diffs = 0;
+  const counted: DecisionCtx = {
+    ...ctx,
+    deps: {
+      ...ctx.deps,
+      finalDiff: (req) => {
+        diffs++;
+        return ctx.deps.finalDiff(req);
+      },
+    },
+  };
+  const now = ctx.now ?? Date.now;
   for (const n of queue.slice(0, MAX_DECISIONS_PER_RUN)) {
+    if (diffs >= MAX_FINAL_DIFFS_PER_RUN || (ctx.deadline !== undefined && now() >= ctx.deadline)) {
+      ctx.log(`merge-policy: budget for this run used; #${n} and later wait for the next run`);
+      break;
+    }
     try {
-      out.push(await decideOne(gh, cfg, ctx, n, { force: n === eventPr }));
+      out.push(await decideOne(gh, cfg, counted, n, { force: n === eventPr }));
     } catch (e) {
       const why = e instanceof GitHubError ? `HTTP ${e.status}` : e instanceof z.ZodError ? "unexpected GitHub response" : (e as Error).name;
       ctx.log(`merge-policy: #${n}: error (${why}); nothing merged`);

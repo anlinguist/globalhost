@@ -96,12 +96,19 @@ export function runReport(record: RunRecord, extra: string[] = []): string {
 }
 
 /**
- * The run's provenance as its marker records it: `tainted` or `clean`, never both. A run with no recorded provenance
- * gets neither, and the merge policy reads that as tainted (ADR-0015 §7, core merge-policy.ts).
+ * The run's provenance as its marker records it. `tainted` when an owner action behind it was made through an App (or
+ * couldn't be verified), or an earlier run was tainted. Otherwise nothing: never `clean`.
+ *
+ * `clean: true` means ADR-0015 §7's whole definition (ADR-0034 §3): no owner action through an App, no untrusted input
+ * seen by the run (fenced or not), and no web, package or GitHub egress beyond the allowed set. Today the harness
+ * proves only the first. It doesn't record what untrusted text a session read (an owner's issue can quote anything,
+ * and CI logs and review text reach fix rounds) or what the sandbox's egress actually reached. So no marker says
+ * `clean`, the merge policy reads every chain as unproven, and every decision escalates until the runner records
+ * those two facts and this function is changed with them.
  */
-export function provenanceFlag(p: RunProvenance | undefined): { tainted: true } | { clean: true } | Record<string, never> {
+export function provenanceFlag(p: RunProvenance | undefined): { tainted: true } | Record<string, never> {
   if (p === undefined) return {};
-  return p.viaOwnerApp || p.sources.length > 0 ? { tainted: true } : { clean: true };
+  return p.viaOwnerApp || p.sources.length > 0 ? { tainted: true } : {};
 }
 
 export interface PublishContext {

@@ -4,7 +4,8 @@
 import { createRegistry, DECISION_REASONS, ReviewLedgerSchema, ShadowEntrySchema, z, type DeployAdapter, type ShadowEntry } from "@globalhost/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateAt, type GuardrailsRegistry } from "../src/guardrails-eval.js";
-import { FACTORY_REPOS, finalDiffFromGit, ledgerReader, type FinalDiff, type FinalDiffRequest } from "../src/merge-decision.js";
+import { GitHubClient } from "../src/github.js";
+import { FACTORY_REPO_IDS, FACTORY_REPOS, isFactoryRepo, MAX_DECISIONS_PER_RUN, MAX_FINAL_DIFFS_PER_RUN, runMergeDecisions, finalDiffFromGit, ledgerReader, type FinalDiff, type FinalDiffRequest } from "../src/merge-decision.js";
 import { shipStep, type ShipDeps } from "../src/ship-step.js";
 import { bundleOf, OWNER_ID, prRepo, registry as fixtureRegistry, type PrRepo } from "./guardrails-fixtures.js";
 import { BOT, BROKER, fakeGitHub, HEAD, LABEL_AT, OIDC_URL, OLD, OWNER, REPO, scenario, STRANGER, type Call, type Scenario } from "./ship-fixtures.js";
@@ -143,13 +144,39 @@ describe("shadow mode (the default)", () => {
     await expect(run(prScenario(), { GLOBALHOST_MERGE_POLICY: "yes" })).rejects.toThrow(/merge-policy/);
   });
 
-  it("an owner's ship still merges, and the policy's decision is recorded first", async () => {
+  it("an owner's ship goes first: the policy never blocks or delays it (ADR-0034 §1)", async () => {
     const r = await run(scenario({ comments: [builderMarker()] }));
     expect(r.merges).toHaveLength(1);
-    const decision = r.calls.findIndex((c) => c.method === "POST" && (c.body as { name?: string })?.name === "globalhost/merge-decision");
     const merge = r.calls.findIndex((c) => c.method === "PUT" && c.path.endsWith("/merge"));
-    expect(decision).toBeGreaterThanOrEqual(0);
-    expect(decision).toBeLessThan(merge);
+    const firstPolicyRead = r.calls.findIndex((c) => c.path.includes("/pulls?state=open"));
+    expect(merge).toBeGreaterThanOrEqual(0);
+    expect(firstPolicyRead === -1 || firstPolicyRead > merge).toBe(true);
+  });
+
+  it("a policy error never fails the ship job or an owner's ship", async () => {
+    const r = await run(scenario({ comments: [builderMarker()] }), {}, { ledger: async () => { throw new Error("boom"); } }, { decisionDeps: { readLedger: async () => { throw new Error("boom"); }, finalDiff: async () => { throw new Error("boom"); } } });
+    expect(r.merges).toHaveLength(1);
+    expect(r.outcomes.some((o) => o.code === "error")).toBe(false);
+  });
+
+  it("starts no PR once its time budget for the run is used; the rest wait for the next run", async () => {
+    const gh = fakeGitHub(prScenario());
+    const lines: string[] = [];
+    let diffs = 0;
+    const cfg = { repo: REPO, repoId: 338675328, ownerIds: [OWNER.id], factoryBotLogin: BOT.login, mergeAppSlug: "globalhost-merge", mode: "shadow" as const, mergeMethod: "merge" as const };
+    const ctx = {
+      defaultBranch: "main",
+      appActorIds: [],
+      reads: { checks: async () => ({ state: "success" }) as never, paused: async () => false, origin: async () => "owner" as const },
+      deps: { readLedger: async () => okLedger(), finalDiff: async () => (diffs++, cleanDiff()) },
+      log: (l: string) => lines.push(l),
+      now: () => 1000,
+    };
+    const client = new GitHubClient("t", gh.fetchImpl);
+    expect(await runMergeDecisions(client, cfg, { ...ctx, deadline: 1000 }, 12)).toEqual([]);
+    expect(lines.join("\n")).toContain("budget for this run used");
+    expect(diffs).toBe(0);
+    expect(MAX_FINAL_DIFFS_PER_RUN).toBeLessThan(MAX_DECISIONS_PER_RUN);
   });
 
   it("an unchanged decision on the same head isn't posted again", async () => {
@@ -201,9 +228,27 @@ describe("acting (L3 only)", () => {
     expect(FACTORY_REPOS).toEqual(["anlinguist/globalhost"]);
   });
 
-  it("leaves a PR carrying the owner's factory:ship to the owner's ship", async () => {
-    const r = await run(prScenario({ labels: ["factory:ship"], labelled: [12], prEvents: [{ event: "labeled", actor: STRANGER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] }), ACTING);
+  it("leaves a PR carrying factory:ship to the owner's ship", async () => {
+    // Not in this run's ship queue, still labelled: the policy doesn't act on it.
+    const r = await run(prScenario({ labels: ["factory:ship"], labelled: [] }), ACTING);
     noMerge(r);
+  });
+
+  it("a stranger's factory:ship, refused and removed by the ship sweep, neither helps nor blocks the policy", async () => {
+    const r = await run(prScenario({ labels: ["factory:ship"], labelled: [12], prEvents: [{ event: "labeled", actor: STRANGER, created_at: LABEL_AT, label: { name: "factory:ship" }, performed_via_github_app: null }] }), ACTING);
+    expect(r.merges).toHaveLength(1);
+    expect(r.decisions.at(-1)!.external_id).toMatch(/^v1:merge:acted:/);
+  });
+
+  it("posts the acted record only after the merge succeeded, and never leaves a passing check on a failed merge", async () => {
+    const ok = await run(prScenario(), ACTING);
+    const merge = ok.calls.findIndex((c) => c.method === "PUT" && c.path.endsWith("/merge"));
+    const acted = ok.calls.findIndex((c) => c.method === "POST" && /:acted:/.test(String((c.body as { external_id?: string })?.external_id)));
+    expect(acted).toBeGreaterThan(merge);
+    const failed = await run(prScenario({ mergeStatus: 405, patchCheckStatus: 500 }), ACTING);
+    expect(failed.decisions.some((d) => /:acted:/.test(d.external_id ?? ""))).toBe(false);
+    // The PATCH failed, so a newer failing run of the same check was posted.
+    expect(failed.policyChecks.at(-1)!.conclusion).toBe("failure");
   });
 
   it("brings a PR that's behind up to date, pinned to the head", async () => {
@@ -227,6 +272,22 @@ describe("acting (L3 only)", () => {
       noMerge(await run(prScenario({ demoted: demoted("closed"), demotedEvents: closed(STRANGER, null) }), ACTING));
       noMerge(await run(prScenario({ demoted: demoted("closed"), demotedEvents: closed(OWNER, { slug: "globalhost-owner" }) }), ACTING));
       noMerge(await run(prScenario({ demoted: demoted("closed"), demotedEvents: closed(OWNER, undefined) }), ACTING));
+    });
+
+    it("removing the label doesn't restore L3: the observer's issue still demotes until an owner closes it directly", async () => {
+      const unlabelled = (state: "open" | "closed", title = "renamed") => [{ number: 30, title, state, labels: [] }];
+      const labelledOnce = { event: "labeled", actor: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: LABEL_AT, label: { name: "factory:demoted" } };
+      const unlabelledBy = { event: "unlabeled", actor: { login: "globalhost-owner[bot]", id: 9, type: "Bot" }, created_at: LABEL_AT, label: { name: "factory:demoted" } };
+      // Open, label removed and title changed: its history still shows the label.
+      noMerge(await run(prScenario({ observerIssues: unlabelled("open"), demotedEvents: { 30: [labelledOnce, unlabelledBy] } }), ACTING));
+      // Open with the observer's title, label removed: demoted without reading more.
+      noMerge(await run(prScenario({ observerIssues: unlabelled("open", "Factory demoted to L2: an agent merge caused an incident") }), ACTING));
+      // Closed through an App after the label was removed: still demoted.
+      const appClose = { event: "closed", actor: OWNER, created_at: LABEL_AT, performed_via_github_app: { slug: "globalhost-owner" } };
+      noMerge(await run(prScenario({ observerIssues: unlabelled("closed"), demotedEvents: { 30: [labelledOnce, unlabelledBy, appClose] } }), ACTING));
+      // An unrelated issue the bot opened doesn't demote.
+      const other = { event: "closed", actor: STRANGER, created_at: LABEL_AT, performed_via_github_app: null };
+      expect((await run(prScenario({ observerIssues: unlabelled("closed"), demotedEvents: { 30: [other] } }), ACTING)).merges).toHaveLength(1);
     });
 
     it("closed by an owner directly restores L3", async () => {
@@ -349,7 +410,30 @@ describe("provenance, taint and the final diff (adversarial, acting)", () => {
     });
     noMerge(r);
     expect(r.decisions[0]!.external_id).toMatch(/^v1:escalate:/);
-    expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, code: "error" }));
+    expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, code: "decision:error" }));
+  });
+
+  it("an error escalation isn't cached: the next run decides the head again", async () => {
+    const boom = async () => {
+      throw new Error("boom");
+    };
+    const first = await run(prScenario(), {}, { ledger: boom });
+    const errorId = first.decisions[0]!.external_id;
+    const again = await run(
+      prScenario({
+        checkRuns: [
+          { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+          { id: 2, name: "globalhost/merge-decision", status: "completed", conclusion: "neutral", app: { slug: "globalhost-merge" }, external_id: errorId } as Scenario["checkRuns"][number],
+        ],
+      }),
+    );
+    expect(again.decisions[0]!.external_id).toMatch(/^v1:merge:shadow:/);
+  });
+
+  it("the factory repo is matched by ID too, and an unknown ID can't act", () => {
+    expect(isFactoryRepo("anlinguist/renamed", FACTORY_REPO_IDS[0]!)).toBe(true);
+    expect(isFactoryRepo("anlinguist/numu-know", null)).toBe(true);
+    expect(isFactoryRepo("anlinguist/numu-know", 338675328)).toBe(false);
   });
 
   it("the final diff's approval evidence carries only direct label events", async () => {

@@ -342,7 +342,13 @@ export interface DiffInfo {
   paths: string[];
   addedLines: AddedLine[];
   commitMessages: string[];
-  /** `git patch-id --stable` of merge-base..head; UNKNOWN_PATCH_ID for an empty diff. */
+  /**
+   * The diff's exact identity (ADR-0034 §3): SHA-1 of `git diff-tree -r -z --raw --full-index --no-renames` of
+   * merge-base..head, so every touched path with its old and new mode and blob ID. Two heads share it only when they
+   * change the same paths from the same content to the same content, byte for byte (whitespace, binary content and
+   * mode changes included). UNKNOWN_PATCH_ID for an empty diff. Named patchId for the ledger's schema; it replaces
+   * `git patch-id --stable`, which ignores whitespace and mode changes and summarises binary files.
+   */
   patchId: string;
 }
 
@@ -424,7 +430,12 @@ export async function readDiff(bareDir: string, mergeBaseSha: string, headSha: s
   const addedLines = parseAddedLines(patch.toString("utf8"), paths);
   const log = (await gitBytes(bareDir, ["log", "-z", `--max-count=${MAX_COMMITS}`, "--format=%B", `${mergeBaseSha}..${headSha}`])).toString("utf8");
   const commitMessages = log.split("\0").filter((m) => m.length > 0);
-  const full = await gitBytes(bareDir, ["diff", ...common, ...range]);
-  const pid = full.length === 0 ? "" : (await gitBytes(bareDir, ["patch-id", "--stable"], full)).toString("utf8").trim().split(/\s+/)[0] ?? "";
-  return { paths, addedLines, commitMessages, patchId: /^[0-9a-f]{40}$/.test(pid) ? pid : UNKNOWN_PATCH_ID };
+  return { paths, addedLines, commitMessages, patchId: await treeDiffId(bareDir, mergeBaseSha, headSha) };
+}
+
+/** The exact identity of merge-base..head (see DiffInfo.patchId). */
+export async function treeDiffId(bareDir: string, mergeBaseSha: string, headSha: string): Promise<string> {
+  const raw = await gitBytes(bareDir, ["diff-tree", "-r", "-z", "--raw", "--full-index", "--no-renames", "--no-commit-id", mergeBaseSha, headSha]);
+  if (raw.length === 0) return UNKNOWN_PATCH_ID;
+  return createHash("sha1").update("globalhost-tree-diff-v1\0").update(raw).digest("hex");
 }

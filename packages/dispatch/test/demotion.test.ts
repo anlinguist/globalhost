@@ -62,21 +62,24 @@ describe("mergedByPolicy", () => {
     expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBe(false);
   });
 
-  it("an unreadable record fails toward demoting: a merge by the merge App counts", async () => {
-    const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" }, 6: { merged_by: OWNER, merged_at: "x" } }, records: {}, checksStatus: 403 });
-    expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBe(true);
-    expect(await mergedByPolicy(gh, REPO, 6, "globalhost-merge")).toBe(false);
+  it("an unreadable record never demotes (an owner's ship would otherwise count); a merge by anyone but the merge App isn't one", async () => {
+    const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" }, 6: { merged_by: OWNER, merged_at: "x" } }, records: { 6: acted(shaOf(6)) }, checksStatus: 403 });
+    expect(await mergedByPolicy(gh, REPO, 5, "globalhost-merge")).toBeNull();
+    const readable = fake({ pulls: { 6: { merged_by: OWNER, merged_at: "x" } }, records: { 6: acted(shaOf(6)) } });
+    expect(await mergedByPolicy(readable.gh, REPO, 6, "globalhost-merge")).toBe(false);
+    expect(await demotionTriggers(gh, REPO, [{ number: 5, head: { ref: "factory/issue-1" } }], true, "globalhost-merge")).toEqual({ triggers: [], unknown: [5] });
   });
 });
 
 describe("demotionTriggers and the issue", () => {
   it("a failed release of a policy merge, and a GitHub revert of one, demote", async () => {
     const { gh } = fake({ pulls: { 5: { merged_by: MERGE_BOT, merged_at: "x" }, 9: { merged_by: OWNER, merged_at: "x" } }, records: { 5: acted(shaOf(5)) } });
-    expect(await demotionTriggers(gh, REPO, [{ number: 5, head: { ref: "factory/issue-1" } }], true, "globalhost-merge")).toEqual([{ pr: 5, reason: "release-failed" }]);
-    expect(await demotionTriggers(gh, REPO, [{ number: 9, head: { ref: "revert-5-factory/issue-1" } }], false, "globalhost-merge")).toEqual([{ pr: 5, reason: "reverted" }]);
-    // A succeeded release of a policy merge, or a revert of an owner's merge, doesn't.
-    expect(await demotionTriggers(gh, REPO, [{ number: 5, head: { ref: "factory/issue-1" } }], false, "globalhost-merge")).toEqual([]);
-    expect(await demotionTriggers(gh, REPO, [{ number: 10, head: { ref: "revert-9-x" } }], false, "globalhost-merge")).toEqual([]);
+    const t = async (pr: number, ref: string, failed: boolean) => (await demotionTriggers(gh, REPO, [{ number: pr, head: { ref } }], failed, "globalhost-merge")).triggers;
+    expect(await t(5, "factory/issue-1", true)).toEqual([{ pr: 5, reason: "release-failed" }]);
+    expect(await t(9, "revert-5-factory/issue-1", false)).toEqual([{ pr: 5, reason: "reverted" }]);
+    // A confirmed release of a policy merge, or a revert of an owner's merge, doesn't.
+    expect(await t(5, "factory/issue-1", false)).toEqual([]);
+    expect(await t(10, "revert-9-x", false)).toEqual([]);
   });
 
   it("opens one labelled issue with fixed text, or comments on the open one", async () => {

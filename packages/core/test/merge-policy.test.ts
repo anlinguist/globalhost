@@ -59,9 +59,10 @@ function entry(over: Partial<ShadowEntry> = {}): ShadowEntry {
   });
 }
 
-function ledger(runs: ShadowEntry[]): ReviewLedger {
+function ledger(runs: ShadowEntry[], reservedShas: string[] = []): ReviewLedger {
   const spend = runs.reduce((s, r) => s + r.costUsd, 0);
-  return ReviewLedgerSchema.parse({ version: 1, reviewSpendUsd: spend, truncatedSpendUsd: 0, runs, reservations: [] });
+  const reservations = reservedShas.map((sha, i) => ({ runId: `held-${i}`, sha, reservedUsd: 1, reservedAt: "2026-12-03T11:00:00.000Z", day: "2026-12-03" }));
+  return ReviewLedgerSchema.parse({ version: 1, reviewSpendUsd: spend, truncatedSpendUsd: 0, runs, reservations });
 }
 
 const green = summarizeChecks({
@@ -115,6 +116,16 @@ describe("decideAutonomousMerge", () => {
   });
 
   describe("SHA binding (adversarial)", () => {
+    it("a review still running on the head waits, even over an earlier pass (ADR-0034 §3)", () => {
+      const d = decideAutonomousMerge(input({ ledger: { status: "ok", ledger: ledger([entry()], [HEAD]) } }));
+      expect(d.action).toBe("wait");
+      expect(d.reasons).toEqual(["review-in-flight"]);
+      // So does one on the head a carried review came from; one on an unrelated head doesn't.
+      const carried = ledger([entry({ sha: OLD })], [OLD]);
+      expect(decideAutonomousMerge(input({ ledger: { status: "ok", ledger: carried } })).reasons).toContain("review-in-flight");
+      expect(decideAutonomousMerge(input({ ledger: { status: "ok", ledger: ledger([entry()], ["f".repeat(40)]) } })).action).toBe("merge");
+    });
+
     it("stale head: a review of an older head with a different patch doesn't count", () => {
       const d = decideAutonomousMerge(input({ ledger: { status: "ok", ledger: ledger([entry({ sha: OLD, patchId: "e".repeat(40) })]) } }));
       expect(d.action).toBe("wait");
@@ -334,6 +345,12 @@ describe("demotion (adversarial)", () => {
     expect(demotionState([issue({ closedBy: { actor: { id: OWNER, type: "User" }, viaApp: null } })], true, [OWNER])).toBe("demoted");
     expect(demotionState([issue({ closedBy: { actor: { id: OWNER, type: "Bot" }, viaApp: false } })], true, [OWNER])).toBe("demoted");
     expect(demotionState([issue({ closedBy: null })], true, [OWNER])).toBe("demoted");
+  });
+
+  it("removing the label doesn't restore the level: an open issue that ever had it demotes, a closed one needs an owner's direct close", () => {
+    expect(demotionState([issue({ state: "open", labels: [], everDemotion: true, closedBy: null })], true, [OWNER])).toBe("demoted");
+    expect(demotionState([issue({ labels: [], everDemotion: true, closedBy: { actor: { id: OWNER, type: "User" }, viaApp: true } })], true, [OWNER])).toBe("demoted");
+    expect(demotionState([issue({ labels: [], everDemotion: true })], true, [OWNER])).toBe("none");
   });
 
   it("an incomplete read is unknown; issues without the label don't count", () => {

@@ -543,7 +543,10 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   // read or two per merged PR on a failed release or a revert, and nothing otherwise.
   const mergeAppSlug = (env.GLOBALHOST_MERGE_APP_SLUG ?? "").trim() || "globalhost-merge";
   if (!AppSlug.test(mergeAppSlug)) throw new Error("GLOBALHOST_MERGE_APP_SLUG is not a GitHub App slug");
-  const triggers = await demotionTriggers(gh, repo, pulls, failed, mergeAppSlug);
+  // Anything short of confirmed live counts for a policy merge: a release still pending or unverified when the observer
+  // gave up is no better evidence than a failed one.
+  const { triggers, unknown } = await demotionTriggers(gh, repo, pulls, !succeeded, mergeAppSlug);
+  if (unknown.length > 0) ev("demotion_unknown", { prs: unknown, reason: "couldn't tell whether the merge policy merged these; not demoting" });
   if (triggers.length > 0) {
     const issue = await openDemotionIssue(gh, repo, triggers);
     ev("demoted", { issue, prs: triggers.map((t) => t.pr), reasons: triggers.map((t) => t.reason) });
