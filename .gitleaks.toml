@@ -10,3 +10,11 @@ useDefault = true
 description = "Pulumi stack data key, KMS-wrapped"
 regexTarget = "match"
 regexes = ['''^encryptedkey: [A-Za-z0-9+/=]+$''']
+
+# A Cloudflare Access application's AUD tag is a public identifier: it's in every Access JWT the
+# app issues, and the Worker compares it, it never authenticates with it. Exactly the app's
+# ACCESS_AUD line, 64 lowercase hex.
+[[allowlists]]
+description = "Cloudflare Access AUD tag"
+regexTarget = "line"
+regexes = ['''^\s*"ACCESS_AUD": "[0-9a-f]{64}",?$''']
