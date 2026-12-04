@@ -128,12 +128,48 @@ export function toolLine(name: string, state: "running" | "done" | "failed"): st
   return state === "running" ? `Running ${name}` : state === "done" ? `Ran ${name}` : `${name}: refused or failed`;
 }
 
+/** Characters that don't show, or reorder or fake what shows: controls, format (incl. bidi and zero-width), separators. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const SHORT_ESCAPE: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+
+/** Makes every invisible character visible: `\n`, `\r`, `\t`, or `\u{…}` in hex. */
+export function revealInvisible(s: string): string {
+  return s.replace(INVISIBLE, (c) => SHORT_ESCAPE[c] ?? `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}}`);
+}
+
 /**
- * The confirm card's rows: every argument, in the order the backend sent them, each value exactly as it will be used.
- * Strings are shown as they are (no quotes, nothing trimmed); anything else as JSON.
+ * One argument's value for the confirm card, so what's shown is unambiguous: a string in double quotes (an empty or
+ * all-space value, or trailing spaces, can be seen) with `\` and `"` escaped and every invisible character revealed, so
+ * one value can't pose as several lines or hide reordered text; anything else as JSON, invisible characters revealed.
  */
+export function showArg(v: unknown): string {
+  if (typeof v === "string") return `"${revealInvisible(v.replace(/\\/g, "\\\\").replace(/"/g, '\\"'))}"`;
+  return revealInvisible(JSON.stringify(v) ?? String(v));
+}
+
+/** The confirm card's rows: every argument, in the order the backend sent them, each value shown with showArg. */
 export function argRows(args: Record<string, unknown>): Array<{ key: string; value: string }> {
-  return Object.entries(args).map(([key, v]) => ({ key, value: typeof v === "string" ? v : (JSON.stringify(v) ?? String(v)) }));
+  return Object.entries(args).map(([key, v]) => ({ key: revealInvisible(key), value: showArg(v) }));
+}
+
+/**
+ * Runs async tasks one after another. `onBusy(true)` when the first is queued, `onBusy(false)` once the last is done,
+ * whether tasks succeed or throw.
+ */
+export function serialRunner(onBusy: (busy: boolean) => void): (task: () => Promise<void>) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  let queued = 0;
+  return (task) => {
+    if (queued++ === 0) onBusy(true);
+    const run = tail
+      .then(task)
+      .catch(() => undefined)
+      .finally(() => {
+        if (--queued === 0) onBusy(false);
+      });
+    tail = run;
+    return run;
+  };
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;

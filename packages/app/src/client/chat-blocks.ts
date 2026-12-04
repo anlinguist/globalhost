@@ -4,7 +4,7 @@
 //   - A tool's result: inside one labelled box, never outside it. Fenced runs (other people's words) get their own
 //     "Not written by you" box within it. Same subset, same rule: nothing in it is a link or a control.
 //   - The confirm card's arguments: every key and its exact value, as text.
-import { argRows } from "./chat-model.js";
+import { argRows, revealInvisible } from "./chat-model.js";
 import { renderMarkdown } from "./markdown.js";
 import { parseToolText, type MiniDocument, type MiniElement } from "./render.js";
 
@@ -46,7 +46,7 @@ export function argList(doc: MiniDocument, tool: string, args: Record<string, un
     dd.textContent = v;
     dl.append(dt, dd);
   };
-  row("action", tool, "chat-arg-action");
+  row("action", revealInvisible(tool), "chat-arg-action");
   for (const { key, value } of argRows(args)) row(key, value);
   return dl;
 }

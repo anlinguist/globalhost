@@ -14,9 +14,10 @@
 // the iOS keyboard and the home indicator.
 import { MCP_AUTHORIZE } from "./api.js";
 import { assistantText, argList, toolResult } from "./chat-blocks.js";
-import { canSend, confirmKindOf, ERROR_TEXT, errorAction, nearBottom, spendLine, SUGGESTIONS, takeFrames, toolLine, type ChatEvent } from "./chat-model.js";
+import { canSend, confirmKindOf, ERROR_TEXT, errorAction, nearBottom, serialRunner, spendLine, SUGGESTIONS, takeFrames, toolLine, type ChatEvent } from "./chat-model.js";
 import { findConfirmLink } from "./links.js";
 import type { MiniDocument } from "./render.js";
+import { parseRoute } from "./routes.js";
 
 interface GhostSession {
   connected: boolean;
@@ -211,9 +212,21 @@ function updateSpend(s: { todayUsd?: number | null; sessionUsd?: number }): void
   spend.classList.toggle("high", line.high);
 }
 
+/**
+ * One stream at a time: a Confirm pressed while the turn that asked for it is still streaming waits for that turn to
+ * end, and the screen stays busy until the last queued stream is done.
+ */
+const queue = serialRunner((on) => {
+  if (!on) working.remove();
+  setBusy(on);
+});
+
+function stream(path: string, body: unknown | (() => unknown)): Promise<void> {
+  return queue(() => streamOnce(path, typeof body === "function" ? (body as () => unknown)() : body));
+}
+
 /** Streams one POST's events into the log. */
-async function stream(path: string, body: unknown): Promise<void> {
-  setBusy(true);
+async function streamOnce(path: string, body: unknown): Promise<void> {
   const r = await post(path, body);
   try {
     if (typeof r === "string") return void showError(r);
@@ -231,9 +244,6 @@ async function stream(path: string, body: unknown): Promise<void> {
     }
   } catch {
     showError("upstream");
-  } finally {
-    working.remove();
-    setBusy(false);
   }
 }
 
@@ -271,11 +281,17 @@ function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>): HTMLElement {
   const settle = (approve: boolean) => {
     yes.disabled = true;
     no.disabled = true;
-    if (!conversation) return;
     awaiting = false;
-    foot.replaceChildren(el("p", approve ? "chat-card-done tone-act" : "chat-card-done muted", approve ? "Confirmed" : "Cancelled"));
+    refreshComposer();
     card.classList.add("answered");
-    void stream("/api/ghost/confirm", { conversation, action: e.action, approve });
+    if (!conversation) {
+      // The chat ended under the card (or never started): nothing to confirm, and the composer is free again.
+      foot.replaceChildren(el("p", "chat-card-done muted", "This chat ended. Nothing was done."));
+      return;
+    }
+    foot.replaceChildren(el("p", approve ? "chat-card-done tone-act" : "chat-card-done muted", approve ? "Confirmed" : "Cancelled"));
+    // Queued behind the turn still streaming, if any; the conversation is read when it actually runs.
+    void stream("/api/ghost/confirm", () => ({ conversation, action: e.action, approve }));
   };
   const yes = button("Confirm", () => settle(true));
   const no = button("Cancel", () => settle(false), "btn quiet");
@@ -480,6 +496,9 @@ function wire(): void {
 export async function renderChat(show: (...children: Node[]) => void): Promise<void> {
   const title = el("h1", "title", "Chat");
   const s = await ghostSession();
+  // The owner may have left while the session was being read: then this screen must not draw over the new one, nor
+  // put the page into chat mode (route() clears it on every navigation).
+  if (parseRoute(location.hash).screen !== "chat") return;
   if (s === "off") return show(title, el("p", "muted", "Chat is off."));
   if (typeof s === "string") {
     const err = el("div", "panel");

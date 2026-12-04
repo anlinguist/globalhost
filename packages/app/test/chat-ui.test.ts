@@ -2,7 +2,7 @@
 // it has no HTML sink, so passing means everything was built from text.
 import { describe, expect, it } from "vitest";
 import { argList, assistantText, toolResult } from "../src/client/chat-blocks.js";
-import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, spendLine, SUGGESTIONS, toolLine } from "../src/client/chat-model.js";
+import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, revealInvisible, serialRunner, showArg, spendLine, SUGGESTIONS, toolLine } from "../src/client/chat-model.js";
 import { doc, type FakeElement } from "./fakedom.js";
 
 const HOSTILE = '<img src=x onerror=alert(1)> [click](javascript:alert(1)) https://evil.example/ <a href="https://evil.example">x</a>';
@@ -56,12 +56,12 @@ describe("a tool's result", () => {
 });
 
 describe("the confirm card's arguments", () => {
-  it("lists the action and every argument, values exactly as sent, in order", () => {
+  it("lists the action and every argument in order, strings quoted, the rest as JSON", () => {
     const args = { repo: "anlinguist/numu-know", pr: 61, body: "  two\nlines  ", flags: ["a", 1], ok: true, none: null };
     expect(argRows(args)).toEqual([
-      { key: "repo", value: "anlinguist/numu-know" },
+      { key: "repo", value: '"anlinguist/numu-know"' },
       { key: "pr", value: "61" },
-      { key: "body", value: "  two\nlines  " },
+      { key: "body", value: '"  two\\nlines  "' },
       { key: "flags", value: '["a",1]' },
       { key: "ok", value: "true" },
       { key: "none", value: "null" },
@@ -71,13 +71,108 @@ describe("the confirm card's arguments", () => {
     const dds = dl.all().filter((x) => x.tag === "dd").map((x) => x.textContent);
     expect(dts).toEqual(["action", "repo", "pr", "body", "flags", "ok", "none"]);
     expect(dds[0]).toBe("steer");
-    expect(dds[3]).toBe("  two\nlines  ");
+    expect(dds[3]).toBe('"  two\\nlines  "');
+    // Nothing shown spans lines: one value can't pose as several rows.
+    for (const d of dds) expect(d).not.toMatch(/[\n\r]/);
+  });
+
+  it("keeps normal text readable", () => {
+    expect(showArg("Weekly streak card: ship it, café 👻")).toBe('"Weekly streak card: ship it, café 👻"');
+  });
+
+  it("makes empty, all-space and trailing-space values visible", () => {
+    expect(showArg("")).toBe('""');
+    expect(showArg("   ")).toBe('"   "');
+    expect(showArg("main ")).toBe('"main "');
+  });
+
+  it("escapes quotes and backslashes so a value can't fake its own end", () => {
+    expect(showArg('a" , "repo": "evil')).toBe('"a\\" , \\"repo\\": \\"evil"');
+    expect(showArg("C:\\n")).toBe('"C:\\\\n"');
+  });
+
+  it("shows newlines, tabs and carriage returns as escapes", () => {
+    expect(showArg("one\ntwo\r\n\tthree")).toBe('"one\\ntwo\\r\\n\\tthree"');
+  });
+
+  it("reveals controls, zero-width, bidi and other format characters", () => {
+    const cases: Array<[string, string]> = [
+      ["\u0000", "\\u{0000}"],
+      ["\u001b", "\\u{001B}"],
+      ["\u007f", "\\u{007F}"],
+      ["\u0085", "\\u{0085}"],
+      ["\u200b", "\\u{200B}"],
+      ["\u200c", "\\u{200C}"],
+      ["\u200d", "\\u{200D}"],
+      ["\u200e", "\\u{200E}"],
+      ["\u200f", "\\u{200F}"],
+      ["\u202a", "\\u{202A}"],
+      ["\u202e", "\\u{202E}"],
+      ["\u2066", "\\u{2066}"],
+      ["\u2069", "\\u{2069}"],
+      ["\ufeff", "\\u{FEFF}"],
+      ["\u00ad", "\\u{00AD}"],
+      ["\u2060", "\\u{2060}"],
+      ["\u2028", "\\u{2028}"],
+      ["\u2029", "\\u{2029}"],
+      ["\u{E0001}", "\\u{E0001}"],
+    ];
+    for (const [c, shown] of cases) expect(showArg(`a${c}b`), JSON.stringify(c)).toBe(`"a${shown}b"`);
+    // A right-to-left override can't flip how a repo name reads.
+    expect(showArg("anlinguist/\u202Ewonk-umun")).toBe('"anlinguist/\\u{202E}wonk-umun"');
+  });
+
+  it("reveals invisible characters inside non-string values and keys too", () => {
+    expect(showArg(["x\u200by"])).toBe('["x\\u{200B}y"]');
+    expect(argRows({ "re\u202epo": "x" })[0]!.key).toBe("re\\u{202E}po");
+    expect(revealInvisible("plain")).toBe("plain");
   });
 
   it("shows hostile values as text", () => {
     const dl = argList(doc, "file_idea", { title: HOSTILE }) as FakeElement;
     expect(tags(dl)).toEqual(["dl", "dt", "dd", "dt", "dd"]);
-    expect(dl.textContent).toContain(HOSTILE);
+    expect(dl.textContent).toContain(HOSTILE.replace(/"/g, '\\"'));
+  });
+});
+
+describe("the stream queue", () => {
+  it("runs one task at a time, in order, busy from the first queued to the last done", async () => {
+    const seen: string[] = [];
+    const run = serialRunner((b) => seen.push(b ? "busy" : "idle"));
+    let release!: () => void;
+    const first = run(
+      () =>
+        new Promise<void>((r) => {
+          seen.push("first:start");
+          release = () => {
+            seen.push("first:end");
+            r();
+          };
+        }),
+    );
+    const second = run(async () => {
+      seen.push("second");
+    });
+    await Promise.resolve();
+    expect(seen).toEqual(["busy", "first:start"]);
+    release();
+    await Promise.all([first, second]);
+    expect(seen).toEqual(["busy", "first:start", "first:end", "second", "idle"]);
+  });
+
+  it("keeps going, and goes idle, after a task throws", async () => {
+    const seen: string[] = [];
+    const run = serialRunner((b) => seen.push(b ? "busy" : "idle"));
+    const a = run(async () => {
+      throw new Error("boom");
+    });
+    const b = run(async () => {
+      seen.push("b");
+    });
+    await Promise.all([a, b]);
+    expect(seen).toEqual(["busy", "b", "idle"]);
+    await run(async () => undefined);
+    expect(seen).toEqual(["busy", "b", "idle", "busy", "idle"]);
   });
 });
 
@@ -139,5 +234,31 @@ describe("the screen's source", () => {
     expect(src).toMatch(/button\(s, \(\) => fillComposer\(s\), "chat-suggestion"\)/);
     const fill = src.slice(src.indexOf("function fillComposer"), src.indexOf("function updateSpend"));
     expect(fill).not.toMatch(/submit|stream|post\(/);
+  });
+
+  it("draws nothing, and doesn't enter chat mode, if the owner left while the session was read", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    const body = src.slice(src.indexOf("export async function renderChat"));
+    const awaited = body.indexOf("await ghostSession()");
+    const guard = body.indexOf('if (parseRoute(location.hash).screen !== "chat") return;');
+    expect(awaited).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(awaited);
+    expect(guard).toBeLessThan(body.indexOf("show("));
+    expect(guard).toBeLessThan(body.indexOf('classList.add("chat-mode")'));
+    // And every navigation leaves chat mode first.
+    const app = await readFile(new URL("../src/client/app.ts", import.meta.url), "utf8");
+    const route = app.slice(app.indexOf("function route()"));
+    expect(route.indexOf('classList.remove("chat-mode"')).toBeGreaterThan(0);
+    expect(route.indexOf('classList.remove("chat-mode"')).toBeLessThan(route.indexOf("renderInbox"));
+  });
+
+  it("frees the composer when a confirmation can't be sent, and queues Confirm behind the running stream", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    const settle = src.slice(src.indexOf("const settle = "), src.indexOf('const yes = button("Confirm"'));
+    expect(settle.indexOf("awaiting = false")).toBeLessThan(settle.indexOf("if (!conversation)"));
+    expect(settle).toMatch(/stream\("\/api\/ghost\/confirm", \(\) =>/);
+    expect(src).toMatch(/return queue\(\(\) => streamOnce\(/);
   });
 });
