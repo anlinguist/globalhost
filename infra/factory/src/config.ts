@@ -1,5 +1,6 @@
 import { OwnerPasskeySchema } from "@globalhost/core";
 import { z } from "zod";
+import { GhostConfigSchema } from "./ghost.js";
 
 /** Immutable numeric IDs only: names can be renamed and re-registered (ADR-0013). */
 const numericId = z.string().regex(/^[1-9][0-9]{0,19}$/, "expected a numeric GitHub ID");
@@ -265,6 +266,11 @@ export const FactoryConfigSchema = z
      * the app Worker checks. Needs the `cloudflare` config. The Worker itself is deployed with Wrangler (packages/app).
      */
     ghostApp: z.enum(["off", "on"]).default("off"),
+    /**
+     * G.Host's chat backend (ADR-0024, `src/ghost.ts`). `enabled: off` (the default) creates nothing. On needs
+     * `ghostApp: on`, the `cloudflare` config and the `ghostPrivate` secret config; the service itself waits for `image`.
+     */
+    ghost: GhostConfigSchema.default({ enabled: "off", limits: { ghostDailyUsd: 2 }, connectors: { cloudflare: "off", gcp: "off", sentry: "off", posthog: "off" } }),
   })
   .strict();
 export type FactoryConfig = z.infer<typeof FactoryConfigSchema>;

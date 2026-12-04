@@ -6,6 +6,7 @@ import {
   budgetCycle,
   lastCompleteDay,
   OTHER_REPO,
+  parseGhostUsage,
   parseRuns,
   parseSpend,
   parseSpendName,
@@ -763,5 +764,30 @@ describe("budget watcher", () => {
     expect(markdown).toContain("Cycle to date: **$3.00**");
     expect(markdown).toContain("security-audit.yml");
     expect(markdown).toContain("local `globalhost run`");
+  });
+});
+
+describe("G.Host usage (ADR-0024 §8)", () => {
+  const usage = (day: string, usdMicros: number, extra: Record<string, unknown> = {}): StoredObject => ({
+    name: `ghost-state/usage/${day}.json`,
+    body: JSON.stringify({ version: 1, day, usdMicros, sessions: 2, turns: 5, inputTokens: 1, outputTokens: 1, ...extra }),
+  });
+
+  it("adds G.Host's own spend to the report, outside the cycle cap", () => {
+    const ghost = parseGhostUsage([usage("2026-11-12", 400_000), usage("2026-11-13", 1_250_000), usage("2026-11-01", 9_000_000), { name: "ghost-state/usage/2026-11-11.json", body: "{" }]);
+    expect(ghost.corrupt).toBe(1);
+    const r = aggregateMetrics({ now: NOW, runs: parseRuns([]), spend: parseSpend([]), repos: REPOS, ghost });
+    expect(r.ghost).toEqual({ cycleUsd: 1.65, dayUsd: 1.25, sessions: 4, turns: 10, corrupt: 1 });
+    expect(r.cycle.spendUsd).toBe(0);
+    expect(renderMetricsMarkdown(r)).toContain(
+      "G.Host chat (its own `globalhost-ghost` workspace, outside the cap): $1.65 this cycle, $1.25 on 2026-11-13, 4 sessions, 10 messages. 1 usage record unreadable.",
+    );
+  });
+
+  it("a record under the wrong name is corrupt; no records means no G.Host line", () => {
+    expect(parseGhostUsage([{ ...usage("2026-11-12", 1), name: "ghost-state/usage/2026-11-13.json" }]).corrupt).toBe(1);
+    const r = aggregateMetrics({ now: NOW, runs: parseRuns([]), spend: parseSpend([]), repos: REPOS, ghost: { days: [], corrupt: 0 } });
+    expect(r.ghost).toBeUndefined();
+    expect(renderMetricsMarkdown(r)).not.toContain("G.Host");
   });
 });

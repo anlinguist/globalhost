@@ -313,6 +313,10 @@ With `router` or `on`, `pulumi preview` shows the router's bindings and the poli
 
 To end every share at once (e.g. the MCP Worker is suspect), raise `shareEpoch` and `pulumi up`. Rotating the hop key is `pulumi up --replace` on `share-hop-key`; shared PRs' guests are locked out until each PR's next preview deploy.
 
+### G.Host chat backend (ADR-0024, `src/ghost.ts`)
+
+Behind `ghost.enabled` (default `off`: nothing is created). On needs `ghostApp: on`, the `cloudflare` config and the secret config `ghostPrivate` (repos G.Host may act on, with GitHub IDs and visibility, and the Anthropic federation IDs: private names stay out of this public repo). It creates `sa:globalhost-ghost`, the KMS key ring `globalhost-ghost` (can't be deleted), the secret `globalhost-ghost-mcp-grant`, a conditioned grant on `ghost/` and `ghost-state/` in the control bucket, lifecycle rules for both, and a condition on the nightly and cleanup readers leaving `ghost/` out. The public, one-instance Cloud Run service comes once `ghost.image` is set. Outputs: `ghostServiceAccount`, `ghostServiceAccountUniqueId` (for the Anthropic federation rule), `ghostServiceUrl` (for the app Worker's `GHOST_BACKEND_URL`). Full order of owner steps: `packages/ghost/README.md`.
+
 ### G.Host app (ADR-0030)
 
 Behind `ghostApp` (`off` by default). Not applied yet; the owner decides when. In order:

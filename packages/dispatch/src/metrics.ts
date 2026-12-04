@@ -391,7 +391,52 @@ export interface MetricsReport {
   };
   dailyLimitUsd: number;
   notes: { runsWithoutBaseline: number; reposWithoutMergeCount: number };
+  /** G.Host chat (ADR-0024), from its own daily usage records; absent when G.Host has never run. */
+  ghost?: GhostCycleUsage;
   findings: Finding[];
+}
+
+/** G.Host's spend this cycle and on the report's day. It runs in its own Console workspace, outside the cycle cap. */
+export interface GhostCycleUsage {
+  cycleUsd: number;
+  dayUsd: number;
+  sessions: number;
+  turns: number;
+  corrupt: number;
+}
+
+/** `ghost-state/usage/<day>.json`, written by packages/ghost (budget.ts). Only numbers are read. */
+const GhostUsageSchema = z.object({
+  version: z.literal(1),
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  usdMicros: z.number().int().nonnegative(),
+  sessions: z.number().int().nonnegative(),
+  turns: z.number().int().nonnegative(),
+});
+export const GHOST_USAGE_PREFIX = "ghost-state/usage/";
+
+export interface ParsedGhostUsage {
+  days: { day: string; usd: number; sessions: number; turns: number }[];
+  corrupt: number;
+}
+
+export function parseGhostUsage(objects: readonly StoredObject[]): ParsedGhostUsage {
+  const days: ParsedGhostUsage["days"] = [];
+  let corrupt = 0;
+  for (const o of objects) {
+    let r;
+    try {
+      r = GhostUsageSchema.safeParse(JSON.parse(o.body));
+    } catch {
+      r = undefined;
+    }
+    if (!r?.success || o.name !== `${GHOST_USAGE_PREFIX}${r.data.day}.json`) {
+      corrupt++;
+      continue;
+    }
+    days.push({ day: r.data.day, usd: r.data.usdMicros / 1_000_000, sessions: r.data.sessions, turns: r.data.turns });
+  }
+  return { days, corrupt };
 }
 
 export interface AggregateInput {
@@ -401,6 +446,8 @@ export interface AggregateInput {
   repos: ReadonlyMap<string, RepoInfo>;
   /** The PR ledgers' holds. They outlast the spend window, so the watcher reads them as well. */
   ledgers?: ParsedLedgers;
+  /** G.Host's daily usage records (ADR-0024 §8). */
+  ghost?: ParsedGhostUsage;
 }
 
 const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
@@ -408,7 +455,7 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 const distinct = (items: readonly string[]) => new Set(items).size;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function aggregateMetrics({ now, runs, spend, repos, ledgers = { holds: [], corrupt: [] } }: AggregateInput): MetricsReport {
+export function aggregateMetrics({ now, runs, spend, repos, ledgers = { holds: [], corrupt: [] }, ghost }: AggregateInput): MetricsReport {
   const day = lastCompleteDay(now);
   const cycle = budgetCycle(day);
   const label = (repo: string | null) => (repo !== null && repos.get(repo)?.public === true ? repo : OTHER_REPO);
@@ -594,7 +641,19 @@ export function aggregateMetrics({ now, runs, spend, repos, ledgers = { holds: [
       runsWithoutBaseline: runs.events.filter((e) => e.noBaseline && inCycle(e.day)).length,
       reposWithoutMergeCount: [...repos.values()].filter((r) => r.public && r.mergedDays === null).length,
     },
+    ...(ghost && (ghost.days.length > 0 || ghost.corrupt > 0) ? { ghost: ghostCycle(ghost, cycle.start, day) } : {}),
     findings,
+  };
+}
+
+function ghostCycle(g: ParsedGhostUsage, from: string, to: string): GhostCycleUsage {
+  const inCycle = g.days.filter((d) => d.day >= from && d.day <= to);
+  return {
+    cycleUsd: addUsd(...inCycle.map((d) => d.usd)),
+    dayUsd: addUsd(...inCycle.filter((d) => d.day === to).map((d) => d.usd)),
+    sessions: inCycle.reduce((n, d) => n + d.sessions, 0),
+    turns: inCycle.reduce((n, d) => n + d.turns, 0),
+    corrupt: g.corrupt,
   };
 }
 
@@ -656,6 +715,12 @@ export function renderMetricsMarkdown(report: MetricsReport): string {
     "",
     ...(cycle.released.count > 0
       ? [`Released without settling this cycle: **${plural(cycle.released.count, "reservation")}, ${usd(cycle.released.usd)}**. Those sessions died, so the Console can read higher by up to that (\`cleanup.yml\`).`, ""]
+      : []),
+    ...(report.ghost
+      ? [
+          `G.Host chat (its own \`globalhost-ghost\` workspace, outside the cap): ${usd(report.ghost.cycleUsd)} this cycle, ${usd(report.ghost.dayUsd)} on ${report.day}, ${plural(report.ghost.sessions, "session")}, ${plural(report.ghost.turns, "message")}.${report.ghost.corrupt > 0 ? ` ${plural(report.ghost.corrupt, "usage record")} unreadable.` : ""}`,
+          "",
+        ]
       : []),
     `Run records against the ledger, ${drift.from} to ${drift.to}: ${usd(drift.runRecordsUsd)} and ${usd(drift.ledgerUsd)}, a difference of ${usd(drift.diffUsd)} added up per repo (allowed ${usd(drift.allowedUsd)}).${drift.unknownBaseline ? " Not checked: a resumed run in this window has no earlier turn on record." : ""}`,
     "",

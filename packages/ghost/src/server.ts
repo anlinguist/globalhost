@@ -1,0 +1,194 @@
+/**
+ * HTTP surface of globalhost-ghost. Reached only through the app Worker, which forwards `/api/ghost/*` unchanged.
+ *
+ *   GET  /healthz                    liveness (no Access needed; says nothing)
+ *   GET  /api/ghost/session          {connected, enabled, limitUsd}
+ *   POST /api/ghost/connect          starts the MCP OAuth flow: {authorizeUrl} + the flow cookie
+ *   GET  /api/ghost/oauth/callback   the MCP server's redirect; 303 to /#/chat
+ *   POST /api/ghost/disconnect       forgets the grant and revokes it
+ *   POST /api/ghost/chat             {conversation?, message} -> text/event-stream of ChatEvents
+ *   POST /api/ghost/confirm          {conversation, action, approve} -> text/event-stream (the turn continues)
+ *   POST /api/ghost/memory           {conversation, id, keep} -> {result}
+ *   POST /api/ghost/end              {conversation}
+ *
+ * Every route but /healthz needs the owner's Access JWT; every POST needs the app's Origin (access.ts).
+ */
+import { createHash, randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
+import type { KeySource } from "@globalhost/access-guard";
+import { ACCESS_HEADER, checkAccess, checkOrigin } from "./access.js";
+import type { GhostConfig } from "./config.js";
+import type { McpGrant } from "./grant.js";
+import type { ChatEvent, Harness } from "./harness.js";
+import type { Logger } from "./log.js";
+
+export const FLOW_COOKIE = "__Host-ghost-agent-flow";
+const MAX_BODY = 32 * 1024;
+
+export interface ServerDeps {
+  cfg: Pick<GhostConfig, "appOrigin" | "accessTeam" | "accessAud" | "owners" | "limits">;
+  keys: KeySource;
+  grant: Pick<McpGrant, "connect" | "callback" | "connected" | "disconnect">;
+  harness: Pick<Harness, "chat" | "confirm" | "decideMemory" | "end">;
+  log: Logger;
+  /** Milliseconds. */
+  now: () => number;
+}
+
+const ChatBody = z.strictObject({
+  conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/).optional(),
+  message: z.string().min(1).max(8000),
+});
+const ConfirmBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), action: z.string().regex(/^[A-Za-z0-9_-]{24}$/), approve: z.boolean() });
+const MemoryBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/), id: z.string().regex(/^[A-Za-z0-9_-]{16}$/), keep: z.boolean() });
+const EndBody = z.strictObject({ conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/) });
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+};
+
+function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string | string[]> = {}): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { ...SECURITY_HEADERS, "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text), ...extra });
+  res.end(text);
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const type = req.headers["content-type"] ?? "";
+  if (!/^application\/json(;|$)/i.test(type)) throw new Error("type");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) {
+    size += c.length;
+    if (size > MAX_BODY) throw new Error("size");
+    chunks.push(c);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function cookie(req: IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return v.join("=");
+  }
+  return undefined;
+}
+
+const hash = (s: string) => createHash("sha256").update(s).digest("base64url");
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? (v.length === 1 ? v[0] : undefined) : v);
+
+/** A text/event-stream response; events are written as they happen. */
+function sse(res: ServerResponse): (e: ChatEvent) => void {
+  res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" });
+  res.flushHeaders();
+  return (e) => {
+    if (!res.writableEnded) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+  };
+}
+
+export function createHandler(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  const route = routes(d);
+  return async (req, res) => {
+    try {
+      await route(req, res);
+    } catch {
+      d.log("ERROR", "request failed", {});
+      if (!res.headersSent) send(res, 500, { error: "internal" });
+      else res.end();
+    }
+  };
+}
+
+function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://ghost.invalid");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+    if (path === "/healthz" && method === "GET") return send(res, 200, { ok: true });
+    if (!path.startsWith("/api/ghost/")) return send(res, 404, { error: "not_found" });
+
+    const access = await checkAccess(req.headersDistinct[ACCESS_HEADER], {
+      team: d.cfg.accessTeam,
+      aud: d.cfg.accessAud,
+      owners: d.cfg.owners,
+      keys: d.keys,
+      now: () => Math.floor(d.now() / 1000),
+    });
+    if (!access.ok) {
+      d.log("WARNING", "request rejected", { reason: access.reason, method });
+      return send(res, 403, { error: "forbidden" });
+    }
+    if (method === "POST" && !checkOrigin(one(req.headersDistinct.origin), one(req.headersDistinct["sec-fetch-site"]), d.cfg.appOrigin)) {
+      d.log("WARNING", "request rejected", { reason: "origin", method });
+      return send(res, 403, { error: "forbidden" });
+    }
+
+    try {
+      if (method === "GET" && path === "/api/ghost/session") {
+        return send(res, 200, { enabled: true, connected: await d.grant.connected(), limitUsd: d.cfg.limits.ghostDailyUsd });
+      }
+      if (method === "GET" && path === "/api/ghost/oauth/callback") {
+        const nonce = cookie(req, FLOW_COOKIE);
+        const clear = `${FLOW_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+        const state = url.searchParams.get("state") ?? "";
+        const code = url.searchParams.get("code") ?? "";
+        const r =
+          nonce && /^[A-Za-z0-9_-]{32}$/.test(nonce)
+            ? await d.grant.callback({ state, code, iss: url.searchParams.get("iss"), browserHash: hash(nonce) })
+            : ({ ok: false, reason: "browser" } as const);
+        res.writeHead(303, { ...SECURITY_HEADERS, location: r.ok ? "/#/chat" : `/#/chat?connect=${r.reason}`, "set-cookie": clear });
+        return void res.end();
+      }
+      if (method !== "POST") return send(res, 405, { error: "method" });
+      let body: unknown;
+      try {
+        body = await readJson(req);
+      } catch {
+        return send(res, 400, { error: "bad_request" });
+      }
+      switch (path) {
+        case "/api/ghost/connect": {
+          const nonce = randomBytes(24).toString("base64url");
+          const { authorizeUrl } = d.grant.connect(hash(nonce));
+          return send(res, 200, { authorizeUrl }, { "set-cookie": `${FLOW_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600` });
+        }
+        case "/api/ghost/disconnect":
+          return send(res, 200, await d.grant.disconnect());
+        case "/api/ghost/chat": {
+          const b = ChatBody.safeParse(body);
+          if (!b.success) return send(res, 400, { error: "bad_request" });
+          const emit = sse(res);
+          await d.harness.chat(b.data.conversation, b.data.message, emit);
+          return void res.end();
+        }
+        case "/api/ghost/confirm": {
+          const b = ConfirmBody.safeParse(body);
+          if (!b.success) return send(res, 400, { error: "bad_request" });
+          const emit = sse(res);
+          await d.harness.confirm(b.data.conversation, b.data.action, b.data.approve, emit);
+          return void res.end();
+        }
+        case "/api/ghost/memory": {
+          const b = MemoryBody.safeParse(body);
+          if (!b.success) return send(res, 400, { error: "bad_request" });
+          return send(res, 200, { result: await d.harness.decideMemory(b.data.conversation, b.data.id, b.data.keep) });
+        }
+        case "/api/ghost/end": {
+          const b = EndBody.safeParse(body);
+          if (!b.success) return send(res, 400, { error: "bad_request" });
+          return send(res, 200, { ended: await d.harness.end(b.data.conversation) });
+        }
+        default:
+          return send(res, 404, { error: "not_found" });
+      }
+    } catch {
+      d.log("ERROR", "request failed", { path: path.slice(0, 40) });
+      if (!res.headersSent) return send(res, 500, { error: "internal" });
+      res.end();
+    }
+  };
+}

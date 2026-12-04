@@ -1,0 +1,15 @@
+/* The Chat screen (ADR-0024; src/client/chat.ts). Uses the app's variables from styles.css. */
+.chat-log { display: grid; gap: 10px; margin: 8px 0 16px; }
+.chat-msg { border-radius: 14px; padding: 8px 12px; max-width: 92%; overflow-wrap: anywhere; }
+.chat-msg p { margin: 4px 0; white-space: pre-wrap; }
+.chat-msg.owner { justify-self: end; background: var(--accent); color: var(--on-accent); }
+.chat-msg.assistant { justify-self: start; background: var(--calm-bg); }
+.chat-tool { font-size: 14px; }
+.chat-tool summary { cursor: pointer; }
+.chat-tool-text, .chat-args { white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; margin: 6px 0; max-height: 320px; overflow: auto; }
+.chat-card { display: grid; gap: 8px; }
+.chat-diff ul { margin: 4px 0; padding-left: 20px; }
+.chat-error { color: var(--warn); }
+.chat-cost, .chat-limit { font-size: 13px; }
+.chat-compose { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
+.chat-input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--faint); background: transparent; color: inherit; resize: vertical; min-height: 44px; }

@@ -1,0 +1,500 @@
+/**
+ * The conversation harness (ADR-0024 §6, §8): one Managed Agents session per conversation, driven by the backend.
+ *
+ * Per turn:
+ *   1. Caps first: the session's turn and token caps, then the day's budget (`limits.ghostDailyUsd`). The session's
+ *      server-side budget is set to what the day has left, so Managed Agents stops it there too.
+ *   2. The owner's text goes in as the user message: it is the only direction the model gets.
+ *   3. Each `agent.custom_tool_use` comes back here. Arguments are checked (policy.ts); reads run through the MCP grant
+ *      and their output goes back fenced as untrusted (packages/sanitize); writes are checked against the taint rule
+ *      and then wait for the owner's tap in the app. One write per batch; a declined one is reported as declined.
+ *   4. At the end of the turn, the session's cost is read back and added to the day's ledger.
+ *
+ * The owner sees everything the session does: its text, each tool call and result, each proposed write.
+ * A conversation idle for `idleMinutes` ends and its session is deleted (GitHub is the record, memory the cache).
+ */
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { fenceUntrusted } from "@globalhost/sanitize";
+import { ghostRoleDefinition, type SkillPin } from "@globalhost/roles";
+import type { GhostAgentsApi, GhostEvent } from "./agents.js";
+import { BudgetError, type Budget } from "./budget.js";
+import type { GhostConfig } from "./config.js";
+import type { CallOutcome, McpGrant } from "./grant.js";
+import type { Logger } from "./log.js";
+import type { Memory } from "./memory.js";
+import { describeWrite, Directory, isLocalTool, isReadTool, isWriteTool, parseArgs, Taint, toolDefinitions, type WriteTool } from "./policy.js";
+
+export type ChatEvent =
+  | { type: "conversation"; id: string }
+  | { type: "text"; text: string }
+  | { type: "tool"; call: string; name: string; phase: "start" }
+  | { type: "tool_result"; call: string; name: string; text: string; isError: boolean }
+  | { type: "confirm"; action: string; tool: WriteTool; summary: string; args: Record<string, unknown> }
+  | { type: "memory"; id: string; repo: string; before: string[]; after: string[] }
+  | { type: "notice"; code: string; text: string }
+  | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
+  | { type: "error"; code: ErrorCode };
+
+export type ErrorCode =
+  | "not_connected"
+  | "conversation_gone"
+  | "busy"
+  | "awaiting_confirmation"
+  | "no_such_action"
+  | "turn_cap"
+  | "token_cap"
+  | "daily_cap"
+  | "budget_unreadable"
+  | "upstream";
+
+export type Sink = (e: ChatEvent) => void;
+
+interface PendingWrite {
+  action: string;
+  toolUseId: string;
+  tool: WriteTool;
+  args: Record<string, unknown>;
+}
+
+interface Conversation {
+  id: string;
+  sessionId: string;
+  taint: Taint;
+  turns: number;
+  toolCalls: number;
+  lastActive: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  counted: boolean;
+  busy: boolean;
+  pending: PendingWrite | undefined;
+  seen: Set<string>;
+}
+
+export interface HarnessDeps {
+  cfg: Pick<GhostConfig, "limits" | "repos" | "connectors" | "model" | "skillDir">;
+  api: GhostAgentsApi;
+  grant: Pick<McpGrant, "call" | "connected">;
+  budget: Budget;
+  memory: Memory;
+  log: Logger;
+  now: () => number;
+}
+
+const MAX_TOOL_TEXT = 20_000;
+const id = () => randomBytes(18).toString("base64url");
+const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/** What the model is told when a read fails; fixed text only. */
+function outcomeText(o: Exclude<CallOutcome, { kind: "ok" }>): string {
+  return o.kind === "not_connected" ? "G.Host's connection to the factory has ended; the owner must reconnect in Settings." : "The factory didn't answer. Say so; don't retry more than once.";
+}
+
+export class Harness {
+  private readonly convs = new Map<string, Conversation>();
+  private readonly dir: Directory;
+  private agent: Promise<{ agent: { id: string; version: number }; environmentId: string }> | undefined;
+  /** Spend that couldn't be written to the ledger; counted against the day until the process ends. */
+  private unrecordedUsd = 0;
+
+  constructor(private readonly d: HarnessDeps) {
+    this.dir = new Directory(d.cfg.repos);
+  }
+
+  get size(): number {
+    return this.convs.size;
+  }
+
+  private ensureAgent() {
+    this.agent ??= (async () => {
+      const skills: SkillPin[] = this.d.cfg.skillDir ? [await this.d.api.ensureSkill(this.d.cfg.skillDir)] : [];
+      const def = ghostRoleDefinition(this.d.cfg.model, skills);
+      const agent = await this.d.api.ensureAgent({ def, tools: toolDefinitions(this.d.cfg.connectors) });
+      const environmentId = await this.d.api.ensureEnvironment();
+      return { agent, environmentId };
+    })().catch((e: unknown) => {
+      this.agent = undefined;
+      throw e;
+    });
+    return this.agent;
+  }
+
+  /** What open turns may still spend that isn't recorded yet. */
+  private openHolds(except?: Conversation): number {
+    let held = this.unrecordedUsd;
+    for (const c of this.convs.values()) if (c !== except && c.busy) held += Math.max(0, this.d.cfg.limits.sessionUsd - c.costUsd);
+    return held;
+  }
+
+  // ---- entry points -------------------------------------------------------------------------------------------------
+
+  async chat(conversationId: string | undefined, text: string, sink: Sink): Promise<void> {
+    const L = this.d.cfg.limits;
+    let conv: Conversation | undefined;
+    if (conversationId !== undefined) {
+      conv = this.convs.get(conversationId);
+      if (!conv) return sink({ type: "error", code: "conversation_gone" });
+      if (conv.busy) return sink({ type: "error", code: "busy" });
+      if (conv.pending) return sink({ type: "error", code: "awaiting_confirmation" });
+      if (conv.turns >= L.sessionMaxTurns) return sink({ type: "error", code: "turn_cap" });
+      if (conv.inputTokens + conv.outputTokens >= L.sessionMaxTokens) return sink({ type: "error", code: "token_cap" });
+    }
+    if (!(await this.d.grant.connected())) return sink({ type: "error", code: "not_connected" });
+
+    let remaining: number;
+    try {
+      remaining = await this.d.budget.remainingUsd(this.openHolds(conv));
+    } catch (e) {
+      this.d.log("ERROR", "budget", { reason: e instanceof BudgetError ? e.message : "unknown" });
+      return sink({ type: "error", code: "budget_unreadable" });
+    }
+    if (remaining <= 0.01) return sink({ type: "error", code: "daily_cap" });
+
+    if (!conv) {
+      const made = await this.open(Math.min(L.sessionUsd, remaining), sink);
+      if (!made) return;
+      conv = made;
+      sink({ type: "conversation", id: conv.id });
+    } else {
+      // The session's server-side cap: its own cap, or what the day has left, whichever comes first.
+      await this.d.api.setBudget(conv.sessionId, Math.min(L.sessionUsd, conv.costUsd + remaining)).catch(() => undefined);
+    }
+    conv.turns++;
+    conv.toolCalls = 0;
+    conv.lastActive = this.d.now();
+    const c = conv;
+    await this.turn(c, () => this.d.api.sendMessage(c.sessionId, text), sink, true);
+  }
+
+  /** The owner's answer to a proposed write. Continues the paused turn either way. */
+  async confirm(conversationId: string, action: string, approve: boolean, sink: Sink): Promise<void> {
+    const conv = this.convs.get(conversationId);
+    if (!conv) return sink({ type: "error", code: "conversation_gone" });
+    if (conv.busy) return sink({ type: "error", code: "busy" });
+    const p = conv.pending;
+    if (!p || !same(p.action, action)) return sink({ type: "error", code: "no_such_action" });
+    conv.pending = undefined;
+    conv.lastActive = this.d.now();
+    let resultText: string;
+    let isError: boolean;
+    if (!approve) {
+      resultText = "The owner declined this. It did not happen. Don't retry it unless the owner asks again.";
+      isError = true;
+      sink({ type: "tool_result", call: p.toolUseId, name: p.tool, text: "You declined this.", isError: true });
+    } else {
+      // The rule is checked again at the moment of the write.
+      const allowed = conv.taint.checkWrite(String(p.args.repo));
+      if (!allowed.ok) {
+        resultText = allowed.text;
+        isError = true;
+        sink({ type: "tool_result", call: p.toolUseId, name: p.tool, text: allowed.text, isError: true });
+      } else {
+        const o = await this.d.grant.call(p.tool, p.args);
+        if (o.kind === "ok") {
+          resultText = fenceUntrusted({ source: `mcp:${p.tool}`, text: o.text }, { maxLength: MAX_TOOL_TEXT });
+          isError = o.isError;
+          sink({ type: "tool_result", call: p.toolUseId, name: p.tool, text: o.text, isError: o.isError });
+        } else {
+          resultText = outcomeText(o);
+          isError = true;
+          sink({ type: "tool_result", call: p.toolUseId, name: p.tool, text: resultText, isError: true });
+          if (o.kind === "not_connected") sink({ type: "notice", code: "not_connected", text: resultText });
+        }
+      }
+    }
+    this.d.log("INFO", "write", { tool: p.tool, outcome: approve ? (isError ? "refused" : "ok") : "declined" });
+    await this.turn(conv, () => this.d.api.sendToolResult(conv.sessionId, p.toolUseId, resultText, isError), sink, false);
+  }
+
+  async decideMemory(conversationId: string, memoryId: string, keep: boolean): Promise<"kept" | "dropped" | "unknown" | "conflict"> {
+    const conv = this.convs.get(conversationId);
+    if (!conv) return "unknown";
+    const repoName = this.d.memory.pendingRepo(memoryId);
+    const repo = repoName ? this.dir.get(repoName) : undefined;
+    if (!repo) return "unknown";
+    // A preference is a write too: the taint rule applies when it's kept.
+    if (keep && !conv.taint.checkWrite(repo.name).ok) return "conflict";
+    return this.d.memory.decide(memoryId, keep, repo);
+  }
+
+  async end(conversationId: string): Promise<boolean> {
+    const conv = this.convs.get(conversationId);
+    if (!conv || conv.busy) return false;
+    await this.close(conv);
+    return true;
+  }
+
+  /** Ends conversations idle past the limit. Called every minute. */
+  async sweep(): Promise<void> {
+    const limit = this.d.cfg.limits.idleMinutes * 60_000;
+    for (const c of [...this.convs.values()]) if (!c.busy && this.d.now() - c.lastActive >= limit) await this.close(c);
+  }
+
+  /** Ends every conversation (shutdown). */
+  async sweepAll(): Promise<void> {
+    await Promise.all([...this.convs.values()].map((c) => this.close(c)));
+  }
+
+  // ---- sessions -----------------------------------------------------------------------------------------------------
+
+  private async open(budgetUsd: number, sink: Sink): Promise<Conversation | undefined> {
+    if (this.convs.size >= this.d.cfg.limits.maxConversations) {
+      const oldest = [...this.convs.values()].filter((c) => !c.busy).sort((a, b) => a.lastActive - b.lastActive)[0];
+      if (!oldest) {
+        sink({ type: "error", code: "busy" });
+        return undefined;
+      }
+      await this.close(oldest);
+    }
+    try {
+      const { agent, environmentId } = await this.ensureAgent();
+      const sessionId = await this.d.api.createSession({ agent, environmentId, budgetUsd, title: "G.Host chat", metadata: { globalhost_ghost: "1" } });
+      const conv: Conversation = {
+        id: id(),
+        sessionId,
+        taint: new Taint(this.dir),
+        turns: 0,
+        toolCalls: 0,
+        lastActive: this.d.now(),
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        counted: false,
+        busy: false,
+        pending: undefined,
+        seen: new Set(),
+      };
+      this.convs.set(conv.id, conv);
+      this.d.log("INFO", "session", { step: "create", outcome: "ok" });
+      return conv;
+    } catch {
+      this.d.log("ERROR", "session", { step: "create", outcome: "error" });
+      sink({ type: "error", code: "upstream" });
+      return undefined;
+    }
+  }
+
+  private async close(conv: Conversation): Promise<void> {
+    this.convs.delete(conv.id);
+    await this.d.api.deleteSession(conv.sessionId).catch(() => this.d.log("WARNING", "session", { step: "delete", outcome: "error" }));
+  }
+
+  /** Live events, then on a dropped stream the history replayed (deduplicated), up to three reconnects. */
+  private async *events(conv: Conversation, kick: () => Promise<void>): AsyncGenerator<GhostEvent> {
+    let first = true;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let stream: AsyncIterable<GhostEvent>;
+      try {
+        stream = await this.d.api.stream(conv.sessionId);
+      } catch {
+        continue;
+      }
+      if (first) {
+        first = false;
+        await kick();
+      } else {
+        for await (const e of this.d.api.list(conv.sessionId)) if (e.id === "" || !conv.seen.has(e.id)) yield e;
+      }
+      try {
+        for await (const e of stream) if (e.id === "" || !conv.seen.has(e.id)) yield e;
+      } catch {
+        // dropped: reconnect and replay
+      }
+    }
+    if (first) throw new Error("stream unavailable");
+  }
+
+  private async turn(conv: Conversation, kick: () => Promise<void>, sink: Sink, ownerTurn: boolean): Promise<void> {
+    conv.busy = true;
+    const deadline = this.d.now() + this.d.cfg.limits.turnSeconds * 1000;
+    let stop = "stream_lost";
+    const queue: Extract<GhostEvent, { type: "tool_use" }>[] = [];
+    // A session that goes quiet past the deadline is interrupted, which ends the turn with an idle event.
+    const watchdog = setTimeout(() => void this.d.api.interrupt(conv.sessionId).catch(() => undefined), this.d.cfg.limits.turnSeconds * 1000);
+    watchdog.unref?.();
+    try {
+      outer: for await (const e of this.events(conv, kick)) {
+        if (e.id) conv.seen.add(e.id);
+        if (this.d.now() > deadline) {
+          await this.d.api.interrupt(conv.sessionId).catch(() => undefined);
+          stop = "timeout";
+          break;
+        }
+        switch (e.type) {
+          case "message":
+            if (e.text) sink({ type: "text", text: e.text });
+            break;
+          case "tool_use":
+            queue.push(e);
+            break;
+          case "terminated":
+            stop = "terminated";
+            break outer;
+          case "idle": {
+            if (e.stopReason !== "requires_action") {
+              stop = e.stopReason;
+              break outer;
+            }
+            const ids = new Set(e.eventIds);
+            const batch = ids.size ? queue.filter((q) => ids.has(q.id)) : [...queue];
+            for (const b of batch) queue.splice(queue.indexOf(b), 1);
+            if (await this.tools(conv, batch, sink)) {
+              stop = "awaiting_confirmation";
+              break outer;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+    } catch {
+      stop = "upstream";
+      sink({ type: "error", code: "upstream" });
+    } finally {
+      clearTimeout(watchdog);
+      conv.busy = false;
+      conv.lastActive = this.d.now();
+    }
+    await this.settle(conv, stop, sink, ownerTurn);
+  }
+
+  /** Runs one batch of tool calls. True when a write now waits for the owner. */
+  private async tools(conv: Conversation, batch: Extract<GhostEvent, { type: "tool_use" }>[], sink: Sink): Promise<boolean> {
+    const L = this.d.cfg.limits;
+    // Reads first, the single write last, so the session's other calls are answered before it pauses.
+    const ordered = [...batch.filter((b) => !isWriteTool(b.name)), ...batch.filter((b) => isWriteTool(b.name))];
+    let write: PendingWrite | undefined;
+    for (const call of ordered) {
+      const reply = (text: string, isError: boolean) => this.d.api.sendToolResult(conv.sessionId, call.id, text, isError);
+      const refuse = async (text: string) => {
+        sink({ type: "tool_result", call: call.id, name: call.name.slice(0, 40), text, isError: true });
+        await reply(text, true);
+      };
+      if (++conv.toolCalls > L.toolCallsPerTurn) {
+        await refuse("Tool call limit for this turn reached. Answer the owner with what you have.");
+        continue;
+      }
+      const checked = parseArgs(call.name, call.input);
+      if (!checked.ok) {
+        await refuse(checked.text);
+        continue;
+      }
+      const args = checked.args as Record<string, unknown>;
+      const repo = typeof args.repo === "string" ? args.repo : undefined;
+      sink({ type: "tool", call: call.id, name: checked.tool, phase: "start" });
+
+      if (isWriteTool(checked.tool)) {
+        if (write) {
+          await refuse("One write at a time: wait for the owner's answer to the first, then ask again.");
+          continue;
+        }
+        const ok = conv.taint.checkWrite(String(repo));
+        if (!ok.ok) {
+          this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: ok.code });
+          await refuse(ok.text);
+          continue;
+        }
+        write = { action: id(), toolUseId: call.id, tool: checked.tool, args };
+        continue;
+      }
+
+      if (checked.tool === "propose_preference") {
+        const ok = conv.taint.checkWrite(String(repo));
+        const r = ok.ok ? this.dir.get(String(repo)) : undefined;
+        if (!ok.ok || !r) {
+          await refuse(ok.ok ? "Not a configured product." : ok.text);
+          continue;
+        }
+        const diff = await this.d.memory.propose(r, String(args.preference), args.replaces as string | undefined).catch(() => ({ error: "memory unavailable" }));
+        if ("error" in diff) {
+          await refuse(`Not proposed: ${diff.error}.`);
+          continue;
+        }
+        sink({ type: "memory", ...diff });
+        sink({ type: "tool_result", call: call.id, name: "propose_preference", text: "Shown to you as a change to remember.", isError: false });
+        await reply("Proposed. The owner sees the change and it is kept only if they confirm it; don't assume it's kept.", false);
+        continue;
+      }
+
+      const readable = conv.taint.checkRead(repo);
+      if (!readable.ok) {
+        await refuse(readable.text);
+        continue;
+      }
+
+      if (checked.tool === "memory_read") {
+        const r = this.dir.get(String(repo))!;
+        conv.taint.noteRead("memory_read", { repo: r.name });
+        const text = await this.d.memory
+          .read(r, async () => {
+            const o = await this.d.grant.call("inbox", { repo: r.name });
+            return o.kind === "ok" && !o.isError ? o.text : null;
+          })
+          .catch(() => fenceUntrusted({ source: "ghost-memory", text: "The summary couldn't be read." }));
+        sink({ type: "tool_result", call: call.id, name: "memory_read", text, isError: false });
+        await reply(text, false);
+        continue;
+      }
+
+      if (checked.tool === "connector_read") {
+        // Stubbed (ADR-0024 §6): connectors are named and read-only, and none is built yet.
+        conv.taint.noteRead("connector_read", { repo: String(repo) });
+        const on = this.d.cfg.connectors[args.connector as keyof GhostConfig["connectors"]] === "read";
+        await refuse(on ? `The ${String(args.connector)} connector isn't available yet.` : `The ${String(args.connector)} connector is off.`);
+        continue;
+      }
+
+      if (isReadTool(checked.tool)) {
+        const mcpArgs = checked.tool === "inbox" || checked.tool === "item" ? { ...args, structured: true } : args;
+        const o = await this.d.grant.call(checked.tool, mcpArgs);
+        if (o.kind !== "ok") {
+          const text = outcomeText(o);
+          if (o.kind === "not_connected") sink({ type: "notice", code: "not_connected", text });
+          await refuse(text);
+          continue;
+        }
+        conv.taint.noteRead(checked.tool, { ...(repo !== undefined ? { repo } : {}) }, o.structured);
+        sink({ type: "tool_result", call: call.id, name: checked.tool, text: o.text, isError: o.isError });
+        await reply(fenceUntrusted({ source: `mcp:${checked.tool}`, text: o.text }, { maxLength: MAX_TOOL_TEXT }), o.isError);
+        continue;
+      }
+      if (isLocalTool(checked.tool)) await refuse("Not available.");
+    }
+    if (!write) return false;
+    conv.pending = write;
+    sink({ type: "confirm", action: write.action, tool: write.tool, summary: describeWrite(write.tool, write.args), args: write.args });
+    return true;
+  }
+
+  /** Reads the session's usage back and records the turn's cost against the day. */
+  private async settle(conv: Conversation, stop: string, sink: Sink, ownerTurn: boolean): Promise<void> {
+    let todayUsd: number | null = null;
+    try {
+      const u = await this.d.api.retrieve(conv.sessionId);
+      const delta = Math.max(0, u.costUsd - conv.costUsd);
+      const delta_in = Math.max(0, u.inputTokens - conv.inputTokens);
+      const delta_out = Math.max(0, u.outputTokens - conv.outputTokens);
+      conv.costUsd = Math.max(conv.costUsd, u.costUsd);
+      conv.inputTokens = Math.max(conv.inputTokens, u.inputTokens);
+      conv.outputTokens = Math.max(conv.outputTokens, u.outputTokens);
+      try {
+        await this.d.budget.record({ usd: delta, turns: ownerTurn ? 1 : 0, sessions: conv.counted ? 0 : 1, inputTokens: delta_in, outputTokens: delta_out });
+        conv.counted = true;
+      } catch {
+        this.unrecordedUsd += delta;
+        this.d.log("ERROR", "budget", { step: "record", outcome: "error" });
+      }
+      todayUsd = (await this.d.budget.today().catch(() => null))?.usdMicros ?? null;
+      if (todayUsd !== null) todayUsd = todayUsd / 1_000_000;
+    } catch {
+      // The session can't be read: count its whole cap against the day, so the budget errs toward refusing.
+      this.unrecordedUsd += Math.max(0, this.d.cfg.limits.sessionUsd - conv.costUsd);
+      conv.costUsd = this.d.cfg.limits.sessionUsd;
+    }
+    if (stop === "budget_reached") sink({ type: "notice", code: "budget_reached", text: "This chat reached its spending cap." });
+    this.d.log("INFO", "turn", { stop, owner: ownerTurn });
+    sink({ type: "done", stop, sessionUsd: conv.costUsd, todayUsd, limitUsd: this.d.budget.limit });
+  }
+}

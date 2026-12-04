@@ -1,0 +1,80 @@
+# @globalhost/ghost
+
+G.Host's chat backend (ADR-0024): the Cloud Run service `globalhost-ghost`. The G.Host app's Chat screen talks to it
+through the app Worker (`/api/ghost/*`). Each conversation is one Managed Agents session of the `ghost` role
+(`packages/roles` `prompts/ghost.md`, `skills/ghost`). The session holds no credential: its only tools are custom
+tools that come back here, and this service calls the ADR-0021 MCP tools with the owner's grant.
+
+Built and tested, **off by default**. Nothing is created or deployed until the owner does the steps below.
+
+## What it does, and what it won't
+
+- **Reads** (`products`, `inbox`, `item`, `status`, its own memory) run when the model asks. Their text goes back to the
+  model fenced as untrusted (`packages/sanitize`), and to the owner as plain text.
+- **Writes** (`file_idea`, `plan`, `build`, `steer`, `discard`, `fix_review`, `ship`, `share_preview`, `revoke_share`)
+  wait for the owner's **Confirm** in the app, one at a time. Ship and share then open the ship page, where the ship
+  passkey confirms them, as everywhere else.
+- **Never:** create products, build, run code, merge or deploy. There is no tool for any of that.
+- **Taint rule:** once a conversation has read a private product's data, it can write only to that product's repo.
+- **Memory:** `gs://globalhost-control/ghost/<repo-id>/summary.json`, a cache rebuilt from GitHub. A preference is kept
+  only when the owner taps Keep on the diff.
+- **Budget:** `ghost.limits.ghostDailyUsd` (default $2/day), $0.75, 20 messages and 600k tokens per conversation, 15
+  minutes idle ends it. The Console workspace's monthly limit is the hard cap.
+- **Connectors** beyond GitHub (Cloudflare, GCP, Sentry, PostHog) are **stubbed**: `ghost.connectors.<name>: read`
+  only offers a `connector_read` tool that answers "not available yet".
+
+## Owner steps, in order
+
+Each is outward-facing; none is done by an agent.
+
+1. **Anthropic Console workspace.** Create the workspace `globalhost-ghost` and set its monthly spend limit (suggested:
+   $30, about 15 days at the daily cap). Note its ID (`wrkspc_…`).
+2. **Pulumi, first pass** (`infra/factory`, stack `prod`). Needs `ghostApp: on` (already on) and the `cloudflare`
+   secret config.
+   ```sh
+   pulumi config set --path ghost.enabled on
+   pulumi config set --secret ghostPrivate '{"repos":[{"name":"owner/repo","id":"<GitHub repo id>","visibility":"public|private"}],"anthropic":{"organizationId":"…","federationRuleId":"PENDING","serviceAccountId":"PENDING","workspaceId":"wrkspc_…"}}'
+   pulumi up
+   ```
+   This creates `sa:globalhost-ghost`, the KMS key ring `globalhost-ghost` (key `mcp-grant`), the secret
+   `globalhost-ghost-mcp-grant` and the bucket grants, and no service yet. Note the outputs `ghostServiceAccount` and
+   `ghostServiceAccountUniqueId`. List every product G.Host may act on in `repos`; one not listed is never read or
+   written. A key ring can't be deleted once made.
+3. **Anthropic federation rule** (ADR-0014's "G.Host chat backend" row). In the Console, under the organization's
+   workload identity federation: issuer `https://accounts.google.com`, match `sub` = the `ghostServiceAccountUniqueId`
+   output **and** `email` = the `ghostServiceAccount` output, audience `https://api.anthropic.com`. Bind it to a new
+   Console service account scoped to the `globalhost-ghost` workspace only. Put the rule's and service account's IDs into
+   `ghostPrivate.anthropic` (`federationRuleId`, `serviceAccountId`).
+4. **MCP client.** Add to `MCP_CLIENTS` in `packages/mcp/wrangler.jsonc`, by PR, then deploy the MCP Worker:
+   ```json
+   "globalhost-ghost": { "name": "G.Host chat", "redirect_uris": ["https://app.globalhost.ai/api/ghost/oauth/callback"] }
+   ```
+   No `max_grant_s` (ADR-0024's 2026-12-03 note: no 8-hour reconnect) and no `push_devices`.
+5. **Image.** Build from the repo root, `docker build -f packages/ghost/Dockerfile .`, and push it to
+   `globalhost-images`. There's no `ghost-image.yml` workflow yet: adding one also means adding it to the image
+   publisher's `job_workflow_ref` pin (`infra/factory/src/previews.ts`). Set `ghost.image` to the digest-pinned name
+   (`…/globalhost-images/ghost@sha256:…`) by PR, then `pulumi up`. Note the output `ghostServiceUrl`.
+6. **App Worker.** In `packages/app/wrangler.jsonc` set `GHOST_BACKEND_URL` to `ghostServiceUrl` and `GHOST_CHAT` to
+   `"on"`, by PR; then `pnpm build` and `npx wrangler@4.162.0 deploy` from `packages/app`.
+7. **Connect.** Open G.Host, tap **Chat** in the header, then **Connect G.Host**, and approve with the passkey on
+   `mcp.globalhost.ai`.
+
+To turn it off: `GHOST_CHAT: "off"` (the app stops forwarding at once); Disconnect in the Chat screen revokes the grant;
+`ghost.enabled: off` removes everything Pulumi made except the key ring.
+
+## Cost
+
+Opus 5.5 at list price ($4 in / $20 out per million tokens): a typical turn of 10–30k input tokens and a few hundred
+output costs about $0.05–0.15, so a short conversation is $0.10–0.50 and the daily cap allows roughly 15–40 turns.
+Fixed: the KMS key version and one active secret version, about $0.12/month; Cloud Run scales to zero (one instance at
+most) and a few hundred requests a day is within the free tier; GCS objects are a few KB.
+
+## Configuration
+
+Environment variables, set by Pulumi (`infra/factory/src/ghost.ts`) and checked at startup (`src/config.ts`):
+`GHOST_APP_ORIGIN`, `GHOST_MCP_ORIGIN`, `GHOST_OAUTH_CLIENT_ID`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAILS`,
+`GHOST_PROJECT`, `GHOST_GRANT_SECRET`, `GHOST_KMS_KEY`, `GHOST_CONTROL_BUCKET`, `GHOST_DAILY_USD`, `GHOST_REPOS`,
+`GHOST_CONNECTORS`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`,
+`ANTHROPIC_WORKSPACE_ID`; optional caps `GHOST_SESSION_USD`, `GHOST_SESSION_MAX_TURNS`, `GHOST_SESSION_MAX_TOKENS`,
+`GHOST_IDLE_MINUTES`, `GHOST_TOOL_CALLS_PER_TURN`, `GHOST_TURN_SECONDS`, `GHOST_MAX_CONVERSATIONS`, `GHOST_MODEL`.
+None of them is a secret.
