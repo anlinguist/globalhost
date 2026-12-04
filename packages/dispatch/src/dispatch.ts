@@ -1,13 +1,15 @@
 // The two steps of the installed workflow (templates/.github/workflows/globalhost.yml):
 //   gate      no credentials beyond a read-only GITHUB_TOKEN; decides from the event and factory.yaml
 //             on the default branch whether anything runs (trust gate: owner IDs only).
-//   dispatch  environment `globalhost`: kill switch, daily budget, builder slot, the Managed Agents run
+//   dispatch  environment `globalhost`: kill switch, daily budgets (repo and global), concurrency, builder slot, the
+//             Managed Agents run (stopped if the factory is paused while it runs, ADR-0032)
 //             (GitHub OIDC → Anthropic, ADR-0014), then the publisher with a fresh App token.
 // The agent never runs in the job: it runs in the Managed Agents sandbox and returns a bundle.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   FIX_REVIEW_LABEL,
+  effectiveMaxConcurrentRuns,
   gate,
   parseFactoryYaml,
   validateFactoryConfig,
@@ -19,6 +21,7 @@ import {
 } from "@globalhost/core";
 import {
   GitHubReader,
+  KILLED_STOP_REASON,
   RunNotStartedError,
   anthropicClient,
   createRepoBundle,
@@ -32,7 +35,7 @@ import {
   type RunRecord,
 } from "@globalhost/runner";
 import { z } from "zod";
-import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, type AccessToken } from "./gcp.js";
+import { ControlPlane, ObjectStore, RUNS_BUCKET, accessSecret, gcloudAccessToken, globalBudgetMode, type AccessToken, type GlobalBudget } from "./gcp.js";
 import { brokerInstallationToken, brokerUrl } from "./broker.js";
 import { CommentSchema, GitHubClient, GitHubError, PUBLISH_PERMISSIONS, installationToken, latestMarker, listComments } from "./github.js";
 import { checkFixRound } from "./fix-review.js";
@@ -54,6 +57,8 @@ export interface DispatchDeps {
   profiles?: readonly Profile[];
   /** Absolute skill directories attached to every agent (packages/runner skills.ts). */
   skillDirs?: readonly string[];
+  /** How often a running session checks the kill switch (default 30 s). */
+  stopPollMs?: number;
   // Test seams.
   api?: ManagedAgentsApi;
   gcpToken?: AccessToken;
@@ -293,10 +298,14 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     }
   };
   if (await control.paused()) return refuse(target, "the factory is paused, so nothing ran. The owner restarts it with `globalhost resume` (run locally with gcloud access to the factory project), then re-applies the label or comments again.");
+  // An early, cheap refusal. The binding checks are admitDispatchRun and admitGlobal, made atomically just before the
+  // session starts (ADR-0032).
   const spent = await control.spentTodayUsd(repo);
   if (spent + config.limits.perRunUsd > config.limits.dailyUsd) {
-    return refuse(target, `today's budget for this repo is used up ($${spent.toFixed(2)} of $${config.limits.dailyUsd}). Nothing ran; try again tomorrow or raise \`limits.dailyUsd\`.`);
+    return refuse(target, dailyRefusal(spent, config.limits.dailyUsd));
   }
+  const globalBudget: GlobalBudget = await control.globalBudget(globalBudgetMode(env));
+  if (!globalBudget.enforced) log(`global budget: not enforced (${globalBudget.why})`);
 
   // Branch claim (PLAN P1-07): one builder per issue. An existing branch is steered through its PR.
   const branch = `factory/issue-${issue}`;
@@ -395,11 +404,45 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
         if (e.type === "agent.tool_use") log(`  · ${e.toolName ?? "tool"}`);
       },
       cloneRepo: deps.cloneRepo,
+      // The kill switch stops this run's session too, not just new ones (ADR-0032).
+      shouldStop: () => control.paused(),
+      ...(deps.stopPollMs === undefined ? {} : { stopPollMs: deps.stopPollMs }),
     };
     // Before anything can spend: if this job dies, the hold stays, counted against today and reported by the
     // watcher (ADR-0020). A session that throws leaves it too, since its cost is unknown. Only a run the runner says
-    // never had a session gives it back.
-    const hold = await control.holdDispatchRun(repo, runId, config.limits.perRunUsd);
+    // never had a session gives it back. Admission checks the repo's budget and concurrency, then the global budget,
+    // each in one compare-and-swap, so concurrent starts can't overshoot (ADR-0032).
+    const admitted = await control.admitDispatchRun(repo, runId, config.limits.perRunUsd, {
+      dailyUsd: config.limits.dailyUsd,
+      maxConcurrentRuns: effectiveMaxConcurrentRuns(config.limits),
+      staleMinutes: config.limits.perRunMinutes + 30,
+    });
+    if (!admitted.admitted) {
+      return refuse(
+        target,
+        admitted.reason === "daily-budget"
+          ? dailyRefusal(admitted.committedUsd, config.limits.dailyUsd)
+          : `${admitted.live} planner or builder session(s) are already running in this repo, its limit (\`limits.maxConcurrentRuns\`). Nothing ran; re-apply the label (or comment again) when one finishes.`,
+      );
+    }
+    const hold = admitted.hold;
+    if (globalBudget.enforced) {
+      let global;
+      try {
+        global = await control.admitGlobal({ repo, runId, kind: "dispatch", usd: config.limits.perRunUsd }, globalBudget.dailyUsd);
+      } catch (err) {
+        await control.dropDispatchHold(repo, hold).catch(() => undefined);
+        throw err;
+      }
+      if (!global.admitted) {
+        await control.dropDispatchHold(repo, hold).catch(() => log("dispatch: couldn't drop the hold of a refused run; it stays counted"));
+        return refuse(
+          target,
+          `the factory's budget for today, across all repos, is used up ($${global.committedUsd.toFixed(2)} of $${globalBudget.dailyUsd}). Nothing ran; try again tomorrow, or the owner raises it with \`globalhost budget set-global\`.`,
+        );
+      }
+    }
+    const globalDay = globalBudget.enforced ? hold.day : undefined;
     const session = resumeFrom
       ? resumeRun({ sessionId: resumeFrom.session, ...(fixRound ? { fixReview: fixRound } : { feedback: feedback! }), addBudgetUsd:config.limits.perRunUsd, timeoutMinutes: config.limits.perRunMinutes, outDir, toolchain: settings.toolchain }, runDeps)
       : startRun(
@@ -423,18 +466,29 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     const record = await session.catch(async (err: unknown) => {
       if (err instanceof RunNotStartedError) {
         await control.dropDispatchHold(repo, hold).catch(() => log("dispatch: couldn't drop the hold of a run that never started; it stays counted"));
+        if (globalDay) await control.dropGlobal(globalDay, runId).catch(() => log("dispatch: couldn't drop the global hold of a run that never started; it stays counted"));
       }
       throw err;
     });
 
-    await control.recordSpend(repo, record.runId, Math.max(0, record.costUsd - (resumeFrom?.costUsd ?? 0)), hold);
+    const spentUsd = Math.max(0, record.costUsd - (resumeFrom?.costUsd ?? 0));
+    await control.recordSpend(repo, record.runId, spentUsd, hold);
+    if (globalDay) await control.settleGlobal(globalDay, runId, spentUsd).catch(() => log("dispatch: couldn't settle the global hold; it stays counted at the cap"));
     record.provenance = provenance;
     await writeFile(join(outDir, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
     // What a fix round passed the builder, for audit next to the turn it drove.
     if (fixRound) await writeFile(join(outDir, "fix-review.json"), `${JSON.stringify(fixRound, null, 2)}\n`);
     await archive(new ObjectStore(gcpToken, deps.fetchImpl), repo, record, outDir);
+    if (record.stopReason === KILLED_STOP_REASON) {
+      // Paused mid-run: the cost is settled and the run archived, but nothing is published while the factory is stopped.
+      return refuse(target, "the factory was paused while this run was going, so its session was stopped and nothing was published. Its cost is recorded. After `globalhost resume`, re-apply the label or comment again.");
+    }
 
     const issueInfo = await reader.request("GET", `/repos/${repo}/issues/${issue}`, undefined, z.object({ title: z.string() }));
+    // The kill switch, once more just before anything is pushed: a pause after the session ended still stops publishing.
+    if (await control.paused()) {
+      return refuse(target, "the factory was paused before this run's results were published, so nothing was published. Its cost is recorded and its outputs are archived. After `globalhost resume`, re-apply the label or comment again.");
+    }
     const base = await (deps.cloneRepo ?? createRepoBundle)(`https://github.com/${repo}.git`, config.git.defaultBranch, env.GITHUB_TOKEN);
     try {
       const { gh, token } = await writer();
@@ -451,6 +505,9 @@ async function runDispatch(deps: DispatchDeps, onError: DispatchHooks): Promise<
     if (slot) await control.releaseSlot(slot, holder).catch(() => undefined);
   }
 }
+
+const dailyRefusal = (committed: number, limit: number) =>
+  `today's budget for this repo is used up ($${committed.toFixed(2)} of $${limit}). Nothing ran; try again tomorrow or raise \`limits.dailyUsd\`.`;
 
 const ARCHIVED = ["run.json", "report.json", "plan.md", "result.bundle", "fix-review.json"];
 

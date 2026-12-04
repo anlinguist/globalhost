@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { roleDefinition } from "@globalhost/roles";
-import { ensureAgent, ensureEnvironment, reconcile, waitForTurn } from "../src/managed-agents.js";
+import { KILLED_STOP_REASON, STOP_CHECK_FAILURES, ensureAgent, ensureEnvironment, reconcile, waitForTurn } from "../src/managed-agents.js";
 import { FakeApi } from "./fake-api.js";
 
 const instant = async () => undefined;
@@ -121,5 +121,93 @@ describe("ensureAgent / ensureEnvironment", () => {
     const spec = { name: "globalhost-web-app", allowedHosts: [] };
     expect(await ensureEnvironment(api, spec)).toBe(await ensureEnvironment(api, spec));
     expect(api.environments).toHaveLength(1);
+  });
+});
+
+describe("waitForTurn and the kill switch (ADR-0032)", () => {
+  /** A session that never finishes on its own: the stream stays open and silent. */
+  function runningForever(api: FakeApi) {
+    api.streamEvents = async () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) });
+  }
+
+  it("ends the wait with stopReason killed when the switch says stop", async () => {
+    const api = new FakeApi();
+    const id = await sessionWith(api);
+    await api.sendMessage(id, "go");
+    runningForever(api);
+    let checks = 0;
+    const result = await waitForTurn(api, id, {
+      priorMessages: 0,
+      deadline: Date.now() + 60_000,
+      sleep: instant,
+      stopPollMs: 5,
+      shouldStop: async () => ++checks >= 3,
+    });
+    expect(result.stopReason).toBe(KILLED_STOP_REASON);
+    expect(checks).toBe(3);
+  });
+
+  it("keeps waiting through a blip in reading the switch, and finishes normally", async () => {
+    const api = new FakeApi();
+    const id = await sessionWith(api);
+    await api.sendMessage(id, "go");
+    let checks = 0;
+    api.streamEvents = async () => {
+      setTimeout(() => api.finishTurn(id, "end_turn"), 40);
+      return { [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) };
+    };
+    const result = await waitForTurn(api, id, {
+      priorMessages: 0,
+      deadline: Date.now() + 60_000,
+      quietMs: 5,
+      sleep: instant,
+      stopPollMs: 5,
+      shouldStop: async () => {
+        // Fails, fails, then reads "running": fewer failures in a row than the limit don't stop the turn.
+        if (++checks <= STOP_CHECK_FAILURES - 1) throw new Error("GCS 503");
+        return false;
+      },
+    });
+    expect(result.stopReason).toBe("end_turn");
+    expect(checks).toBeGreaterThanOrEqual(STOP_CHECK_FAILURES);
+  });
+
+  it(`stops (fail closed) after ${STOP_CHECK_FAILURES} failed reads in a row`, async () => {
+    const api = new FakeApi();
+    const id = await sessionWith(api);
+    await api.sendMessage(id, "go");
+    runningForever(api);
+    const result = await waitForTurn(api, id, {
+      priorMessages: 0,
+      deadline: Date.now() + 60_000,
+      sleep: instant,
+      stopPollMs: 1,
+      shouldStop: async () => {
+        throw new Error("unreadable");
+      },
+    });
+    expect(result.stopReason).toBe(KILLED_STOP_REASON);
+  });
+
+  it("doesn't read the switch more often than stopPollMs", async () => {
+    const api = new FakeApi();
+    const id = await sessionWith(api);
+    await api.sendMessage(id, "go");
+    // A chatty stream: many events, then the end. Without throttling each event would read the switch.
+    const events = Array.from({ length: 50 }, () => ({ type: "agent.tool_use", toolName: "bash" }));
+    api.segments = [[...events, { type: "session.status_idle", stopReason: "end_turn" }]];
+    let checks = 0;
+    const result = await waitForTurn(api, id, {
+      priorMessages: 0,
+      deadline: Date.now() + 60_000,
+      sleep: instant,
+      stopPollMs: 60_000,
+      shouldStop: async () => (checks++, false),
+      onEvent: (e) => {
+        if (e.type === "session.status_idle") api.finishTurn(id, "end_turn");
+      },
+    });
+    expect(result.stopReason).toBe("end_turn");
+    expect(checks).toBe(1);
   });
 });

@@ -12,6 +12,8 @@
 //   control  state.json                               read only (the kill switch)
 //            spend/<day>/<owner>__<name>.json         dispatcher and reviewer (shared daily record)
 //            locks/<owner>__<name>/builder-<i>.json   dispatcher
+//            budget/limits.json                       read only (the owner's global budget, ADR-0032)
+//            budget/days/<day>.json                   dispatcher and reviewer, every repo (the global ledger, ADR-0032)
 //            reviews/<owner>/<name>/…  (lowercased)   reviewer
 //   runs     <owner>/<name>/<runId>/turn-<n>/…         dispatcher (create, read)
 //            <owner>/<name>/reviews/…  (lowercased)   reviewer (create only)
@@ -24,6 +26,33 @@ import type { DispatchRepo } from "./config.js";
 import { reviewRepoControlCondition, reviewRepoRunsCondition } from "./reviews.js";
 
 const objectPrefix = (bucket: string, prefix: string) => `resource.name.startsWith("projects/_/buckets/${bucket}/objects/${prefix}")`;
+
+/** The owner's global limits (ADR-0032): every dispatcher and reviewer reads it; only the owner writes it. */
+export const GLOBAL_LIMITS_OBJECT = "budget/limits.json";
+/** The day's global ledger (ADR-0032): shared by every repo's jobs, so one prefix, not one repo's objects. */
+export const GLOBAL_DAYS_PREFIX = "budget/days/";
+
+/**
+ * The global budget's two grants (ADR-0032), for a dispatcher or reviewer identity: read the owner's limits, and
+ * compare-and-swap the day's global ledger. The ledger is shared on purpose (it's what makes the budget global), so
+ * any repo's job can rewrite it: a subverted one could inflate it (refusing every repo's runs for the day) or empty
+ * it (each repo's own daily budget and the Console workspace limit still hold). Versioning keeps its history.
+ */
+export function createGlobalBudgetGrants(prefix: string, member: pulumi.Input<string>, control: gcp.storage.Bucket): void {
+  new gcp.storage.BucketIAMMember(`${prefix}-global-limits`, {
+    bucket: control.name,
+    role: "roles/storage.objectViewer", // read, never write: the owner sets it with `globalhost budget set-global`
+    member,
+    condition: { title: "global-limits-read", expression: control.name.apply((b) => `resource.name == "projects/_/buckets/${b}/objects/${GLOBAL_LIMITS_OBJECT}"`) },
+  });
+  new gcp.storage.BucketIAMMember(`${prefix}-global-days`, {
+    bucket: control.name,
+    role: "roles/storage.objectUser", // compare-and-swap on the day's ledger
+    member,
+    condition: { title: "global-ledger", expression: control.name.apply((b) => objectPrefix(b, GLOBAL_DAYS_PREFIX)) },
+  });
+}
+
 const repoKey = (r: DispatchRepo) => r.name.replace("/", "__");
 
 /** Control bucket, read/write/delete: this repo's daily spend records and builder locks. Not state.json. */
@@ -78,6 +107,7 @@ export function createRepoBucketGrants({ kind, repo, member, control, runs, cont
       expression: control.name.apply((b) => `resource.name == "projects/_/buckets/${b}/objects/${controlStateObject}"`),
     },
   });
+  createGlobalBudgetGrants(`${kind}-${repo.id}`, member, control);
   if (kind === "dispatch") {
     const expression = runs.name.apply((b) => dispatchRepoRunsCondition(repo, b));
     new gcp.storage.BucketIAMMember(n("runs-create"), {

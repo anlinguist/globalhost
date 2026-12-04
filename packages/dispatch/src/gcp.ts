@@ -7,6 +7,17 @@ import { promisify } from "node:util";
 import {
   addUsd,
   canStartReview,
+  DEFAULT_GLOBAL_DAILY_USD,
+  EMPTY_GLOBAL_DAY,
+  fitsBudget,
+  globalCommittedUsd,
+  GlobalDaySchema,
+  GlobalLimitsSchema,
+  liveDispatchHolds,
+  MAX_GLOBAL_ENTRIES,
+  utcDay,
+  type GlobalDay,
+  type GlobalEntry,
   committedReviewUsd,
   EMPTY_REVIEW_LEDGER,
   MAX_LEDGER_RUNS,
@@ -97,6 +108,17 @@ interface Obj {
   generation: string;
 }
 
+/** A GCS call that failed with an HTTP status. The message names the object; only the status is meant for logs. */
+export class GcsHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "GcsHttpError";
+  }
+}
+
 export class ObjectStore {
   constructor(
     private readonly token: AccessToken,
@@ -111,11 +133,11 @@ export class ObjectStore {
     const base = `https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(name)}`;
     const meta = await this.fetchImpl(base, { headers: await this.headers() });
     if (meta.status === 404) return null;
-    if (!meta.ok) throw new Error(`GCS read gs://${bucket}/${name}: HTTP ${meta.status}`);
+    if (!meta.ok) throw new GcsHttpError(`GCS read gs://${bucket}/${name}: HTTP ${meta.status}`, meta.status);
     const { generation } = (await meta.json()) as { generation: string };
     const data = await this.fetchImpl(`${base}?alt=media&generation=${generation}`, { headers: await this.headers() });
     if (data.status === 404) return null; // replaced between the two calls; callers retry
-    if (!data.ok) throw new Error(`GCS read gs://${bucket}/${name}: HTTP ${data.status}`);
+    if (!data.ok) throw new GcsHttpError(`GCS read gs://${bucket}/${name}: HTTP ${data.status}`, data.status);
     return { body: await data.text(), generation };
   }
 
@@ -269,7 +291,71 @@ export interface DispatchHold {
 
 export type ReserveReviewResult =
   | { reserved: true; reservation: ReviewReservation }
-  | { reserved: false; reason: "pr-budget" | "daily-budget" | "already-recorded"; committedUsd: number };
+  | { reserved: false; reason: "pr-budget" | "daily-budget" | "global-budget" | "already-recorded"; committedUsd: number };
+
+// ---- Factory-wide cost controls (P2-05, ADR-0032) ----
+//
+//   budget/limits.json        the owner's global daily budget (`globalhost budget set-global`); jobs only read it
+//   budget/days/<day>.json    every session admitted that UTC day, from every repo: its hold, then its settled cost
+// A session is admitted on its repo's daily record first (per-repo budget and concurrency, one compare-and-swap),
+// then on the day's global ledger (one more). Either refusal gives back what the other took.
+
+/** The owner's global limits, in the control bucket. */
+export const GLOBAL_LIMITS_OBJECT = "budget/limits.json";
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** A UTC day's global ledger, in the control bucket. */
+export function globalDayObject(day: string): string {
+  if (!DAY.test(day)) throw new Error("budget: day must be YYYY-MM-DD");
+  return `budget/days/${day}.json`;
+}
+
+/**
+ * Whether the global budget applies to this job. Not readable (HTTP 403) means the owner hasn't granted it yet
+ * (ADR-0032's owner steps): it stays inert and the job logs why. No object means the default applies.
+ */
+export type GlobalBudget = { enforced: true; dailyUsd: number; source: "owner" | "default" } | { enforced: false; why: string };
+
+/** How a job treats the owner's global limits (globalBudgetMode). */
+export type GlobalBudgetMode = "optional" | "required";
+
+/**
+ * GLOBALHOST_GLOBAL_BUDGET: unset or empty is "optional", exactly "required" is required. Anything else throws, so a
+ * typo can't turn the check off.
+ */
+export function globalBudgetMode(env: { [key: string]: string | undefined }): GlobalBudgetMode {
+  const raw = env.GLOBALHOST_GLOBAL_BUDGET;
+  if (raw === undefined || raw === "") return "optional";
+  if (raw === "required") return "required";
+  throw new Error("GLOBALHOST_GLOBAL_BUDGET must be unset or `required`");
+}
+
+/** Per-repo admission limits for a planner or builder session (factory.yaml `limits`). */
+export interface DispatchGuard {
+  dailyUsd: number;
+  maxConcurrentRuns: number;
+  /** A hold older than this belongs to a dead job: limits.perRunMinutes + 30. */
+  staleMinutes: number;
+}
+
+export type AdmitDispatchResult =
+  | { admitted: true; hold: DispatchHold }
+  | { admitted: false; reason: "daily-budget"; committedUsd: number }
+  | { admitted: false; reason: "concurrency"; live: number };
+
+export type AdmitGlobalResult = { admitted: true; day: string } | { admitted: false; committedUsd: number };
+
+/** One repo's day, as `globalhost budget` shows it. */
+export interface RepoDaySpend {
+  repo: string;
+  corrupt: boolean;
+  settledUsd: number;
+  /** Open holds and review reservations. */
+  heldUsd: number;
+  /** Planner and builder sessions whose hold is younger than the stale window. */
+  liveRuns: number;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function parseJsonSafe(body: string): unknown {
   try {
@@ -413,6 +499,198 @@ export class ControlPlane {
   }
 
   /**
+   * Admits a planner or builder session on its repo's daily record (ADR-0032): in one compare-and-swap, refuses if
+   * `maxConcurrentRuns` live dispatch holds are already there, or if settled + open holds + `usd` would pass
+   * `dailyUsd` (exactly at the limit is allowed), and otherwise adds the hold that recordSpend settles. Two jobs
+   * starting together are serialized by the generation precondition, so they can't both take the last place or the
+   * last dollar. In the first `staleMinutes` of a UTC day, yesterday's live holds count too (read, not swapped: a
+   * start in the same instant across midnight can overshoot by one). A corrupt record throws (fail closed).
+   */
+  async admitDispatchRun(repo: string, runId: string, usd: number, guard: DispatchGuard): Promise<AdmitDispatchResult> {
+    checkRunId(runId);
+    const { dailyUsd, maxConcurrentRuns, staleMinutes } = guard;
+    if (![usd, dailyUsd, staleMinutes].every((v) => Number.isFinite(v) && v > 0) || !Number.isInteger(maxConcurrentRuns) || maxConcurrentRuns < 1) {
+      throw new Error("dispatch: limits must be positive");
+    }
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    const at = nowDate.toISOString();
+    const day = utcDay(nowDate);
+    const midnight = Date.parse(`${day}T00:00:00.000Z`);
+    let carried = 0;
+    if (nowMs - midnight < staleMinutes * 60_000) {
+      const prevName = this.spendObjectFor(utcDay(new Date(midnight - 1)), repo);
+      const prev = await this.store.read(CONTROL_BUCKET, prevName);
+      if (prev) {
+        const raw = parseJsonSafe(prev.body);
+        const parsed = isPlainObject(raw) ? parseDaily(raw) : null;
+        if (!parsed) throw new Error(`gs://${CONTROL_BUCKET}/${prevName} is not a valid spend record; fix it by hand`);
+        carried = liveDispatchHolds(parsed.reservations, nowMs, staleMinutes);
+      }
+    }
+    const name = this.spendObjectFor(day, repo);
+    return this.casDaily<AdmitDispatchResult>(name, (cur) => {
+      if (cur === null) throw new Error(`gs://${CONTROL_BUCKET}/${name} is not a valid spend record; fix it by hand`);
+      if (cur.reservations.some((r) => r.runId === runId)) return { result: { admitted: true, hold: { runId, day } } };
+      const live = carried + liveDispatchHolds(cur.reservations, nowMs, staleMinutes);
+      if (live >= maxConcurrentRuns) return { result: { admitted: false, reason: "concurrency", live } };
+      const committed = dailyCommitted(cur);
+      if (!fitsBudget({ committed, add: usd, limit: dailyUsd })) return { result: { admitted: false, reason: "daily-budget", committedUsd: committed } };
+      return {
+        next: { ...cur, reservations: [...cur.reservations, { runId, usd, at, kind: "dispatch" }] },
+        result: { admitted: true, hold: { runId, day } },
+      };
+    });
+  }
+
+  /**
+   * The global budget that applies to this job (GlobalBudget). A corrupt limits object throws: fail closed.
+   * `mode` "required" (GLOBALHOST_GLOBAL_BUDGET=required, set in the templates once the owner has run `pulumi up`)
+   * refuses on any failure to read the owner's limits: a 403, a missing object or any other error. "optional" (the
+   * variable unset) skips the check on a 403 only, so it stays inert before the grant, and applies the default when
+   * there is no object.
+   */
+  async globalBudget(mode: GlobalBudgetMode = "optional"): Promise<GlobalBudget> {
+    let obj: Obj | null;
+    try {
+      obj = await this.store.read(CONTROL_BUCKET, GLOBAL_LIMITS_OBJECT);
+    } catch (err) {
+      if (mode === "optional" && err instanceof GcsHttpError && err.status === 403) {
+        return { enforced: false, why: "this job can't read the global limits yet (ADR-0032 owner steps)" };
+      }
+      if (mode === "required") throw new Error(`the global budget is required, but gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} can't be read: ${(err as Error).message}`, { cause: err });
+      throw err;
+    }
+    if (!obj) {
+      if (mode === "required") throw new Error(`the global budget is required, but gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} doesn't exist; run \`globalhost budget set-global\``);
+      return { enforced: true, dailyUsd: DEFAULT_GLOBAL_DAILY_USD, source: "default" };
+    }
+    const parsed = GlobalLimitsSchema.safeParse(parseJsonSafe(obj.body));
+    if (!parsed.success) throw new Error(`gs://${CONTROL_BUCKET}/${GLOBAL_LIMITS_OBJECT} is not valid; fix it by hand or run \`globalhost budget set-global\``);
+    return { enforced: true, dailyUsd: parsed.data.dailyUsd, source: "owner" };
+  }
+
+  /**
+   * Every repo's spend record for a day, for `globalhost budget` (the owner's login: it lists the bucket, which no job
+   * identity can). A record that doesn't parse is reported as corrupt, never skipped.
+   */
+  async daySpend(day: string, staleMinutes = 75): Promise<RepoDaySpend[]> {
+    if (!DAY.test(day)) throw new Error("budget: day must be YYYY-MM-DD");
+    const prefix = `spend/${day}/`;
+    const out: RepoDaySpend[] = [];
+    for (const name of await this.store.list(CONTROL_BUCKET, prefix)) {
+      const key = name.slice(prefix.length).replace(/\.json$/, "");
+      const sep = key.indexOf("__");
+      const repo = sep > 0 ? `${key.slice(0, sep)}/${key.slice(sep + 2)}` : key;
+      if (!isRepoSlug(repo)) continue; // not a spend record this code writes
+      const obj = await this.store.read(CONTROL_BUCKET, name);
+      if (!obj) continue;
+      const raw = parseJsonSafe(obj.body);
+      const daily = isPlainObject(raw) ? parseDaily(raw) : null;
+      if (!daily) {
+        out.push({ repo, corrupt: true, settledUsd: 0, heldUsd: 0, liveRuns: 0 });
+        continue;
+      }
+      out.push({
+        repo,
+        corrupt: false,
+        settledUsd: daily.usd,
+        heldUsd: addUsd(...daily.reservations.map((r) => r.usd)),
+        liveRuns: liveDispatchHolds(daily.reservations, this.now().getTime(), staleMinutes),
+      });
+    }
+    return out.sort((a, b) => a.repo.localeCompare(b.repo));
+  }
+
+  /** Sets the global daily budget (the owner's `globalhost budget set-global`, with their own gcloud login). */
+  async setGlobalDailyUsd(dailyUsd: number): Promise<void> {
+    const body = GlobalLimitsSchema.parse({ version: 1, dailyUsd, updatedAt: this.now().toISOString() });
+    await this.update(GLOBAL_LIMITS_OBJECT, () => body);
+  }
+
+  /** A day's global ledger; null when there is none yet. Throws if it is corrupt. */
+  async globalDay(day: string): Promise<GlobalDay | null> {
+    const name = globalDayObject(day);
+    const obj = await this.store.read(CONTROL_BUCKET, name);
+    if (!obj) return null;
+    const parsed = GlobalDaySchema.safeParse(parseJsonSafe(obj.body));
+    if (!parsed.success) throw new Error(`gs://${CONTROL_BUCKET}/${name} is not a valid global ledger; fix it by hand`);
+    return parsed.data;
+  }
+
+  /**
+   * Admits a session on today's global ledger, by compare-and-swap: settled costs plus open holds plus `usd` must fit
+   * under `dailyUsd` (exactly at the limit is allowed), and the day must have room for another entry. Idempotent per
+   * runId. A corrupt ledger throws (fail closed).
+   */
+  async admitGlobal(
+    entry: { repo: string; runId: string; kind: GlobalEntry["kind"]; usd: number },
+    dailyUsd: number,
+  ): Promise<AdmitGlobalResult> {
+    checkRunId(entry.runId);
+    if (!isRepoSlug(entry.repo)) throw new Error("budget: repo must be an owner/name slug");
+    const at = this.now().toISOString();
+    const day = at.slice(0, 10);
+    return this.casGlobal<AdmitGlobalResult>(day, (cur) => {
+      if (cur.entries.some((e) => e.runId === entry.runId)) return { result: { admitted: true, day } };
+      const committed = globalCommittedUsd(cur);
+      if (cur.entries.length >= MAX_GLOBAL_ENTRIES || !fitsBudget({ committed, add: entry.usd, limit: dailyUsd })) {
+        return { result: { admitted: false, committedUsd: committed } };
+      }
+      const added: GlobalEntry = { runId: entry.runId, repo: entry.repo, kind: entry.kind, heldUsd: entry.usd, at };
+      return { next: { ...cur, entries: [...cur.entries, added] }, result: { admitted: true, day } };
+    });
+  }
+
+  /** Replaces a global hold with the run's actual cost, on the day it was admitted. False if there is no such hold. */
+  async settleGlobal(day: string, runId: string, usd: number): Promise<boolean> {
+    if (!Number.isFinite(usd) || usd < 0) throw new Error("budget: cost must be a non-negative number");
+    return this.casGlobal(day, (cur) => {
+      const i = cur.entries.findIndex((e) => e.runId === runId);
+      if (i < 0 || cur.entries[i]!.settledUsd !== undefined) return { result: false };
+      const entries = cur.entries.slice();
+      entries[i] = { ...entries[i]!, settledUsd: Math.min(addUsd(usd), 100_000) };
+      return { next: { ...cur, entries }, result: true };
+    });
+  }
+
+  /** Drops a global hold whose session never existed (or that its repo refused). False if there was none. */
+  async dropGlobal(day: string, runId: string): Promise<boolean> {
+    return this.casGlobal(day, (cur) =>
+      cur.entries.some((e) => e.runId === runId && e.settledUsd === undefined)
+        ? { next: { ...cur, entries: cur.entries.filter((e) => e.runId !== runId) }, result: true }
+        : { result: false },
+    );
+  }
+
+  /** Drops a dispatch hold or review reservation from a day's record without a release entry: it never ran. */
+  private async dropDailyReservation(day: string, repo: string, runId: string): Promise<void> {
+    await this.casDaily(this.spendObjectFor(day, repo), (cur) =>
+      cur?.reservations.some((r) => r.runId === runId)
+        ? { next: { ...cur, reservations: cur.reservations.filter((r) => r.runId !== runId) }, result: undefined }
+        : { result: undefined },
+    );
+  }
+
+  /** Compare-and-swap on a day's global ledger. A corrupt ledger throws. */
+  private async casGlobal<T>(day: string, change: (cur: GlobalDay) => { next?: GlobalDay; result: T }): Promise<T> {
+    const name = globalDayObject(day);
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      const obj = await this.store.read(CONTROL_BUCKET, name);
+      let cur: GlobalDay = EMPTY_GLOBAL_DAY;
+      if (obj) {
+        const parsed = GlobalDaySchema.safeParse(parseJsonSafe(obj.body));
+        if (!parsed.success) throw new Error(`gs://${CONTROL_BUCKET}/${name} is not a valid global ledger; fix it by hand`);
+        cur = parsed.data;
+      }
+      const { next, result } = change(cur);
+      if (next === undefined) return result;
+      if ((await this.store.write(CONTROL_BUCKET, name, JSON.stringify(GlobalDaySchema.parse(next)), obj?.generation ?? "0")) === "ok") return result;
+    }
+    throw new Error(`gs://${CONTROL_BUCKET}/${name}: too many concurrent updates`);
+  }
+
+  /**
    * Takes one of `slots` builder slots for the repo (limits.maxConcurrentBuilders). A slot older than
    * `staleMinutes` is assumed abandoned (a crashed job) and taken over. Returns the slot or null if busy.
    */
@@ -542,7 +820,7 @@ export class ControlPlane {
   async reserveReview(
     head: ReviewHead,
     runId: string,
-    { perRun, perPr, dailyUsd }: { perRun: number; perPr: number; dailyUsd: number },
+    { perRun, perPr, dailyUsd, globalDailyUsd }: { perRun: number; perPr: number; dailyUsd: number; globalDailyUsd?: number },
   ): Promise<ReserveReviewResult> {
     const name = reviewLedgerObject(head);
     checkSha(head.sha);
@@ -573,9 +851,17 @@ export class ControlPlane {
       const entry = { runId, usd: perRun, at: reservation.reservedAt };
       return { next: { ...cur, reservations: [...cur.reservations, entry] }, result: { ok: true, committed } };
     });
-    if (daily.ok) return { reserved: true, reservation };
+    if (!daily.ok) {
+      await this.dropLedgerReservation(name, runId);
+      return { reserved: false, reason: "daily-budget", committedUsd: daily.committed };
+    }
+    if (globalDailyUsd === undefined) return { reserved: true, reservation };
+    // The global ledger (ADR-0032). Refused: both reservations go back, and the review escalates as over budget.
+    const global = await this.admitGlobal({ repo: head.repo, runId, kind: "review", usd: perRun }, globalDailyUsd);
+    if (global.admitted) return { reserved: true, reservation };
+    await this.dropDailyReservation(reservation.day, head.repo, runId);
     await this.dropLedgerReservation(name, runId);
-    return { reserved: false, reason: "daily-budget", committedUsd: daily.committed };
+    return { reserved: false, reason: "global-budget", committedUsd: global.committedUsd };
   }
 
   /**
@@ -620,6 +906,10 @@ export class ControlPlane {
         reservations: cur.reservations.filter((r) => r.runId !== valid.runId),
       };
       return { next, result: stored };
+    }).then(async (stored) => {
+      // Best effort: a hold left unsettled on the global ledger only overcounts, until its day ends.
+      await this.settleGlobal(day, valid.runId, valid.costUsd).catch(() => false);
+      return stored;
     });
   }
 

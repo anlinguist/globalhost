@@ -138,6 +138,11 @@ describe("bucketPrincipals: per-repo", () => {
     expect(rolesOn(resources, m, CONTROL, "locks/anlinguist__numu-know/builder-1.json")).toEqual(["roles/storage.objectUser"]);
     expect(rolesOn(resources, m, CONTROL, "state.json")).toEqual(["roles/storage.objectViewer"]);
     expect(rolesOn(resources, m, RUNS, "anlinguist/numu-know/run-9/turn-2/report.json")).toEqual(["roles/storage.objectCreator", "roles/storage.objectViewer"]);
+    // The global budget (ADR-0032): the owner's limits read-only; the shared day ledger, and nothing else under budget/.
+    expect(rolesOn(resources, m, CONTROL, "budget/limits.json")).toEqual(["roles/storage.objectViewer"]);
+    expect(rolesOn(resources, m, CONTROL, "budget/days/2026-12-02.json")).toEqual(["roles/storage.objectUser"]);
+    expect(rolesOn(resources, m, CONTROL, "budget/limits.json.bak")).toEqual([]);
+    expect(rolesOn(resources, m, CONTROL, "budget/other.json")).toEqual([]);
     // Not the reviewer's state, not metrics, not a lookalike repo.
     expect(rolesOn(resources, m, CONTROL, "reviews/anlinguist/numu-know/pr-7.json")).toEqual([]);
     expect(rolesOn(resources, m, CONTROL, "metrics/2026-12-02.json")).toEqual([]);
@@ -167,6 +172,8 @@ describe("bucketPrincipals: per-repo", () => {
     expect(rolesOn(resources, m, CONTROL, "spend/2026-12-02/anlinguist__numu-know.json")).toEqual(["roles/storage.objectUser"]);
     expect(rolesOn(resources, m, CONTROL, "state.json")).toEqual(["roles/storage.objectViewer"]);
     expect(rolesOn(resources, m, CONTROL, "locks/anlinguist__numu-know/builder-0.json")).toEqual([]);
+    expect(rolesOn(resources, m, CONTROL, "budget/limits.json")).toEqual(["roles/storage.objectViewer"]);
+    expect(rolesOn(resources, m, CONTROL, "budget/days/2026-12-02.json")).toEqual(["roles/storage.objectUser"]);
     expect(rolesOn(resources, m, RUNS, `anlinguist/numu-know/reviews/pr-7/${"a".repeat(40)}/run-1/review.json`)).toEqual(["roles/storage.objectCreator"]);
     expect(rolesOn(resources, m, RUNS, "anlinguist/numu-know/run-9/turn-2/report.json")).toEqual([]);
   });
@@ -174,7 +181,7 @@ describe("bucketPrincipals: per-repo", () => {
   it("conditions every per-repo grant and grants nothing on the bucket itself (no listing)", async () => {
     const { resources } = await runFactory(patch);
     const perRepo = ofType(resources, "gcp:storage/bucketIAMMember:BucketIAMMember").filter((g) => String(g.inputs.member).startsWith("principalSet://"));
-    expect(perRepo.length).toBe(2 * 4 + 2 * 3); // dispatch: 4 grants per repo; review: 3
+    expect(perRepo.length).toBe(2 * 6 + 2 * 5); // dispatch: 6 grants per repo; review: 5 (2 each for the global budget)
     for (const g of perRepo) {
       const c = g.inputs.condition as { expression: string } | undefined;
       expect(c?.expression, g.name).toBeTruthy();

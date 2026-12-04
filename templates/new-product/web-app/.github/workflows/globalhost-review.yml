@@ -116,6 +116,8 @@ jobs:
           GLOBALHOST_APP_SLUG: ${{ vars.GLOBALHOST_APP_SLUG }}
           GLOBALHOST_TOKEN_BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
           GLOBALHOST_NOTIFY_URL: ${{ vars.GLOBALHOST_NOTIFY_URL }}
+          # The global budget must be readable (ADR-0032): copy this file in only after the owner's `pulumi up`.
+          GLOBALHOST_GLOBAL_BUDGET: required
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_REVIEW_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_REVIEW_SERVICE_ACCOUNT_ID }}

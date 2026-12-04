@@ -11,7 +11,7 @@ import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createPreviews } from "./previews.js";
-import { createRepoBucketGrants } from "./principals.js";
+import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
 import { createVmReleases } from "./vm-releases.js";
 import { createReviewer } from "./reviews.js";
@@ -150,6 +150,8 @@ export function createFactory({
         // state. Versioning turns the delete into a noncurrent version, which the first rule removes 30 days later.
         { action: { type: "Delete" }, condition: { age: METRICS_RETENTION_DAYS, withState: "LIVE", matchesPrefixes: [METRICS_PREFIX] } },
         { action: { type: "Delete" }, condition: { age: SPEND_RETENTION_DAYS, withState: "LIVE", matchesPrefixes: [SPEND_PREFIX] } },
+        // The global ledger (ADR-0032) is spend too, kept as long.
+        { action: { type: "Delete" }, condition: { age: SPEND_RETENTION_DAYS, withState: "LIVE", matchesPrefixes: [GLOBAL_DAYS_PREFIX] } },
       ],
       softDeletePolicy: { retentionDurationSeconds: 0 },
       labels,

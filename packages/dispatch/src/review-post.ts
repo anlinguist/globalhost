@@ -91,16 +91,28 @@ const VERDICT_WORD: Record<Verdict, string> = { pass: "pass", changes: "changes"
 export const MAX_REVIEW_BODY = 60_000;
 const MAX_DETAIL_SHOWN = 1500;
 
+/** Which budget refused a review before it ran (gcp.ts reserveReview). */
+export type BudgetRefusal = "pr-budget" | "daily-budget" | "global-budget";
+
+/** The budget-exhausted reason, said precisely when the step knows which budget refused (ADR-0032). Fixed text. */
+export const BUDGET_REFUSAL_TEXT: Record<BudgetRefusal, string> = {
+  "pr-budget": "the PR's review budget (`limits.reviewPerPrUsd`) is used up",
+  "daily-budget": "this repo's budget for today (`limits.dailyUsd`) is used up",
+  "global-budget": "the factory's budget for today, across all repos, is used up (see `globalhost budget`)",
+};
+
 export interface RenderContext {
   record: ReviewRecord;
   summary: string | null;
   /** Indexes into record.findings whose file the reviewer named outside the diff (the harness cleared it). */
   outsideDiff: ReadonlySet<number>;
   runUrl?: string;
+  /** Set when a budget refused the review before it ran: replaces the generic budget-exhausted text. */
+  budgetRefusal?: BudgetRefusal;
 }
 
 /** The review body: marker, fixed-text verdicts and reasons, then reviewer text fenced. */
-export function renderReviewBody({ record, summary, outsideDiff, runUrl }: RenderContext): string {
+export function renderReviewBody({ record, summary, outsideDiff, runUrl, budgetRefusal }: RenderContext): string {
   const parts: string[] = [];
   parts.push(reviewMarker({ sha: record.sha, run: record.runId }));
   parts.push(`**globalhost review (shadow)** of \`${record.sha.slice(0, 12)}\`: **${VERDICT_WORD[record.overall]}**`);
@@ -116,7 +128,8 @@ export function renderReviewBody({ record, summary, outsideDiff, runUrl }: Rende
   );
   if (record.escalations.length > 0) {
     const reasons = ESCALATION_REASONS.filter((r) => record.escalations.includes(r));
-    parts.push(`**Needs the owner:**\n${reasons.map((r) => `- ${ESCALATION_TEXT[r]}`).join("\n")}`);
+    const text = (r: EscalationReason) => (r === "budget-exhausted" && budgetRefusal ? BUDGET_REFUSAL_TEXT[budgetRefusal] : ESCALATION_TEXT[r]);
+    parts.push(`**Needs the owner:**\n${reasons.map((r) => `- ${text(r)}`).join("\n")}`);
   }
   if (record.status !== "completed") parts.push(`Review status: \`${record.status}\`.`);
   if (summary !== null) parts.push(`**Reviewer summary** (reviewer-written, shown as text):\n\n${codeBlock(summary)}`);

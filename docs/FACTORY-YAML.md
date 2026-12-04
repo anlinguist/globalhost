@@ -187,6 +187,7 @@ Its release execution set is `.github/workflows/globalhost-release.yml` and `dep
 | Key | Default | Range |
 |---|---|---|
 | `maxConcurrentBuilders` | 1 | integer 1–5 |
+| `maxConcurrentRuns` | 4, and never below `maxConcurrentBuilders` | integer 1–20, at least `maxConcurrentBuilders` |
 | `perRunUsd` | 4 | 0.01–50, at most 2 decimals |
 | `perRunMinutes` | 45 | integer 5–180 |
 | `dailyUsd` | 20 | 0.01–200, at most 2 decimals |
@@ -195,7 +196,9 @@ Its release execution set is `.github/workflows/globalhost-release.yml` and `dep
 
 `dailyUsd` covers builder and reviewer runs together. `reviewPerPrUsd` is the review budget for one PR, summed over all its review runs (ADR-0015 §13). Before a review starts, the dispatcher reserves `reviewPerRunUsd` against both: the PR's settled review spend plus open reservations plus `reviewPerRunUsd` must fit under `reviewPerPrUsd`, and today's spend plus open reservations plus `reviewPerRunUsd` under `dailyUsd`. Otherwise the review doesn't run and the PR escalates. The reservation is replaced by the run's actual cost when it finishes; a run that crashes stays counted at `reviewPerRunUsd` until the owner clears it. A review run is capped by `reviewPerRunUsd`, not `perRunUsd`, and doesn't take a builder slot.
 
-`perRunUsd` must not exceed `dailyUsd`, and `reviewPerRunUsd` must not exceed `reviewPerPrUsd` or `dailyUsd`. The ceilings exist to catch typos (`400` for `4.00`). At run time, the factory-wide caps in factory config also apply, and the lower limit wins.
+`maxConcurrentRuns` caps planner and builder sessions running at once in the repo (ADR-0032). It's checked in the same compare-and-swap that holds the run's `perRunUsd` on today's spend record, so two jobs starting together can't both take the last place. A hold older than `perRunMinutes` + 30 belongs to a job that died and no longer counts here (it still counts against `dailyUsd`). Reviews aren't counted.
+
+`perRunUsd` must not exceed `dailyUsd`, and `reviewPerRunUsd` must not exceed `reviewPerPrUsd` or `dailyUsd`. The ceilings exist to catch typos (`400` for `4.00`). At run time, the factory-wide daily budget also applies (`globalhost budget`, ADR-0032): every planner, builder and review session in every repo is admitted against it, and the lower limit wins.
 
 ### 3.8 `guardrails`
 

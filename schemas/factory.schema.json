@@ -201,6 +201,11 @@
           "minimum": 1,
           "maximum": 5
         },
+        "maxConcurrentRuns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
         "perRunUsd": {
           "default": 4,
           "type": "number",

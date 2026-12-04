@@ -169,6 +169,27 @@ describe("startRun (builder)", () => {
     expect([...api.sessions.values()][0]!.budgetCents).toBe(10);
   });
 
+  it("interrupts the session when the kill switch is thrown mid-turn, and records it as killed (ADR-0032)", async () => {
+    const api = new FakeApi();
+    // The agent keeps working: the turn never ends by itself.
+    api.onSend = () => undefined;
+    api.streamEvents = async () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }) });
+    // The interrupt lands: the session goes idle, having spent 31 cents and written a report saying it's done.
+    api.interrupt = async () => {
+      api.interrupted++;
+      const report = { outcome: "done", summary: "Made it blue.", acceptanceTests: [], checks: [], questions: [] };
+      api.outputs.push({ id: "f0r", filename: "report.json", sizeBytes: 100, createdAt: new Date().toISOString(), data: Buffer.from(JSON.stringify(report)) });
+      api.finishTurn([...api.sessions.keys()].at(-1)!, "end_turn", 31);
+    };
+    let paused = false;
+    setTimeout(() => (paused = true), 20);
+    const record = await startRun(spec(join(dir, "out")), { ...deps(api), shouldStop: async () => paused, stopPollMs: 5 });
+    expect(api.interrupted).toBe(1);
+    expect(record.stopReason).toBe("killed");
+    expect(record.status).toBe("failed");
+    expect(record.costUsd).toBe(0.31);
+  });
+
   it("reports blocked when the agent asks questions", async () => {
     const api = new FakeApi();
     builderSession(api, {

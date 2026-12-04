@@ -252,10 +252,23 @@ export interface WaitOptions {
   quietMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The kill switch (ADR-0032): asked at most every `stopPollMs` while the turn runs. True ends the wait with
+   * stopReason "killed"; the caller interrupts the session. A check that throws is retried at the next poll, and
+   * STOP_CHECK_FAILURES failures in a row count as true: a switch that can't be read fails closed, a blip doesn't.
+   */
+  shouldStop?: () => Promise<boolean>;
+  /** Default 30 s. */
+  stopPollMs?: number;
 }
 
+/** Consecutive failed kill-switch reads after which a running turn is stopped. */
+export const STOP_CHECK_FAILURES = 3;
+/** The stop reason of a turn the kill switch ended. */
+export const KILLED_STOP_REASON = "killed";
+
 export interface WaitResult {
-  /** The idle stop reason (end_turn, budget_reached, …), "terminated", or "timeout". */
+  /** The idle stop reason (end_turn, budget_reached, …), "terminated", "timeout", or "killed" (the kill switch). */
   stopReason: string;
   reconnects: number;
 }
@@ -292,12 +305,27 @@ export async function countMessages(api: ManagedAgentsApi, sessionId: string): P
 export async function waitForTurn(api: ManagedAgentsApi, sessionId: string, opts: WaitOptions): Promise<WaitResult> {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const quietMs = opts.quietMs ?? 60_000;
+  const stopPollMs = opts.stopPollMs ?? 30_000;
+  const quietMs = Math.min(opts.quietMs ?? 60_000, opts.shouldStop ? stopPollMs : Number.POSITIVE_INFINITY);
   let reconnects = 0;
   let backoff = 1_000;
+  let lastStopCheck = Number.NEGATIVE_INFINITY;
+  let stopFailures = 0;
+  const stopRequested = async (): Promise<boolean> => {
+    if (!opts.shouldStop || now() - lastStopCheck < stopPollMs) return false;
+    lastStopCheck = now();
+    try {
+      const stop = await opts.shouldStop();
+      stopFailures = 0;
+      return stop;
+    } catch {
+      return ++stopFailures >= STOP_CHECK_FAILURES;
+    }
+  };
 
   for (;;) {
     if (now() > opts.deadline) return { stopReason: "timeout", reconnects };
+    if (await stopRequested()) return { stopReason: KILLED_STOP_REASON, reconnects };
     let iterator: AsyncIterator<SessionEvent> | undefined;
     try {
       // Open first, then reconcile: whatever happened before the stream opened is in the log.
@@ -309,6 +337,7 @@ export async function waitForTurn(api: ManagedAgentsApi, sessionId: string, opts
       let pending = iterator.next();
       for (;;) {
         if (now() > opts.deadline) return { stopReason: "timeout", reconnects };
+        if (await stopRequested()) return { stopReason: KILLED_STOP_REASON, reconnects };
         let timer: NodeJS.Timeout | undefined;
         const quiet = new Promise<"quiet">((r) => (timer = setTimeout(() => r("quiet"), quietMs)));
         const next = await Promise.race([pending, quiet]).finally(() => clearTimeout(timer));

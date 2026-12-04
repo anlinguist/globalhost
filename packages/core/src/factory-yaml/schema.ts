@@ -151,6 +151,11 @@ export const factoryYamlShape = z
     limits: z
       .strictObject({
         maxConcurrentBuilders: z.number().int().min(1).max(5).default(1),
+        /**
+         * Planner and builder sessions running at once in this repo (ADR-0032). Unset: 4, and never below
+         * maxConcurrentBuilders. Reviews aren't counted: each head SHA has one claim, and the PR budget caps them.
+         */
+        maxConcurrentRuns: z.number().int().min(1).max(20).optional(),
         perRunUsd: money(0.01, 50).default(4),
         perRunMinutes: z.number().int().min(5).max(180).default(45),
         dailyUsd: money(0.01, 200).default(DEFAULT_DAILY_USD),
