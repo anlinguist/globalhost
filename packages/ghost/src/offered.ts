@@ -31,6 +31,38 @@ function reviewOf(v: unknown): Review | null | undefined {
 
 const ORDER: readonly BriefAction[] = ["ship", "fix_review", "build", "rebuild", "plan", "share"];
 
+type Checks = "ok" | "pending" | "failing" | "unknown";
+const CHECKS_OF: Record<string, Checks> = { success: "ok", pending: "pending", failure: "failing", none: "unknown", unknown: "unknown" };
+
+/** `pr.shipGate.state` (ship's own check evaluation): absent reads as unknown (no Ship); malformed is undefined (nothing). */
+function checksOf(v: unknown): Checks | undefined {
+  if (v === null || v === undefined) return "unknown";
+  const g = obj(v);
+  return g && typeof g.state === "string" && Object.hasOwn(CHECKS_OF, g.state) ? CHECKS_OF[g.state] : undefined;
+}
+
+const PREVIEW_ZONE = "globalhost.ai";
+const PREVIEW_LABEL = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-pr-([1-9][0-9]{0,9})$/;
+
+/** Whether one of `previews` is exactly `https://<product>-<part>-pr-<number>.globalhost.ai/` (the app's previewUrl). */
+function hasPreview(previews: unknown, number: unknown): boolean {
+  if (!Array.isArray(previews) || typeof number !== "number") return false;
+  return previews.some((raw) => {
+    if (typeof raw !== "string") return false;
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      return false;
+    }
+    if (u.protocol !== "https:" || u.username || u.password || u.port || u.search || u.hash || u.pathname !== "/") return false;
+    if (!u.hostname.endsWith(`.${PREVIEW_ZONE}`)) return false;
+    const label = u.hostname.slice(0, -PREVIEW_ZONE.length - 1);
+    const m = label.length <= 63 && !label.includes("--") ? PREVIEW_LABEL.exec(label) : null;
+    return !!m && Number(m[1]) === number;
+  });
+}
+
 export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const s = obj(structured);
   if (!s) return [];
@@ -59,6 +91,10 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const onHead = review && review.onHead ? review : null;
   const escalated = !!onHead && (onHead.verdict === "escalate" || onHead.escalations);
   const shippable = !!onHead && onHead.verdict !== "escalate" && !onHead.escalations && (!draft || factoryPr);
+  const checks = pr ? checksOf(pr.shipGate) : undefined;
+  if (pr && checks === undefined) return [];
+  // Ship only when ship's own check evaluation passes (the app's shipOk).
+  const shipOk = shippable && checks === "ok";
 
   // The state's primary action: STATE_RULES in order, first match (the rules that can't match an open item are left out).
   // Steer is never a briefing button (the chat is the steer), so a state whose primary is Steer leads with nothing.
@@ -67,11 +103,12 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
     if (isPr && has("factory:fix-review")) return null;
     if (isPr && has("factory:ship")) return null;
     if (isPr && escalated) return "fix_review";
-    if (has("needs:owner-approval")) return !isPr ? null : onHead?.verdict === "changes" ? "fix_review" : shippable ? "ship" : null;
+    if (has("needs:owner-approval")) return !isPr ? null : onHead?.verdict === "changes" ? "fix_review" : shipOk ? "ship" : null;
     if (isPr && has("factory:failed")) return null;
     if (!isPr && has("factory:failed")) return has("factory:planned") ? "rebuild" : "plan";
     if (isPr && onHead?.verdict === "changes") return "fix_review";
-    if (isPr && shippable) return "ship";
+    // checks-failing (Steer), checks-running and checks-unknown lead with nothing; ready leads with Ship.
+    if (isPr && shippable) return shipOk ? "ship" : null;
     if (isPr) return null;
     if (has("factory:in-review") && prChecked) return "rebuild";
     if (has("factory:in-review") || has("factory:building") || has("factory:build")) return null;
@@ -88,11 +125,13 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   if (isPr) {
     if (!factoryPr) return [];
     if (primary !== "fix_review" && onHead && !has("factory:fix-review") && (onHead.verdict === "changes" || escalated)) others.add("fix_review");
-    if (primary !== "ship" && shippable && !has("factory:ship")) others.add("ship");
+    if (primary !== "ship" && shipOk && !has("factory:ship")) others.add("ship");
     if (Array.isArray(pr!.previews) && pr!.previews.length > 0) others.add("share");
   }
   // In a briefing, Ship is offered only when the review of the head passed outright.
   if (!(onHead && onHead.verdict === "pass" && !onHead.escalations)) others.delete("ship");
   const rest = ORDER.filter((a) => a !== primary && others.has(a));
-  return [...(primary ? [primary] : []), ...rest].slice(0, 3);
+  const actions = [...(primary ? [primary] : []), ...rest].slice(0, 3);
+  // Open preview after the rest: it changes nothing, so it doesn't take an action's place (MAX_OFFERED is 3 + 1).
+  return isPr && !merged && hasPreview(pr!.previews, s.number) ? [...actions, "open_preview"] : actions;
 }

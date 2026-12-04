@@ -19,7 +19,7 @@ import {
   type ToolName,
   type ToolResult,
 } from "./api.js";
-import { briefActionLabel, briefActions, fallbackBrief, type BriefActionId } from "./briefing.js";
+import { briefActionLabel, briefActions, fallbackBrief, previewUrl, type BriefActionId } from "./briefing.js";
 import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, renderChat, type BriefContext } from "./chat.js";
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
@@ -319,6 +319,12 @@ function briefContext(item: Item): BriefContext {
     act: (id: BriefActionId) => {
       if (id === "open_pr") {
         if (item.factoryPr !== null) openItem(item.repo, item.factoryPr);
+        return;
+      }
+      if (id === "open_preview") {
+        // Rebuilt from the validated host and PR number (briefing.ts previewUrl), opened in a new tab with no opener.
+        const url = previewUrl(item);
+        if (url) window.open(url, "_blank", "noopener,noreferrer");
         return;
       }
       runAction(id, item.repo, item.number, isPr);

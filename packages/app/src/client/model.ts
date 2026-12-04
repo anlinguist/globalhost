@@ -80,7 +80,17 @@ export interface ItemPr {
     gateReason: Text | null;
   };
   review: (Review & { body: Text }) | null;
+  /**
+   * The head's checks as `ship` itself judges them (packages/mcp ship.ts headChecks, core summarizeChecks): the
+   * ruleset's required contexts and the repo's factory CI checks, report-only checks (tests-first, shadow guardrails)
+   * left out. `unknown` when the server couldn't judge them; null from an older server. Ship is offered only on success.
+   * The names are check names (workflow text): untrusted.
+   */
+  shipGate: { state: ShipChecks; failing: Text | null; pending: Text | null } | null;
 }
+
+export const SHIP_CHECKS = ["success", "pending", "failure", "none", "unknown"] as const;
+export type ShipChecks = (typeof SHIP_CHECKS)[number];
 
 export interface Item {
   repo: string;
@@ -219,6 +229,10 @@ export function parseItem(v: unknown): Item | null {
         shares: arr(p.shares ?? [], 60).map((s) => str(s, 600)),
         ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), notes: ci.notes === undefined ? 0 : int(ci.notes, 10_000), noteNames: nullable(ci.noteNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
         review: nullable(p.review, (r) => ({ ...review(r), body: text(obj(r).body, 8000) })),
+        shipGate: nullable(p.shipGate, (g) => {
+          const o = obj(g);
+          return { state: oneOf(o.state, SHIP_CHECKS), failing: nullable(o.failing, (t) => text(t, 2000)), pending: nullable(o.pending, (t) => text(t, 2000)) };
+        }),
       };
     });
     const run = nullable(o.latestRun, (x) => {
@@ -303,6 +317,12 @@ export interface Situation {
   draft: boolean;
   review: Review | null;
   reviewChecked: boolean;
+  /**
+   * The head's checks as ship judges them (ItemPr.shipGate): `ok`, `pending`, `failing` or `unknown` (unreadable, none
+   * reported, or an older server). Undefined in the inbox, which doesn't read them: there a passed review reads as ready,
+   * and the item itself (its briefing, Details) says whether checks hold the ship.
+   */
+  checks?: "ok" | "pending" | "failing" | "unknown";
 }
 
 export interface Derived {
@@ -332,6 +352,8 @@ const shippable = (s: Situation) => {
   const rv = onHead(s);
   return !!rv && rv.verdict !== "escalate" && !rv.escalations && (!s.draft || s.factoryPr);
 };
+/** Shippable, and nothing in the head's checks holds the ship (the same answer `ship` gives; unknown doesn't offer it). */
+const shipOk = (s: Situation) => shippable(s) && (s.checks === undefined || s.checks === "ok");
 const has = (s: Situation, l: string) => s.labels.has(l);
 const isPr = (s: Situation) => s.kind === "pr";
 const isIssue = (s: Situation) => s.kind === "issue";
@@ -369,13 +391,17 @@ export const STATE_RULES: readonly Rule[] = [
     group: "needs",
     chip: c("Needs approval", "warn"),
     line: "Waiting on your approval.", rank: 3,
-    primary: (s) => (!isPr(s) ? null : onHead(s)?.verdict === "changes" ? "fix_review" : shippable(s) ? "ship" : null),
+    primary: (s) => (!isPr(s) ? null : onHead(s)?.verdict === "changes" ? "fix_review" : shipOk(s) ? "ship" : null),
   },
   { name: "pr-failed", when: (s) => isPr(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), line: "The last run failed.", rank: 4, primary: "steer" },
   // A failed run on an issue: build again if it has an approved plan, otherwise ask for the plan again.
   { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), line: "The last run failed.", rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
   { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), line: "The review asked for changes.", rank: 5, primary: "fix_review" },
-  { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), line: "Ready to ship.", rank: 6, primary: "ship" },
+  // A passed review whose head's checks hold the ship (ship's own evaluation, ItemPr.shipGate): no Ship until they pass.
+  { name: "checks-failing", when: (s) => isPr(s) && shippable(s) && s.checks === "failing", group: "needs", chip: c("Checks failing", "warn"), line: "A check it needs to ship is failing.", rank: 4, primary: "steer" },
+  { name: "checks-running", when: (s) => isPr(s) && shippable(s) && s.checks === "pending", group: "progress", chip: c("Checks running", "calm"), line: "Checks are still running, nothing to do.", rank: 12, primary: null },
+  { name: "checks-unknown", when: (s) => isPr(s) && shippable(s) && s.checks === "unknown", group: "progress", chip: c("Checks unknown", "calm"), line: "I couldn't confirm its checks.", rank: 13, primary: null },
+  { name: "ready", when: (s) => isPr(s) && shipOk(s), group: "needs", chip: c("Ready to ship", "act"), line: "Ready to ship.", rank: 6, primary: "ship" },
   // Someone else's draft with a passing review (a factory draft is shippable above: the ship action un-drafts it).
   { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), line: "A draft, nothing to do yet.", rank: 12, primary: null },
   { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), line: "I couldn't check its review yet.", rank: 13, primary: null },
@@ -432,8 +458,11 @@ export function itemSituation(item: Item): Situation {
     draft: pr?.draft ?? false,
     review: pr?.review ?? null,
     reviewChecked: true,
+    checks: !pr ? undefined : CHECKS_OF[pr.shipGate?.state ?? "unknown"],
   };
 }
+
+const CHECKS_OF: Record<ShipChecks, NonNullable<Situation["checks"]>> = { success: "ok", pending: "pending", failure: "failing", none: "unknown", unknown: "unknown" };
 
 /** Where an inbox item goes and the one status it shows. Anything the inbox lists that the table doesn't place is "In progress". */
 export function classify(i: InboxItem): { group: Group; chip: Chip; line: string; rank: number } {
@@ -553,7 +582,7 @@ export function itemActions(item: Item): { primary: ActionId | null; others: Act
   // fix_review refuses a passing review and a PR already in a fix round: offered only on changes or an escalation.
   const rv = onHead(s);
   if (primary !== "fix_review" && rv && !s.labels.has("factory:fix-review") && (rv.verdict === "changes" || escalated(s))) others.push("fix_review");
-  if (primary !== "ship" && shippable(s) && !s.labels.has("factory:ship")) others.push("ship");
+  if (primary !== "ship" && shipOk(s) && !s.labels.has("factory:ship")) others.push("ship");
   if (primary !== "steer") others.push("steer");
   if (pr.previews.length > 0) others.push("share");
   // Ending shares is offered unless the server said there are none.

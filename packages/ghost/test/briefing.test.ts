@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { briefInstruction, briefKey, type BriefAction } from "../src/briefing.js";
+import { offeredFor } from "../src/offered.js";
 import type { CallOutcome } from "../src/grant.js";
 import { transcriptObject } from "../src/conversations.js";
 import { steerTargetOk, type ChatEvent } from "../src/harness.js";
@@ -9,7 +10,7 @@ import { endTurn, needs, say, setup, use, type Brain } from "./fakes.js";
 const NO_CONNECTORS = { cloudflare: "off", gcp: "off", sentry: "off", posthog: "off" } as const;
 
 /** An item's structured copy, as the MCP server's `item` sends it (only the fields the key reads matter here). */
-function prItem(over: { labels?: string[]; head?: string; verdict?: string; comments?: number; title?: string; body?: string } = {}): Record<string, unknown> {
+function prItem(over: { labels?: string[]; head?: string; verdict?: string; comments?: number; title?: string; body?: string; shipGate?: string } = {}): Record<string, unknown> {
   return {
     version: 1,
     repo: "owner/pub-app",
@@ -21,7 +22,7 @@ function prItem(over: { labels?: string[]; head?: string; verdict?: string; comm
     body: { text: over.body ?? "Implements the plan.", trusted: false, by: "bot" },
     labels: over.labels ?? [],
     commentCount: over.comments ?? 2,
-    pr: { headSha: over.head ?? "3f9c2a1b7d40", factoryBranch: true, draft: true, merged: false, mergeable: true, issueLabels: ["factory:in-review"], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: over.verdict ?? "pass", onHead: true, escalations: false }, ci: { total: 5, passed: 5, failing: 0, pending: 0, notes: 1, gate: "waiting" } },
+    pr: { headSha: over.head ?? "3f9c2a1b7d40", factoryBranch: true, draft: true, merged: false, mergeable: true, issueLabels: ["factory:in-review"], previews: ["https://pub-app-web-pr-7.globalhost.ai"], review: { verdict: over.verdict ?? "pass", onHead: true, escalations: false }, ci: { total: 5, passed: 5, failing: 0, pending: 0, notes: 1, gate: "waiting" }, shipGate: { state: over.shipGate ?? "success", failing: null, pending: null } },
   };
 }
 
@@ -43,7 +44,7 @@ const briefer: Brain = (input) => {
   return [endTurn()];
 };
 
-const OFFERED: BriefAction[] = ["ship", "share"];
+const OFFERED: BriefAction[] = ["ship", "share", "open_preview"];
 
 const types = (events: ChatEvent[]) => events.map((e) => e.type);
 
@@ -56,6 +57,7 @@ describe("briefing cache key", () => {
     expect(briefKey(prItem({ verdict: "changes" }), "", OFFERED)).not.toBe(base);
     expect(briefKey(prItem({ comments: 3 }), "", OFFERED)).not.toBe(base);
     expect(briefKey(prItem(), "", ["ship"])).not.toBe(base);
+    expect(briefKey(prItem({ shipGate: "failure" }), "", OFFERED)).not.toBe(base);
   });
 
   it("ignores free text: a title or body edit alone doesn't cost a new briefing", () => {
@@ -72,6 +74,23 @@ describe("briefing instruction", () => {
     const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
     expect(t).not.toMatch(/"steer"/);
     expect(t).toContain("they can just reply here to change it");
+  });
+
+  it("ties any claim that a check doesn't block to ship's own Ship checks line, and doesn't excuse tests-first by name", () => {
+    const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
+    expect(t).toContain('decided only by the item\'s "Ship checks" line');
+    expect(t).toContain("Say a check doesn't block only when the Ship checks line says all pass");
+    expect(t).not.toMatch(/tests-first note[^.]*not problems/);
+  });
+
+  it("offers Ship only when ship's own check evaluation passes; Open preview stays (it changes nothing)", () => {
+    expect(offeredFor(prItem())).toEqual(["ship", "share", "open_preview"]);
+    for (const g of ["failure", "pending", "none", "unknown"]) expect(offeredFor(prItem({ shipGate: g }))).toEqual(["share", "open_preview"]);
+    const legacy = prItem();
+    delete (legacy.pr as Record<string, unknown>).shipGate;
+    expect(offeredFor(legacy)).toEqual(["share", "open_preview"]);
+    // Malformed: nothing (fail closed).
+    expect(offeredFor(prItem({ shipGate: "green" }))).toEqual([]);
   });
 });
 
@@ -212,7 +231,7 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 describe("suggest_action", () => {
   it("is a custom tool limited to the briefing buttons' ids", () => {
     const def = toolDefinitions(NO_CONNECTORS).find((t) => t.name === "suggest_action")!;
-    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr"] });
+    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr", "open_preview"] });
   });
 
   it("can't name an action that wasn't offered, or one that doesn't exist", async () => {

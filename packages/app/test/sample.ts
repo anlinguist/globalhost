@@ -68,6 +68,7 @@ export const SAMPLE_ITEM = {
     previews: ["https://numu-know-web-pr-66.globalhost.ai"],
     shares: [],
     ci: { total: 6, passed: 6, failing: 0, pending: 0, failingNames: null },
+    shipGate: { state: "success", failing: null, pending: null },
     review: { verdict: "changes", onHead: true, escalations: false, body: bot(REVIEW_BODY, "review") },
   },
   latestRun: { role: "builder", run: "20261203T101500Z-builder-65-2", costUsd: 3.42, at: "2026-12-03T10:15:00Z" },
