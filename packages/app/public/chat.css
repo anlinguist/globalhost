@@ -254,8 +254,10 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .chat-brief-actions > .btn.primary, .chat-suggested .btn { width: 100%; min-height: 50px; font-size: 17px; }
 .chat-suggested { display: grid; gap: 7px; }
 .chat-suggested-label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; font-weight: 600; color: var(--accent-text); }
-.chat-brief-more { display: flex; flex-wrap: wrap; gap: 8px; }
-.chat-brief-more .btn { flex: 1 1 auto; min-height: 46px; }
+/* The rest, in equal columns two to a row; one left over on a row (a single button, or the third) takes the full width. */
+.chat-brief-more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.chat-brief-more .btn { min-height: 46px; padding-inline: 12px; }
+.chat-brief-more .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .chat-brief-mark { text-align: center; padding-top: 6px; }
 
 /* A briefing's preview screenshots: a row of phone-shaped thumbnails (top of the page), route under each. */

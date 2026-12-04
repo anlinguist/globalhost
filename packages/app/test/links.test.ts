@@ -2,7 +2,7 @@
 // page's, come from the tool's trusted text, and be the only one. Routes accept only the MCP server's repo patterns.
 import { fenceUntrusted } from "@globalhost/sanitize";
 import { describe, expect, it } from "vitest";
-import { findConfirmLink, parseConfirmLink } from "../src/client/links.js";
+import { confirmSummary, confirmTitle, findConfirmLink, parseConfirmLink } from "../src/client/links.js";
 import { itemKind, parseRoute, routeHash } from "../src/client/routes.js";
 
 const SHIP = "https://ship.globalhost.ai/#v=1&repo=anlinguist%2Fnumu-know&pr=12&sha=" + "a".repeat(40) + "&iat=1764800000&nonce=" + "N".repeat(32) + "&cred=AAAA";
@@ -60,6 +60,33 @@ describe("findConfirmLink", () => {
 
   it("finds nothing in a refusal", () => {
     expect(findConfirmLink("No ship passkey is configured on this server (SHIP_PASSKEYS). Register one at https://ship.globalhost.ai/register first.", "ship")).toBeNull();
+  });
+});
+
+describe("the confirm sheet's words", () => {
+  const ship = parseConfirmLink(SHIP)!;
+  const share = parseConfirmLink(SHARE)!;
+
+  it("is a short title and one line, with the short SHA and no URL, full SHA or email", () => {
+    expect(confirmTitle("ship", "anlinguist/numu-know", 12)).toBe("Ship numu-know #12");
+    const s = confirmSummary(ship, "anlinguist/numu-know", 12);
+    expect(s).toEqual({ title: "Ship numu-know #12", line: "Merges commit aaaaaaa after you confirm with your passkey on the ship page." });
+    const h = confirmSummary(share, "anlinguist/numu-know", 12);
+    expect(h).toEqual({ title: "Share numu-know #12", line: "Shares the preview with your guest after you confirm with your passkey on the share page." });
+    for (const x of [s!, h!]) {
+      const all = x.title + x.line;
+      expect(all).not.toMatch(/https?:|ship\.globalhost|a{8}|example\.com|@|nonce|cred/);
+    }
+  });
+
+  it("is null when the link names another repo or PR, or has no full SHA (the sheet then shows the tool's text)", () => {
+    expect(confirmSummary(ship, "anlinguist/other", 12)).toBeNull();
+    expect(confirmSummary(ship, "anlinguist/numu-know", 13)).toBeNull();
+    expect(confirmSummary(share, "anlinguist/numu-know", 99)).toBeNull();
+    for (const sha of ["a".repeat(39), "A".repeat(40), "g".repeat(40), ""]) {
+      const link = parseConfirmLink(SHIP.replace(`sha=${"a".repeat(40)}`, `sha=${sha}`));
+      expect(link && confirmSummary(link, "anlinguist/numu-know", 12)).toBeNull();
+    }
   });
 });
 

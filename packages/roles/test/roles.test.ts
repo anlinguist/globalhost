@@ -23,6 +23,15 @@ describe("ghost role (ADR-0024 §6)", () => {
     expect(def.system).toContain("If you can't tell which it is, ask one short question instead of steering.");
     expect(def.system).toContain("targets that item, unless the owner names another");
   });
+
+  it("keeps replies brief by default, and a briefing to at most 3 short sentences without telling the owner to reply", () => {
+    const def = ghostRoleDefinition();
+    expect(def.system).toContain("Be brief by default: answer in one to three short sentences");
+    expect(def.system).toContain("Brief in at most 3 short sentences, about 50 words in all");
+    expect(def.system).toContain("Don't restate earlier rounds, don't list guest shares unless they matter");
+    expect(def.system).toContain("don't tell the owner to reply here");
+    expect(def.system).not.toMatch(/3 to 6 short sentences|reply here to change it/);
+  });
 });
 
 describe("role definitions", () => {
