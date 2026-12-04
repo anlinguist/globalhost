@@ -76,7 +76,7 @@ export interface GhostConfig {
   limits: Limits;
   repos: readonly GhostRepo[];
   connectors: Connectors;
-  /** The role's skill directory in the image (skills/ghost); empty: no skill is uploaded. */
+  /** The role's skill directory in the image (skills/ghost), inlined into the system prompt; empty: none. */
   skillDir: string | null;
 }
 

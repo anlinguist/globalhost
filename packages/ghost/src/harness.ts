@@ -15,8 +15,8 @@
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fenceUntrusted } from "@globalhost/sanitize";
-import { ghostRoleDefinition, type SkillPin } from "@globalhost/roles";
-import type { GhostAgentsApi, GhostEvent } from "./agents.js";
+import { ghostRoleDefinition } from "@globalhost/roles";
+import { readSkillFiles, type GhostAgentsApi, type GhostEvent } from "./agents.js";
 import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import type { CallOutcome, McpGrant } from "./grant.js";
@@ -115,8 +115,7 @@ export class Harness {
 
   private ensureAgent() {
     this.agent ??= (async () => {
-      const skills: SkillPin[] = this.d.cfg.skillDir ? [await this.d.api.ensureSkill(this.d.cfg.skillDir)] : [];
-      const def = ghostRoleDefinition(this.d.cfg.model, skills);
+      const def = ghostRoleDefinition(this.d.cfg.model, this.d.cfg.skillDir ? readSkillFiles(this.d.cfg.skillDir) : []);
       const agent = await this.d.api.ensureAgent({ def, tools: toolDefinitions(this.d.cfg.connectors) });
       const environmentId = await this.d.api.ensureEnvironment();
       return { agent, environmentId };

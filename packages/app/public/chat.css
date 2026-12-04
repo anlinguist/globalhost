@@ -151,20 +151,29 @@ html.chat-mode main.screen {
   border-top: 0.5px solid var(--line);
 }
 html.chat-keyboard .chat-dock { padding-bottom: 8px; }
+/* The send button sits 5px in from the right, top and bottom edges, and the corner radius is the button's radius plus
+   that inset, so the circle stays concentric with the corner however tall the text grows. One line of text is exactly
+   the button's height, so the button is vertically centred until the text wraps; then it stays at the bottom. */
 .chat-field {
-  display: flex; align-items: flex-end; gap: 6px; max-width: 656px; margin: 0 auto;
-  padding: 3px 3px 3px 14px; border-radius: 22px; background: var(--surface); box-shadow: 0 0 0 0.5px var(--faint);
+  --send: 38px; --inset: 5px;
+  display: flex; align-items: flex-end; gap: 8px; max-width: 656px; margin: 0 auto;
+  padding: var(--inset) var(--inset) var(--inset) 16px; border-radius: calc(var(--send) / 2 + var(--inset));
+  background: var(--surface); box-shadow: 0 0 0 0.5px var(--faint);
 }
 .chat-field:focus-within { box-shadow: 0 0 0 1.5px var(--accent); }
 .chat-input {
-  flex: 1; min-width: 0; min-height: 0; max-height: 9.5em; margin: 0; padding: 8px 0; border: 0; outline: none;
+  flex: 1 1 0; min-width: 0; min-height: var(--send); max-height: 9.5em; margin: 0; padding: 7px 0; border: 0; outline: none;
   background: transparent; color: var(--text); resize: none; font-size: 17px; line-height: 1.4; overflow-y: auto;
+}
+/* One line fills the button's height at any text size (Dynamic Type changes the line height). */
+@supports (padding: max(0px, calc((38px - 1lh) / 2))) {
+  .chat-input { padding-block: max(0px, calc((var(--send) - 1lh) / 2)); }
 }
 .chat-input:focus-visible { outline: none; }
 .chat-input::placeholder { color: var(--faint); }
 .chat-send {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 38px; height: 38px; margin: 0; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  width: var(--send); height: var(--send); margin: 0; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
   background: var(--accent); color: var(--on-accent); transition: background-color 0.15s ease;
 }
 .chat-send:disabled { background: var(--calm-bg); color: var(--faint); cursor: default; }
