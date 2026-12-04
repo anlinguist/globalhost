@@ -269,4 +269,18 @@ describe("against the real MCP server", () => {
     expect((await tool("status")).body).toMatchObject({ error: "not_connected", reason: "revoked" });
     expect(mcpLogs.filter((l) => l.reason === "refresh_reused")).toEqual([]);
   });
+
+  it("Disconnect ends the app's grant at the server too, over the service binding (no cf-connecting-ip)", async () => {
+    await connectForReal();
+    await mcpOp("issueGrant", ["claude-ai"]);
+    // A refresh first, so the server holds a rotated-out token for the grant as well.
+    vi.setSystemTime(Date.now() + 3600_000);
+    expect((await tool("status")).status).toBe(200);
+    const r = await h.fetch("/api/disconnect", { method: "POST", headers: SAME_ORIGIN, body: "{}", jwt: await h.team.sign(ownerClaims(Math.floor(Date.now() / 1000))) });
+    expect(await r.json()).toEqual({ ok: true, revoked: true });
+    // Only the app's grant: Claude's stays, and so does the owner's GitHub sign-in.
+    expect(await liveGrants()).toEqual([expect.objectContaining({ clientId: "claude-ai" })]);
+    expect(mcpLogs.some((l) => l.step === "revoke" && l.reason === "revoked")).toBe(true);
+    expect(h.mcpCalls.at(-1)!.headers.get("cf-connecting-ip")).toBeNull();
+  });
 });

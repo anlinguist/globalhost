@@ -283,11 +283,33 @@ export class GrantLogic {
     return { connected: true, connectedAt: g.connectedAt, endsAt: g.connectedAt + MAX_GRANT_S };
   }
 
-  async disconnect(): Promise<void> {
-    await this.withLock(async () => {
+  /**
+   * Forgets the grant here first, always, then ends it at the MCP server too (RFC 7009 `/revoke`), best-effort: a lost
+   * or refused answer still leaves the app disconnected, and the server's own 8-hour cap ends the grant regardless.
+   * The refresh token is sent, never to /token: the server ends the whole grant for any of its tokens, a rotated-out
+   * one included, so a refresh left in flight by an eviction is covered too. Returns whether the server confirmed.
+   */
+  async disconnect(): Promise<{ revoked: boolean }> {
+    const tokens = await this.withLock(async () => {
+      const g = await this.storage.get<StoredGrant>("grant");
       await this.storage.delete("grant");
+      return g ? await openTokens(this.cfg.grantKey, g) : undefined;
     });
-    this.deps.log({ event: "grant", step: "disconnect", outcome: "ok" });
+    if (!tokens) {
+      this.deps.log({ event: "grant", step: "disconnect", outcome: "ok", reason: "none" });
+      return { revoked: false };
+    }
+    let revoked: boolean;
+    try {
+      const form = new URLSearchParams({ token: tokens.refresh, token_type_hint: "refresh_token", client_id: this.cfg.clientId });
+      const resp = await this.post("/revoke", form.toString(), { "content-type": "application/x-www-form-urlencoded", accept: "application/json" });
+      revoked = resp.status === 200;
+      await resp.body?.cancel().catch(() => undefined);
+    } catch {
+      revoked = false;
+    }
+    this.deps.log({ event: "grant", step: "disconnect", outcome: revoked ? "ok" : "error", reason: revoked ? "revoked" : "revoke_failed" });
+    return { revoked };
   }
 
   // ---- calling tools ------------------------------------------------------------------------------------------

@@ -224,7 +224,7 @@ A Cloudflare Worker at `app.globalhost.ai` (`packages/app`, ADR-0030, proposed; 
 - **The grant stays server-side.** The app is the `ghost-app` OAuth client. Connecting is a top-level trip through the MCP server's GitHub sign-in and consent passkey, with PKCE, a state bound to a `__Host-` cookie, and the `iss` check. One Durable Object holds the grant, sealed under `GRANT_ENC_KEY`.
   - Refreshes are serialized, and each refresh token is presented at most once: a lost answer drops the grant rather than replaying a token the MCP server would treat as stolen.
   - A 401 from `/mcp` drops the grant.
-  - The grant ends 8 hours after consent, enforced by both the app and the MCP server (`max_grant_s`). A grant the app drops early isn't revoked at the server; it lapses there at the same cap.
+  - The grant ends 8 hours after consent, enforced by both the app and the MCP server (`max_grant_s`). Disconnect forgets the grant, then revokes it at the MCP server (RFC 7009 `/revoke`, best-effort). A grant the app drops for other reasons (a lost answer) isn't revoked there; it lapses at the same cap.
   - The browser calls only `/api` on its own origin, for an allowlist of tools: `inbox`, `item`, `status`, `plan`, `build`, `steer`, `ship`, `share_preview` and `revoke_share`. The Worker reaches the MCP Worker by service binding.
 - **Untrusted text renders as text.** Fenced blocks are shown as plain text marked "Not written by you", with no links or buttons inside. Every response carries:
   - a CSP of `default-src 'none'` with `'self'` scripts and styles only;

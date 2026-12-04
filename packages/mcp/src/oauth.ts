@@ -110,6 +110,8 @@ export function authorizationServerMetadata(ctx: Ctx): Response {
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
+      revocation_endpoint: `${o}/revoke`,
+      revocation_endpoint_auth_methods_supported: ["none"],
       scopes_supported: [SCOPE],
       authorization_response_iss_parameter_supported: true,
     },
@@ -438,6 +440,46 @@ export async function token(ctx: Ctx, req: Request): Promise<Response> {
   }
   ctx.deps.log({ event: "oauth", step: "token", outcome: "ok", reason: "refreshed" });
   return tokenResponse(r.tokens, SCOPE);
+}
+
+/**
+ * RFC 7009 token revocation, for pre-registered public clients (the G.Host app's Disconnect). The client names itself
+ * with `client_id` in the form; holding a token of that client's grant is the proof, so any one of its tokens ends the
+ * whole grant (both tokens, every rotated-out one). An unknown or already-ended token answers 200 like a revoked one
+ * (RFC 7009 §2.2), so a retry after a lost answer is harmless. Another client's token is refused and left alone. Like
+ * /token, only failures count against the IP.
+ */
+export async function revoke(ctx: Ctx, req: Request): Promise<Response> {
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded")) {
+    return tokenError("invalid_request", "Use application/x-www-form-urlencoded.");
+  }
+  if (req.headers.get("authorization")) return tokenError("invalid_client", "Only public clients (token_endpoint_auth_method none) are supported.", 401);
+  // A browser page never revokes here: the app's Worker and other server-side clients do, with no Origin.
+  if (req.headers.get("origin") !== null) return tokenError("invalid_request", "Revocation is server to server.", 403);
+  const text = await readBody(req, MAX_FORM);
+  if (text === undefined) return tokenError("invalid_request", "Body too large.");
+  const f = new URLSearchParams(text);
+  const clientId = f.get("client_id") ?? "";
+  if (!ctx.cfg.clients.get(clientId)) return tokenError("invalid_client", "Unknown client.", 401);
+  const hint = f.get("token_type_hint");
+  if (hint !== null && hint !== "access_token" && hint !== "refresh_token") return tokenError("unsupported_token_type", "Use access_token or refresh_token.");
+  if (await failuresExhausted(ctx, req, "token")) return tokenError("slow_down", "Too many failed requests.", 429);
+  const tok = f.get("token") ?? "";
+  if (!TOKEN_SHAPE.test(tok)) {
+    await countFailure(ctx, req, "token");
+    ctx.deps.log({ event: "oauth", step: "revoke", outcome: "refused", reason: "malformed" });
+    return tokenError("invalid_request", "The token is malformed.");
+  }
+  const r = await ctx.state.revokeByToken(clientId, tok);
+  if (r.status === "client_mismatch") {
+    await countFailure(ctx, req, "token");
+    ctx.deps.log({ event: "oauth", step: "revoke", outcome: "refused", reason: "client_mismatch" });
+    return tokenError("invalid_client", "The token wasn't issued to this client.", 401);
+  }
+  if (r.status === "unknown") await countFailure(ctx, req, "token");
+  revokeDropped(ctx, r.droppedGitHub);
+  ctx.deps.log({ event: "oauth", step: "revoke", outcome: "ok", reason: r.status });
+  return new Response(null, { status: 200, headers: { "cache-control": "no-store", pragma: "no-cache" } });
 }
 
 /**
