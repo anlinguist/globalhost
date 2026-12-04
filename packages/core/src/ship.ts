@@ -20,6 +20,7 @@
 // MCP server, and not the merge policy's own L3 decision (merge-policy.ts keeps waiting on a draft).
 // Anything that can't be read or placed fails closed. Codes are a closed set with fixed text, safe to post.
 import { z } from "zod";
+import { TESTS_FIRST_CHECK } from "./tests-first.js";
 import { isOwnerActor } from "./trust-gate.js";
 
 /** The merge policy's neutral decision record (merge-policy.ts MERGE_DECISION_CHECK; kept here to avoid an import cycle). */
@@ -36,6 +37,14 @@ export const MERGE_POLICY_CHECK = "globalhost/merge-policy";
  * from GitHub Actions can be posted by any workflow in the repo with `checks: write`.
  */
 export const GUARDRAILS_CHECK = "globalhost/guardrails";
+/**
+ * The report-only checks the merge policy ignores unless a branch rule requires them: guardrails in shadow mode
+ * (ADR-0028 §6) and acceptance-tests-first, which reports and never blocks (ADR-0029, amended 2026-12-04). Every run or
+ * status of these names counts for nothing, whatever its state and whoever posted it, so a legacy failing
+ * `globalhost/tests-first` (from the old one-job workflow, or a commit status) can't hold a ship. A rule that requires
+ * one must pin the App that posts it.
+ */
+export const SHIP_IGNORED_CHECKS: readonly string[] = [GUARDRAILS_CHECK, TESTS_FIRST_CHECK];
 /** The labels that start factory work (trust-gate.ts START_LABELS). */
 const START_LABEL_NAMES = ["factory:plan", "factory:build"] as const;
 
@@ -197,7 +206,7 @@ const PASSING = new Set(["success", "neutral", "skipped"]);
 
 /**
  * Every check run and commit status on the head, apart from the merge App's own merge-policy check and (while no rule
- * requires it) the shadow-mode guardrails check: all must have
+ * requires them) the report-only SHIP_IGNORED_CHECKS: all must have
  * passed; every context the branch rules require must be among them, from the App the rule names if it names one; and
  * every factory CI check (`ciChecks`, written in the workflow file) must be a check run that completed with `success`
  * (not skipped or neutral). Missing counts as pending, so a fast green check can't merge a head whose CI hasn't been
@@ -212,8 +221,8 @@ export function summarizeChecks(input: {
 }): ChecksSummary {
   // The merge App's own checks: merge-policy, and the policy's neutral decision record (merge-policy.ts).
   const own = (name: string, app: string | null) => (name === MERGE_POLICY_CHECK || name === MERGE_DECISION_CHECK) && app === input.mergeAppSlug;
-  const guardrailsRules = input.required.filter((r) => r.context === GUARDRAILS_CHECK);
-  const shadow = (name: string) => name === GUARDRAILS_CHECK && guardrailsRules.length === 0;
+  const shadowRules = input.required.filter((r) => SHIP_IGNORED_CHECKS.includes(r.context));
+  const shadow = (name: string) => SHIP_IGNORED_CHECKS.includes(name) && !shadowRules.some((r) => r.context === name);
   const latest = new Map<string, CheckRunInput>();
   for (const r of input.checkRuns) {
     if (own(r.name, r.appSlug) || shadow(r.name)) continue;
@@ -244,8 +253,8 @@ export function summarizeChecks(input: {
   const waitFor = (name: string) => {
     if (!failing.includes(name)) pending.push(name);
   };
-  // A rule that requires the guardrails check without pinning its App can be met by any workflow: refuse it.
-  if (guardrailsRules.some((r) => r.appId === undefined)) failing.push(GUARDRAILS_CHECK);
+  // A rule that requires a report-only check without pinning its App can be met by any workflow: refuse it.
+  for (const r of shadowRules) if (r.appId === undefined) failing.push(r.context);
   for (const req of input.required) {
     if (req.context === MERGE_POLICY_CHECK) continue;
     const ok = req.appId === undefined ? passed.has(req.context) : passedBy.get(req.context)?.has(req.appId) === true;

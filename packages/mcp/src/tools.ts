@@ -28,7 +28,7 @@ import { afterSignedOut, ownerReader, signInText, type ShownReason } from "./ghs
 import type { Ctx } from "./oauth.js";
 import { NEW_PRODUCT_ARGS, NEW_PRODUCT_TOOLS, runNewProduct, runStartProduct, START_PRODUCT_ARGS } from "./newproduct.js";
 import { REVOKE_ARGS, runRevokeShare, runSharePreview, SHARE_ARGS, SHARE_TOOLS, shareLines } from "./share.js";
-import { runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
+import { headChecks, runShip, SHIP_ARGS, SHIP_TOOL } from "./ship.js";
 import { assertNotPaused, isWriteTool, runWrite, WRITE_ARGS, WRITE_TOOLS, WriteRefused, type WriteTool } from "./writes.js";
 
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
@@ -558,6 +558,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
 // ---- item --------------------------------------------------------------------------------------------------
 
 const RECENT_COMMENTS = 10;
+const DefaultBranchSchema = z.object({ default_branch: z.string().min(1) });
 
 async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: number, structured: boolean): Promise<Record<string, unknown> | undefined> {
   const issue = await gh.get(`/repos/${repo}/issues/${number}`, IssueSchema);
@@ -627,6 +628,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       draft: pr.draft === true,
       merged: pr.merged === true,
       mergeable: pr.mergeable ?? null,
+      // Ship refuses either (ship.ts): the app hides Ship and says the branch needs updating.
+      conflict: pr.mergeable === false || pr.mergeable_state === "dirty",
     };
     s.pr = sPr;
 
@@ -677,6 +680,37 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       gate,
       gateReason: why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null,
     };
+    // What ship itself would say about the head's checks (ship.ts headChecks, core summarizeChecks): the ruleset's
+    // required contexts and the repo's factory CI checks, report-only checks (tests-first, shadow guardrails) left out.
+    // The app offers Ship only on `success`, and Ghost may call a check non-blocking only when it isn't listed here.
+    // Judged against the repo's default branch, as ship does; a PR into any other branch can't ship (ship refuses
+    // wrong_base), so its answer is `unknown` and the app offers no Ship.
+    const sg = await (async () => {
+      const defaultBranch = (await gh.get(`/repos/${repo}`, DefaultBranchSchema)).default_branch;
+      if (pr.base.ref !== defaultBranch) return { state: "unknown" as const, reason: "wrong_base" as const };
+      return headChecks(ctx, gh, repo, sha, defaultBranch, checks);
+    })().catch((err: unknown) => {
+      if (err instanceof TokenExpiredError) throw err;
+      return { state: "unknown" as const, reason: "unreadable" as const };
+    });
+    const gateNames = (names: readonly string[]) => names.slice(0, 20).join("\n");
+    if (sg.state === "unknown" && sg.reason === "wrong_base") out.line("Ship checks: not judged: the PR doesn't target the default branch, so ship would refuse it");
+    else if (sg.state === "unknown") out.line("Ship checks: couldn't be judged here, so whether ship would pass isn't known");
+    else if (sg.state === "success") out.line("Ship checks: all pass (what ship requires; report-only checks such as tests-first don't count)");
+    else if (sg.state === "none") out.line("Ship checks: nothing has reported on the head yet, so ship would refuse");
+    else {
+      out.line(`Ship checks: ${sg.failing.length} failing, ${sg.pending.length} still running or missing; ship won't pass until they do (these block, whatever they are)`);
+      if (sg.failing.length) out.line(out.untrusted("ship-failing", gateNames(sg.failing)));
+      if (sg.pending.length) out.line(out.untrusted("ship-pending", gateNames(sg.pending)));
+    }
+    sPr.shipGate =
+      sg.state === "unknown"
+        ? { state: "unknown", failing: null, pending: null }
+        : {
+            state: sg.state,
+            failing: sg.failing.length ? out.sUntrusted("ship-failing", gateNames(sg.failing)) : null,
+            pending: sg.pending.length ? out.sUntrusted("ship-pending", gateNames(sg.pending)) : null,
+          };
 
     const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
     const review = latestReview(reviews, out.bot);

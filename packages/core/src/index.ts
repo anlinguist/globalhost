@@ -280,6 +280,7 @@ export {
   issueOrigin,
   MERGE_POLICY_CHECK,
   GUARDRAILS_CHECK,
+  SHIP_IGNORED_CHECKS,
   MERGE_POLICY_CODES,
   OwnerPasskeySchema,
   parseOwnerPasskeys,

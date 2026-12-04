@@ -95,16 +95,17 @@ describe("the inbox", () => {
     const g = groupInbox(inbox());
     const sum = (cards: Array<{ number: number; chip: { label: string } }>) => cards.map((c) => `${c.number} ${c.chip.label}`);
     // #57 (planned, in review) and its PR #58 are one row, the PR's; never "Approve plan".
-    expect(sum(g.needs)).toEqual(["15 Question for you", "64 Approve plan", "12 Review escalated", "58 Review escalated", "66 Changes asked", "61 Ready to ship"]);
+    expect(sum(g.needs)).toEqual(["15 Question for you", "64 Approve plan", "12 Review escalated", "58 Review escalated", "66 Changes asked", "61 Review passed"]);
     expect(sum(g.progress)).toEqual(["70 Fixing review", "4 Awaiting review"]);
     expect(sum(g.done)).toEqual(["52 Shipped", "8 Closed"]);
   });
 
-  it("never calls a PR ready to ship on a review of an older head; a factory draft is (the ship action un-drafts it after the owner's ship)", () => {
+  it("never calls a PR ready to ship (it reads no checks): a passed review on the head, a factory draft included, reads as passed", () => {
     const base: InboxItem = { repo: "a/b", number: 1, kind: "pr", title: { text: "t", trusted: true }, reasons: ["factory_pr"], labels: [], factoryPr: true, draft: false, forIssue: 1, issueLabels: [], review: null, reviewChecked: true };
     expect(classify({ ...base, reviewChecked: false })).toMatchObject({ group: "progress", chip: { label: "Not checked" } });
     expect(classify({ ...base, review: { verdict: "pass", onHead: false, escalations: false } }).chip.label).not.toBe("Ready to ship");
-    expect(classify({ ...base, draft: true, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).toBe("Ready to ship");
+    expect(classify({ ...base, draft: true, review: { verdict: "pass", onHead: true, escalations: false } })).toMatchObject({ chip: { label: "Review passed" }, line: "Review passed; open it to check." });
+    expect(classify({ ...base, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).not.toBe("Ready to ship");
     expect(classify({ ...base, factoryPr: false, draft: true, review: { verdict: "pass", onHead: true, escalations: false } }).chip.label).not.toBe("Ready to ship");
     expect(classify({ ...base, review: { verdict: "pass", onHead: true, escalations: true } }).chip.label).toBe("Review escalated");
   });

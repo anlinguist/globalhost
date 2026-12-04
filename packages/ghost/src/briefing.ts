@@ -13,9 +13,10 @@
 import { createHash } from "node:crypto";
 
 // No `steer`: in an item's conversation the owner steers by replying (Ghost proposes `steer`, which they confirm).
-export const BRIEF_ACTIONS = ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr"] as const;
+export const BRIEF_ACTIONS = ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr", "open_preview"] as const;
 export type BriefAction = (typeof BRIEF_ACTIONS)[number];
-export const MAX_OFFERED = 3;
+/** At most three actions, then "Open preview" (it changes nothing, so it doesn't take an action's place). */
+export const MAX_OFFERED = 4;
 
 /** What each button does, in the words Ghost is told (and the owner sees on the button). */
 export const BRIEF_ACTION_TEXT: Record<BriefAction, string> = {
@@ -26,6 +27,7 @@ export const BRIEF_ACTION_TEXT: Record<BriefAction, string> = {
   ship: "Ship: the owner confirms on the ship page with their passkey, then it merges",
   share: "Share preview: share the preview with a guest (confirmed on the ship page)",
   open_pr: "Open the pull request: where this issue's work now stands",
+  open_preview: "Open preview: opens the PR's deployed preview in a new tab; changes nothing",
 };
 
 /** The fields of `item`'s structured copy that say where it stands; free text (title, body, comments) is left out. */
@@ -36,6 +38,7 @@ function stateOf(structured: Record<string, unknown> | undefined): unknown {
   const ci = (pr && typeof pr.ci === "object" && pr.ci !== null ? pr.ci : null) as Record<string, unknown> | null;
   const rv = (pr && typeof pr.review === "object" && pr.review !== null ? pr.review : null) as Record<string, unknown> | null;
   const labels = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string").sort() : null);
+  const gate = (pr && typeof pr.shipGate === "object" && pr.shipGate !== null ? pr.shipGate : null) as Record<string, unknown> | null;
   const run = (typeof s.latestRun === "object" && s.latestRun !== null ? s.latestRun : null) as Record<string, unknown> | null;
   return {
     kind: s.kind,
@@ -50,10 +53,13 @@ function stateOf(structured: Record<string, unknown> | undefined): unknown {
           draft: pr.draft,
           merged: pr.merged,
           mergeable: pr.mergeable ?? null,
+          ...(pr.conflict === true ? { conflict: true } : {}),
           issueLabels: labels(pr.issueLabels),
           previews: Array.isArray(pr.previews) ? pr.previews.length : 0,
           review: rv ? [rv.verdict, rv.onHead, rv.escalations] : null,
           ci: ci ? [ci.total, ci.passed, ci.failing, ci.pending, ci.notes ?? 0, ci.gate ?? null] : null,
+          // Only when the server reports it, so keys of items from an older server stay as they were.
+          ...(gate ? { shipGate: gate.state ?? null } : {}),
         }
       : null,
   };
@@ -90,7 +96,9 @@ export function briefInstruction(repo: string, number: number, offered: readonly
       ? `The owner opened ${repo}#${number} again and it has changed since your last briefing. Brief them on where it stands now.`
       : `The owner just opened ${repo}#${number} from their inbox. Brief them on it.`,
     "The item, as the factory reports it, is below. Use `status` only if the factory's pause or spend matters here.",
-    "Write 3 to 6 short sentences in plain language, as one paragraph: what happened recently, where it's blocked and whether that block really blocks (a report-only or shadow check, a tests-first note, or the ship gate waiting for the owner's ship are not problems), and what you suggest next. No label names, no jargon, no lists, no headings.",
+    "Write 3 to 6 short sentences in plain language, as one paragraph: what happened recently, where it's blocked and whether that block really blocks, and what you suggest next. No label names, no jargon, no lists, no headings.",
+    "Whether a check blocks shipping is decided only by the item's \"Ship checks\" line, which is ship's own evaluation: a check listed there as failing or still running blocks, whatever its name or how it looks. Say a check doesn't block only when the Ship checks line says all pass; never call a listed check report-only, a note or harmless, and if the line says they couldn't be judged, say you couldn't confirm the checks. The ship gate waiting for the owner's ship is not a problem.",
+    "If the item has a merge conflict, it can't ship: say its branch needs updating, and that the owner can reply here to have the builder resolve it.",
     ...shots,
     buttons,
     "If the owner could want to change the work (redirect it, add a requirement, answer the factory's question), end with one short line saying they can just reply here to change it.",
