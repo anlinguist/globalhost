@@ -627,6 +627,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       draft: pr.draft === true,
       merged: pr.merged === true,
       mergeable: pr.mergeable ?? null,
+      // Ship refuses either (ship.ts): the app hides Ship and says the branch needs updating.
+      conflict: pr.mergeable === false || pr.mergeable_state === "dirty",
     };
     s.pr = sPr;
 

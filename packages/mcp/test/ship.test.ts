@@ -283,6 +283,19 @@ describe("ship: the tool only returns a link to the ship page", () => {
       expect((await askShip()).text).toContain("still running");
     });
 
+    it("a conflict (mergeable false, or a dirty branch) is reported as `conflict`, which ship refuses too", async () => {
+      for (const p of [pull({ mergeable: false }), pull({ mergeable: true, mergeable_state: "dirty" })]) {
+        s.pull = p;
+        const r = await mcp(env, world, access, "tools/call", { name: "item", arguments: { repo: REPO, number: 12, structured: true } });
+        const body = (await r.json()) as { result: { structuredContent: { pr: { conflict: boolean } } } };
+        expect(body.result.structuredContent.pr.conflict).toBe(true);
+        expect((await askShip()).text).toContain("conflict");
+      }
+      s.pull = pull();
+      const r = await mcp(env, world, access, "tools/call", { name: "item", arguments: { repo: REPO, number: 12, structured: true } });
+      expect(((await r.json()) as { result: { structuredContent: { pr: { conflict: boolean } } } }).result.structuredContent.pr.conflict).toBe(false);
+    });
+
     it("without SHIP_CI_CHECKS for the repo it's unknown, never success", async () => {
       await boot([await shipKey.publicJwk()], { SHIP_CI_CHECKS: "{}" });
       const { gate, text } = await gateOf();

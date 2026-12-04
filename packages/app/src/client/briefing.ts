@@ -115,6 +115,8 @@ const RULE_WORDS: Record<string, Words> = {
   "pr-failed": { blocked: "The last run failed, so nothing is moving.", next: "Look at what failed in Details, then reply here to steer the builder." },
   "issue-failed": { blocked: "The last run failed, so nothing is moving.", next: "Try again when you're ready." },
   changes: { blocked: "It won't ship until the review's changes are made.", next: "Ask for a fix round, or reply here to steer the builder." },
+  conflict: { blocked: "The review passed, but it can't ship: its branch needs updating because it conflicts with the main branch.", next: "Reply here to have the builder update the branch and resolve the conflict." },
+  "review-passed": { blocked: "The review passed.", next: "Open it to see whether its checks let it ship." },
   "checks-failing": { blocked: "The review passed, but it can't ship while a check it needs is failing.", next: "Look at the failing check in Details, or reply here to have the builder fix it." },
   "checks-running": { blocked: "The review passed; it can ship once its checks finish.", next: "Nothing to do until they do." },
   "checks-unknown": { blocked: "The review passed, but I couldn't confirm its checks, so I'm not offering to ship it yet.", next: "Look in Details." },
@@ -158,7 +160,7 @@ function happened(item: Item): string[] {
     } else if (ci.failing > 0) out.push(`${ci.failing} ${ci.failing === 1 ? "check is" : "checks are"} failing.`);
     else if (ci.pending > 0) out.push("Checks are still running.");
     else if (ci.total > 0) out.push(ci.notes > 0 ? "Checks pass; a report-only check left a note." : "Checks pass.");
-    if (pr.mergeable === false) out.push("It has a merge conflict.");
+    if (pr.conflict) out.push("It has a merge conflict.");
     if (pr.ci.gate === "refused") out.push("The ship gate refused it; its reason is in Details.");
   } else if (item.plan && item.state === "open") out.push("The planner has written a plan.");
   return out;

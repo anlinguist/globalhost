@@ -76,6 +76,10 @@ const ROWS: Row[] = [
   ["passed, an older server without shipGate", prItem(["factory:in-review"], PASS, (r) => delete (r.pr as Record<string, unknown>).shipGate), "checks-unknown", ["share", "open_preview"]],
   ["needs approval, passed, a check failing", prItem(["needs:owner-approval"], PASS, gate("failure", "verify")), "needs-approval", ["share", "open_preview"]],
   ["blocked, passed, checks running", prItem(["factory:blocked"], PASS, gate("pending")), "blocked", ["share", "open_preview"]],
+  // A merge conflict hides Ship, whatever the checks say (ship refuses it): the branch needs updating.
+  ["passed, checks pass, merge conflict", prItem(["factory:in-review"], PASS, (r) => (r.pr.mergeable = false)), "conflict", ["share", "open_preview"]],
+  ["passed, a dirty branch (server says conflict)", prItem(["factory:in-review"], PASS, (r) => ((r.pr as Record<string, unknown>).conflict = true)), "conflict", ["share", "open_preview"]],
+  ["needs approval, passed, merge conflict", prItem(["needs:owner-approval"], PASS, (r) => (r.pr.mergeable = false)), "needs-approval", ["share", "open_preview"]],
   ["someone else's PR", prItem([], PASS, (r) => ((r.author = "other"), (r.pr.factoryBranch = false))), "ready", []],
   ["someone else's draft", prItem([], PASS, (r) => ((r.author = "other"), (r.pr.factoryBranch = false), (r.pr.draft = true))), "draft", []],
   ["PR building", prItem(["factory:building"], null), "pr-building", ["share", "open_preview"]],
@@ -105,9 +109,9 @@ describe("the buttons under a briefing, for every state", () => {
     for (const a of actions) expect(BRIEF_ACTIONS).toContain(a);
   });
 
-  it("covers every rule an item can reach (`not-checked` is the inbox's only: an item's review is always read)", () => {
+  it("covers every rule an item can reach (`review-passed` and `not-checked` are the inbox's only: an item's review and checks are always read)", () => {
     const hit = new Set(ROWS.map((r) => r[2]));
-    expect(STATE_RULES.map((r) => r.name).filter((n) => !hit.has(n))).toEqual(["not-checked"]);
+    expect(STATE_RULES.map((r) => r.name).filter((n) => !hit.has(n))).toEqual(["review-passed", "not-checked"]);
   });
 
   it("never offers Steer (the chat is the steer; Details keeps it); discard and ending shares stay in Details", () => {
@@ -212,6 +216,16 @@ describe("the fallback summary (Ghost over budget)", () => {
     expect(briefActions(item)).not.toContain("ship");
   });
 
+  it("a merge conflict says the branch needs updating and suggests a reply to fix it; no Ship", () => {
+    const item = prItem(["factory:in-review"], PASS, (r) => (r.pr.mergeable = false));
+    const t = fallbackBrief(item);
+    expect(t).toContain("its branch needs updating");
+    expect(t).toContain("Reply here to have the builder update the branch");
+    expect(t).not.toContain("Nothing blocks it but your ship");
+    expect(briefActions(item)).not.toContain("ship");
+    expect(itemActions(item).others).not.toContain("ship");
+  });
+
   it("pending checks say they're still running, with no Ship", () => {
     const item = prItem(["factory:in-review"], PASS, gate("pending", null, "verify\nglobalhost-ci"));
     expect(fallbackBrief(item)).toContain("Checks are still running: “verify”, “globalhost-ci”.");
@@ -282,7 +296,8 @@ describe("the inbox in Ghost's words", () => {
     const root = inboxView(doc, parseInbox(clone(SAMPLE_INBOX))!, { open: () => {} }) as FakeElement;
     const lines = root.all().filter((e) => e.className.startsWith("row-line")).map((e) => e.textContent);
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines).toContain("Ready to ship.");
+    expect(lines).toContain("Review passed; open it to check.");
+    expect(lines).not.toContain("Ready to ship.");
     expect(lines).toContain("Needs your call on the plan.");
     for (const l of lines) expect(l).not.toMatch(/factory:|needs:|approved:/);
     for (const r of STATE_RULES) expect(r.line).not.toMatch(/factory:|needs:|approved:/);

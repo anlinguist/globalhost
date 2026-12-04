@@ -94,7 +94,8 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const checks = pr ? checksOf(pr.shipGate) : undefined;
   if (pr && checks === undefined) return [];
   // Ship only when ship's own check evaluation passes (the app's shipOk).
-  const shipOk = shippable && checks === "ok";
+  const conflict = !!pr && (pr.conflict === true || pr.mergeable === false);
+  const shipOk = shippable && !conflict && checks === "ok";
 
   // The state's primary action: STATE_RULES in order, first match (the rules that can't match an open item are left out).
   // Steer is never a briefing button (the chat is the steer), so a state whose primary is Steer leads with nothing.
@@ -107,7 +108,7 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
     if (isPr && has("factory:failed")) return null;
     if (!isPr && has("factory:failed")) return has("factory:planned") ? "rebuild" : "plan";
     if (isPr && onHead?.verdict === "changes") return "fix_review";
-    // checks-failing (Steer), checks-running and checks-unknown lead with nothing; ready leads with Ship.
+    // conflict and checks-failing (Steer), checks-running and checks-unknown lead with nothing; ready leads with Ship.
     if (isPr && shippable) return shipOk ? "ship" : null;
     if (isPr) return null;
     if (has("factory:in-review") && prChecked) return "rebuild";

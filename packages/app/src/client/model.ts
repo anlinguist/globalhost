@@ -60,6 +60,8 @@ export interface ItemPr {
   draft: boolean;
   merged: boolean;
   mergeable: boolean | null;
+  /** The head conflicts with the base (GitHub's `mergeable: false` or `mergeable_state: dirty`): ship refuses it. */
+  conflict: boolean;
   previews: string[];
   shares: string[];
   /**
@@ -225,6 +227,7 @@ export function parseItem(v: unknown): Item | null {
         draft: bool(p.draft),
         merged: bool(p.merged),
         mergeable: nullable(p.mergeable, bool),
+        conflict: p.conflict === true || p.mergeable === false,
         previews: arr(p.previews ?? [], 20).map((u) => str(u, 300)),
         shares: arr(p.shares ?? [], 60).map((s) => str(s, 600)),
         ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), notes: ci.notes === undefined ? 0 : int(ci.notes, 10_000), noteNames: nullable(ci.noteNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
@@ -323,6 +326,8 @@ export interface Situation {
    * and the item itself (its briefing, Details) says whether checks hold the ship.
    */
   checks?: "ok" | "pending" | "failing" | "unknown";
+  /** The head conflicts with the base (the item's `conflict`); unknown (false) in the inbox. */
+  conflict?: boolean;
 }
 
 export interface Derived {
@@ -353,7 +358,7 @@ const shippable = (s: Situation) => {
   return !!rv && rv.verdict !== "escalate" && !rv.escalations && (!s.draft || s.factoryPr);
 };
 /** Shippable, and nothing in the head's checks holds the ship (the same answer `ship` gives; unknown doesn't offer it). */
-const shipOk = (s: Situation) => shippable(s) && (s.checks === undefined || s.checks === "ok");
+const shipOk = (s: Situation) => shippable(s) && !s.conflict && s.checks === "ok";
 const has = (s: Situation, l: string) => s.labels.has(l);
 const isPr = (s: Situation) => s.kind === "pr";
 const isIssue = (s: Situation) => s.kind === "issue";
@@ -397,10 +402,14 @@ export const STATE_RULES: readonly Rule[] = [
   // A failed run on an issue: build again if it has an approved plan, otherwise ask for the plan again.
   { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), line: "The last run failed.", rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
   { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), line: "The review asked for changes.", rank: 5, primary: "fix_review" },
+  // A passed review whose branch conflicts with the base: ship refuses it until the branch is updated (a steer).
+  { name: "conflict", when: (s) => isPr(s) && shippable(s) && s.conflict === true, group: "needs", chip: c("Needs updating", "warn"), line: "Its branch needs updating: it conflicts.", rank: 4, primary: "steer" },
   // A passed review whose head's checks hold the ship (ship's own evaluation, ItemPr.shipGate): no Ship until they pass.
   { name: "checks-failing", when: (s) => isPr(s) && shippable(s) && s.checks === "failing", group: "needs", chip: c("Checks failing", "warn"), line: "A check it needs to ship is failing.", rank: 4, primary: "steer" },
   { name: "checks-running", when: (s) => isPr(s) && shippable(s) && s.checks === "pending", group: "progress", chip: c("Checks running", "calm"), line: "Checks are still running, nothing to do.", rank: 12, primary: null },
   { name: "checks-unknown", when: (s) => isPr(s) && shippable(s) && s.checks === "unknown", group: "progress", chip: c("Checks unknown", "calm"), line: "I couldn't confirm its checks.", rank: 13, primary: null },
+  // The inbox doesn't read checks: a passed review there says so, never "Ready to ship" (the item's own rules decide).
+  { name: "review-passed", when: (s) => isPr(s) && shippable(s) && s.checks === undefined, group: "needs", chip: c("Review passed", "act"), line: "Review passed; open it to check.", rank: 6, primary: null },
   { name: "ready", when: (s) => isPr(s) && shipOk(s), group: "needs", chip: c("Ready to ship", "act"), line: "Ready to ship.", rank: 6, primary: "ship" },
   // Someone else's draft with a passing review (a factory draft is shippable above: the ship action un-drafts it).
   { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), line: "A draft, nothing to do yet.", rank: 12, primary: null },
@@ -459,6 +468,7 @@ export function itemSituation(item: Item): Situation {
     review: pr?.review ?? null,
     reviewChecked: true,
     checks: !pr ? undefined : CHECKS_OF[pr.shipGate?.state ?? "unknown"],
+    conflict: pr?.conflict ?? false,
   };
 }
 

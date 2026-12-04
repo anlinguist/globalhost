@@ -89,6 +89,13 @@ describe("briefing instruction", () => {
     const legacy = prItem();
     delete (legacy.pr as Record<string, unknown>).shipGate;
     expect(offeredFor(legacy)).toEqual(["share", "open_preview"]);
+    // A merge conflict hides Ship too (ship refuses it), and the instruction says the branch needs updating.
+    for (const patch of [{ mergeable: false }, { conflict: true }]) {
+      const c = prItem();
+      Object.assign(c.pr as Record<string, unknown>, patch);
+      expect(offeredFor(c)).toEqual(["share", "open_preview"]);
+    }
+    expect(briefInstruction("owner/pub-app", 7, OFFERED, false)).toContain("say its branch needs updating");
     // Malformed: nothing (fail closed).
     expect(offeredFor(prItem({ shipGate: "green" }))).toEqual([]);
   });
