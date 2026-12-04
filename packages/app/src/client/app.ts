@@ -557,6 +557,8 @@ async function renderNotifications(): Promise<void> {
 function route(): void {
   if (sheet.open) sheet.close();
   const r = parseRoute(location.hash);
+  // The chat fills the viewport while it shows (chat.css); every other screen scrolls the page as usual.
+  document.documentElement.classList.remove("chat-mode", "chat-keyboard");
   if (r.screen === "inbox") void renderInbox();
   else if (r.screen === "notifications") void renderNotifications();
   else if (r.screen === "chat") void renderChat(show);

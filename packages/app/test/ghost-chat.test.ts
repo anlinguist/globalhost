@@ -117,12 +117,16 @@ describe("chat events", () => {
 });
 
 describe("the chat screen's links", () => {
-  it("renders G.Host's text as plain text: one anchor in the file, the server-matched ship/share page button", async () => {
+  it("makes one anchor in the file, the server-matched ship/share page button; G.Host's text never links", async () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
-    expect(src).not.toMatch(/render\.js|renderToolText|innerHTML|insertAdjacentHTML/);
+    expect(src).not.toMatch(/renderToolText|innerHTML|outerHTML|insertAdjacentHTML|DOMParser|createContextualFragment/);
     expect(src.match(/el\("a"/g)).toHaveLength(1);
+    expect(src.match(/createElement(NS)?\(\s*["'`]a["'`]/g)).toBeNull();
     expect(src.match(/\.href\s*=/g)).toHaveLength(1);
     expect(src).toMatch(/const link = kind \? findConfirmLink\(e\.text, kind\) : null;/);
+    // Its blocks come from the markdown subset and the fence parser only, never the linking tool-text renderer.
+    const blocks = await readFile(new URL("../src/client/chat-blocks.ts", import.meta.url), "utf8");
+    expect(blocks).not.toMatch(/renderToolText|renderTrusted|innerHTML|outerHTML|"a"|setAttribute/);
   });
 });
