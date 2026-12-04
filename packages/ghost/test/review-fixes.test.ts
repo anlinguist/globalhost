@@ -102,6 +102,77 @@ describe("the daily budget under concurrency", () => {
   });
 });
 
+describe("a turn whose settle fails", () => {
+  /** Makes settles (ledger writes that add spend) fail while `down.on` is set; reservations still work. */
+  function breakable(s: ReturnType<typeof setup>) {
+    const down = { on: false };
+    const write = s.store.write.bind(s.store);
+    s.store.write = async (name, body, gen) => {
+      const before = s.store.objects.get(name);
+      const adds = before ? JSON.parse(body).usdMicros !== JSON.parse(before.body).usdMicros : JSON.parse(body).usdMicros > 0;
+      if (down.on && name.startsWith(USAGE_PREFIX) && adds) throw new Error("gcs down");
+      return write(name, body, gen);
+    };
+    return down;
+  }
+
+  it("keeps its cost: the hold stays, the next turn is refused until it settles, then the cost is added", async () => {
+    const s = setup(simple, { limits: { ghostDailyUsd: 2, sessionUsd: 0.75 } });
+    s.api.costPerInput = 0.3;
+    const down = breakable(s);
+    await s.harness.chat(undefined, "1", s.sink);
+    const conv = conversationOf(s.events)!;
+    expect(ledger(s.store).usdMicros).toBe(300_000);
+    down.on = true;
+    await s.harness.chat(conv, "2", s.sink);
+    // Not in the ledger yet, but the turn's hold (0.45 granted) is still there, covering it.
+    expect(ledger(s.store).usdMicros).toBe(300_000);
+    expect(heldUsd(s.store)).toBeCloseTo(0.45);
+    // Still down: no new turn for this conversation.
+    s.events.length = 0;
+    await s.harness.chat(conv, "3", s.sink);
+    expect(s.events).toEqual([{ type: "error", code: "budget_unreadable" }]);
+    expect(s.api.sessions[0]!.inputs.filter((i) => i.kind === "message")).toHaveLength(2);
+    // Back up: the missing 0.3 is added before anything new is reserved.
+    down.on = false;
+    s.api.costPerInput = 0.1;
+    await s.harness.chat(conv, "4", s.sink);
+    expect(ledger(s.store).usdMicros).toBe(700_000);
+    expect(ledger(s.store).turns).toBe(3);
+    expect(ledger(s.store).sessions).toBe(1);
+    expect(ledger(s.store).holds).toEqual([]);
+  });
+
+  it("closing it doesn't release the hold while the cost is unsettled, and settles it if it can", async () => {
+    const s = setup(simple);
+    s.api.costPerInput = 0.3;
+    const down = breakable(s);
+    await s.harness.chat(undefined, "1", s.sink);
+    const conv = conversationOf(s.events)!;
+    down.on = true;
+    s.events.length = 0;
+    await s.harness.chat(conv, "2", s.sink);
+    const held = heldUsd(s.store);
+    expect(held).toBeGreaterThan(0.3 - 1e-9);
+    s.advance(16 * 60_000);
+    await s.harness.sweep();
+    expect(s.harness.size).toBe(0);
+    expect(heldUsd(s.store)).toBe(held); // not released
+    // Same again, but the ledger is back at close time: the cost is added and the hold goes.
+    const t = setup(simple);
+    t.api.costPerInput = 0.3;
+    const d2 = breakable(t);
+    await t.harness.chat(undefined, "1", t.sink);
+    const c2 = conversationOf(t.events)!;
+    d2.on = true;
+    await t.harness.chat(c2, "2", t.sink);
+    d2.on = false;
+    expect(await t.harness.end(c2)).toBe(true);
+    expect(ledger(t.store).usdMicros).toBe(600_000);
+    expect(ledger(t.store).holds).toEqual([]);
+  });
+});
+
 describe("products taints the session with the private products it lists", () => {
   const listThenWrite = (repo: string): Brain => (input) => {
     if (input.kind === "message") return [use("products", {}, "p"), needs("p")];

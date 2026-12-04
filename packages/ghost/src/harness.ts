@@ -17,7 +17,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fenceUntrusted } from "@globalhost/sanitize";
 import { ghostRoleDefinition, type SkillPin } from "@globalhost/roles";
 import type { GhostAgentsApi, GhostEvent } from "./agents.js";
-import { BudgetError, type Budget } from "./budget.js";
+import { BudgetError, type Budget, type UsageDelta } from "./budget.js";
 import type { GhostConfig } from "./config.js";
 import type { CallOutcome, McpGrant } from "./grant.js";
 import type { Logger } from "./log.js";
@@ -70,6 +70,11 @@ interface Conversation {
   counted: boolean;
   /** What this conversation's hold in the day's ledger allows now (its id is the conversation's id). */
   grantUsd: number;
+  /**
+   * Spend not yet in the ledger because settling failed. While set, this conversation's hold is never replaced or
+   * released (the hold still covers it) and no new turn starts until it is settled.
+   */
+  unsettled: UsageDelta | undefined;
   /** Set synchronously at the start of chat() and confirm(), before any await: one turn at a time. */
   busy: boolean;
   pending: PendingWrite | undefined;
@@ -128,6 +133,11 @@ export class Harness {
    * returns null when nothing may be spent.
    */
   private async reserve(holdId: string, conv: Conversation | undefined, sink: Sink): Promise<number | null> {
+    // Fail closed: a turn whose cost never reached the ledger is settled first, or nothing new runs.
+    if (conv?.unsettled && !(await this.flush(conv, conv.grantUsd))) {
+      sink({ type: "error", code: "budget_unreadable" });
+      return null;
+    }
     const left = this.d.cfg.limits.sessionUsd - (conv?.costUsd ?? 0);
     if (left <= 0.01) {
       sink({ type: "error", code: "session_cap" });
@@ -314,6 +324,7 @@ export class Harness {
         outputTokens: 0,
         counted: false,
         grantUsd: budgetUsd,
+        unsettled: undefined,
         busy: true,
         pending: undefined,
         seen: new Set(),
@@ -330,8 +341,14 @@ export class Harness {
 
   private async close(conv: Conversation): Promise<void> {
     this.convs.delete(conv.id);
-    // A write that awaited Confirm kept a hold; the conversation is over, so is the hold.
-    await this.d.budget.release(conv.id).catch(() => undefined);
+    if (conv.unsettled) {
+      // Settling adds the cost and drops the hold in one swap. If it fails again, the hold (which covers the cost) stays
+      // until it ages out, rather than being released and the cost lost.
+      if (!(await this.flush(conv, 0))) this.d.log("ERROR", "budget", { step: "settle_on_close", outcome: "error" });
+    } else {
+      // A write that awaited Confirm kept a hold; the conversation is over, so is the hold.
+      await this.d.budget.release(conv.id).catch(() => undefined);
+    }
     await this.d.api.deleteSession(conv.sessionId).catch(() => this.d.log("WARNING", "session", { step: "delete", outcome: "error" }));
   }
 
@@ -523,6 +540,23 @@ export class Harness {
   }
 
   /**
+   * Writes the conversation's unsettled spend to the ledger, leaving its hold at `keepUsd`. Returns the day's settled
+   * total, or null (spend still unsettled, hold untouched) when the ledger can't be written.
+   */
+  private async flush(conv: Conversation, keepUsd: number): Promise<number | null> {
+    const u = conv.unsettled;
+    if (!u) return null;
+    try {
+      const rec = await this.d.budget.settle(conv.id, { ...u, sessions: conv.counted ? 0 : 1 }, keepUsd);
+      conv.unsettled = undefined;
+      conv.counted = true;
+      return rec.usdMicros / 1_000_000;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Reads the session's usage back and settles the turn in the day's ledger: its cost is added and its hold removed,
    * or, while a write awaits Confirm, shrunk to what the reservation has left.
    */
@@ -544,15 +578,10 @@ export class Harness {
     conv.costUsd += delta;
     const keep = stop === "awaiting_confirmation" ? Math.max(0, conv.grantUsd - delta) : 0;
     conv.grantUsd = keep;
-    let todayUsd: number | null = null;
-    try {
-      const rec = await this.d.budget.settle(conv.id, { usd: delta, turns: ownerTurn ? 1 : 0, sessions: conv.counted ? 0 : 1, inputTokens: deltaIn, outputTokens: deltaOut }, keep);
-      conv.counted = true;
-      todayUsd = rec.usdMicros / 1_000_000;
-    } catch {
-      // The hold stays in the ledger as it was (at least this turn's cost) until it ages out: errs toward refusing.
-      this.d.log("ERROR", "budget", { step: "settle", outcome: "error" });
-    }
+    const u = conv.unsettled ?? { usd: 0, turns: 0, inputTokens: 0, outputTokens: 0 };
+    conv.unsettled = { usd: u.usd + delta, turns: (u.turns ?? 0) + (ownerTurn ? 1 : 0), inputTokens: (u.inputTokens ?? 0) + deltaIn, outputTokens: (u.outputTokens ?? 0) + deltaOut };
+    const todayUsd = await this.flush(conv, keep);
+    if (todayUsd === null) this.d.log("ERROR", "budget", { step: "settle", outcome: "error" });
     if (stop === "budget_reached") sink({ type: "notice", code: "budget_reached", text: "This chat reached its spending cap." });
     this.d.log("INFO", "turn", { stop, owner: ownerTurn });
     sink({ type: "done", stop, sessionUsd: conv.costUsd, todayUsd, limitUsd: this.d.budget.limit });
