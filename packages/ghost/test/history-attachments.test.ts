@@ -169,19 +169,28 @@ describe("attachments in a message", () => {
   });
 
   it("counts attachments' likely token cost against the turn's reservation", async () => {
+    // 25 counted pages in 3 MB: priced by pages (3k tokens each), not by size.
+    const pages = bytes("%PDF-1.7\n", "1 0 obj << /Type /Page >> endobj\n".repeat(25), "%".repeat(3_000_000), "\n%%EOF");
     const s = setup(simple);
-    // Ten page objects but 300 KB: priced as at least one page per 5 KB (60 pages), past the $0.75 a turn may spend.
-    const pages = bytes("%PDF-1.7\n", "1 0 obj << /Type /Page >> endobj\n".repeat(10), "%".repeat(300_000), "\n%%EOF");
-    const pdf = await upload(s, "application/pdf", pages, "huge.pdf");
-    await chatWith(s, "summarize", undefined, [pdf.id]);
-    expect(s.events).toEqual([{ type: "error", code: "attachments_over_budget" }]);
-    expect(s.api.sessions).toHaveLength(0);
-    expect((await s.budget.today()).holds).toEqual([]);
-    // The estimate is conservative: a page is 3k tokens, an image 6k.
+    const pdf = await upload(s, "application/pdf", pages, "deck.pdf");
     const loaded = (await s.attachments.prepare([pdf.id], "C".repeat(24)))!;
-    expect(attachmentTokens(loaded[0]!)).toBe(Math.ceil(pages.byteLength / 5000) * 3000);
-    const small = bytes("%PDF-1.7\n", "1 0 obj << /Type /Page >> endobj\n".repeat(12), "%%EOF");
-    expect(attachmentTokens({ meta: { ...loaded[0]!.meta, size: small.byteLength }, bytes: small })).toBe(12 * 3000);
+    expect(attachmentTokens(loaded[0]!)).toBe(25 * 3000);
+    await chatWith(s, "summarize", undefined, [pdf.id]);
+    expect(s.events.at(-1)).toMatchObject({ type: "done", stop: "end_turn" });
+    // The turn's reservation (the session's server-side budget) covered the conservative estimate.
+    expect(s.api.sessions[0]!.spec.budgetUsd).toBeGreaterThanOrEqual(inputEstimateUsd(loaded) + 0.02);
+    // The largest PDF allowed (30 pages) fits a turn at the default caps.
+    const thirty = bytes("%PDF-1.7\n", "1 0 obj << /Type /Page >> endobj\n".repeat(30), "%%EOF");
+    expect(inputEstimateUsd([{ meta: loaded[0]!.meta, bytes: thirty }]) + 0.02).toBeLessThan(DEFAULT_LIMITS.sessionUsd);
+    // When the day has less left than the estimate, the turn is refused and nothing is held.
+    const poor = setup(simple, { limits: { ghostDailyUsd: 0.3 } });
+    const p2 = await upload(poor, "application/pdf", pages, "deck.pdf");
+    await chatWith(poor, "summarize", undefined, [p2.id]);
+    expect(poor.events).toEqual([{ type: "error", code: "attachments_over_budget" }]);
+    expect(poor.api.sessions).toHaveLength(0);
+    expect((await poor.budget.today()).holds).toEqual([]);
+    // A PDF with an uncertain page count never gets this far.
+    expect(await s.attachments.upload("application/pdf", "x.pdf", bytes("%PDF-1.7\n/Type /ObjStm\n1 0 obj << /Type /Page >> endobj\n"))).toMatchObject({ ok: false, error: "pdf_pages_unknown" });
     const img = { meta: { id: "i", name: "i", type: "image/png", size: 10, version: 1, createdAt: 0 }, bytes: PNG } as LoadedAttachment;
     expect(inputEstimateUsd([img])).toBeCloseTo(6000 * 6e-6);
   });

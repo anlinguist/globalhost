@@ -22,7 +22,7 @@ Built and tested, **off by default**. Nothing is created or deployed until the o
   kept at `gs://globalhost-control/ghost/conversations/<id>/transcript.json` for 90 days after its last turn. Opening an
   old conversation and writing in it starts a new session seeded with its newest 40 items; its private reads still
   limit where it may write, and a write that was waiting for Confirm has expired.
-- **Attachments:** images (PNG, JPEG, WebP, GIF, ≤ 5 MB), PDFs (≤ 30 pages, readable page count; about 200 KB fits a turn) and text, Markdown, CSV or JSON (≤ 1 MB), at
+- **Attachments:** images (PNG, JPEG, WebP, GIF, ≤ 5 MB), PDFs (≤ 10 MB and 30 pages, with a readable page count) and text, Markdown, CSV or JSON (≤ 1 MB), at
   most 5 per message, checked by their bytes as well as their type, kept under `ghost/attachments/` for 90 days and
   deleted with their conversation. An attachment belongs to the conversation it was first sent in. What's inside a file
   is data to G.Host: it never authorizes a write. After an attachment, G.Host writes to a public repo only if you named

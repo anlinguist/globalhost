@@ -130,8 +130,8 @@ export function attachmentTokens(a: LoadedAttachment): number {
     // Uploads refuse PDFs whose pages can't be counted; one that still can't be is priced past any budget.
     const pages = pdfPages(a.bytes);
     if (pages === null || pages > MAX_PDF_PAGES) return Number.MAX_SAFE_INTEGER;
-    // Never fewer pages than one per 5 KB: a page object can stand for more than one rendered page.
-    return Math.max(pages, Math.ceil(a.bytes.byteLength / 5_000), 1) * PDF_PAGE_TOKENS;
+    // Counted pages only (uploads refuse uncertain counts and more than 30), each at a page's text plus its image.
+    return pages * PDF_PAGE_TOKENS;
   }
   return Math.ceil(Math.min(a.bytes.byteLength, TEXT_ATTACHMENT_CHARS * 4) / 3);
 }
