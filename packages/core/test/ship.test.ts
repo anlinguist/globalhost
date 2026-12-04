@@ -15,7 +15,10 @@ import {
   shipChallengeMessage,
   summarizeChecks,
   isSelfRunJob,
+  isTrustedShipRun,
+  shipWorkflowPath,
   type MergePolicyInput,
+  type SelfRun,
   type ShipAttestation,
   type ShipLabelEvent,
 } from "../src/index.js";
@@ -311,7 +314,7 @@ describe("summarizeChecks", () => {
   });
 
   describe("the judging ship run's own job (numu-know#58: the ship waited on itself)", () => {
-    const self = { serverUrl: "https://github.com", repo: "anlinguist/numu-know", runId: "47447084207" };
+    const self: SelfRun = { serverUrl: "https://github.com", repo: "anlinguist/numu-know", runId: "47447084207" };
     const job = (id: number, name: string, status: string, conclusion: string | null, detailsUrl: string | null, appSlug: string | null = "github-actions") => ({
       ...run(id, name, status, conclusion, appSlug),
       detailsUrl,
@@ -368,6 +371,27 @@ describe("summarizeChecks", () => {
       expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: exact.replace("anlinguist/numu-know", "Anlinguist/Numu-Know") }, self)).toBe(true);
       for (const bad of [{ ...self, runId: "" }, { ...self, runId: "0" }, { ...self, runId: "4744708420*" }, { ...self, repo: "" }, { ...self, serverUrl: "http://github.com" }, { ...self, serverUrl: "" }]) {
         expect(isSelfRunJob({ appSlug: "github-actions", detailsUrl: exact }, bad)).toBe(false);
+      }
+    });
+
+    it("leaves out jobs of the other ship runs it's given, by strict run ID only", () => {
+      const other = job(4, "merge", "completed", "failure", "https://github.com/anlinguist/numu-know/actions/runs/47400000001/job/1");
+      expect(sum([ci, other, own()], { ...self, shipRunIds: new Set(["47400000001"]) }).state).toBe("success");
+      expect(sum([ci, other, own()], { ...self, shipRunIds: new Set(["4740000000"]) }).state).toBe("failure");
+      expect(sum([ci, other, own()], { ...self, shipRunIds: new Set(["47400000001"]), runId: "" }).state).toBe("pending");
+    });
+
+    it("trusts only the ship workflow's own path, this repo, and pull_request_target or workflow_run on the default branch", () => {
+      const want = { runId: "5", repo: "anlinguist/numu-know", workflowPath: ".github/workflows/globalhost-ship.yml", defaultBranch: "main" };
+      const run = (over: Record<string, unknown> = {}) => ({ id: 5, path: want.workflowPath, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: "Anlinguist/Numu-Know" }, ...over });
+      expect(isTrustedShipRun(run(), want)).toBe(true);
+      expect(isTrustedShipRun(run({ event: "workflow_run", head_branch: "main" }), want)).toBe(true);
+      for (const bad of [{ event: "pull_request" }, { event: "push" }, { event: "workflow_dispatch" }, { event: "workflow_run", head_branch: "factory/issue-7" }, { event: "workflow_run", head_branch: null }, { path: ".github/workflows/globalhost-ci.yml" }, { id: 6 }, { repository: { full_name: "x/numu-know" } }]) {
+        expect(isTrustedShipRun(run(bad), want)).toBe(false);
+      }
+      expect(shipWorkflowPath("anlinguist/numu-know/.github/workflows/globalhost-ship.yml@refs/heads/main", "anlinguist/numu-know", "main")).toBe(".github/workflows/globalhost-ship.yml");
+      for (const ref of [undefined, "", "anlinguist/numu-know/.github/workflows/globalhost-ship.yml@refs/heads/dev", "other/numu-know/.github/workflows/globalhost-ship.yml@refs/heads/main", "anlinguist/numu-know/.github/workflows/../x.yml@refs/heads/main", "anlinguist/numu-know/.github/workflows/globalhost-ship.yml"]) {
+        expect(shipWorkflowPath(ref, "anlinguist/numu-know", "main")).toBeNull();
       }
     });
 

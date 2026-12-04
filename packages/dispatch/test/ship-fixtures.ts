@@ -91,6 +91,8 @@ export interface Scenario {
   reviews: unknown[];
   checkRuns: Array<{ id: number; name: string; status: string; conclusion: string | null; app: { slug: string; id?: number } | null; details_url?: string | null }>;
   statuses: Array<{ context: string; state: string }>;
+  /** `GET …/actions/runs/{id}` answers by run ID; a number is an HTTP error status. Unlisted: 404. */
+  workflowRuns?: Record<string, unknown>;
   rules: unknown[];
   pause: { status: number; body: string };
   labelled: number[];
@@ -161,7 +163,7 @@ export function fakeGitHub(s: Scenario) {
       return json({
         token: "ghs_merge",
         expires_at: "2027-01-15T08:00:00Z",
-        permissions: { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" },
+        permissions: { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read", actions: "read" },
         repository_id: "338675328",
         job: "merge",
       });
@@ -221,6 +223,11 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === `${r}/commits/${s.headSha}/check-runs`) return json(page === 1 ? { total_count: s.checkRuns.length, check_runs: s.checkRuns } : { total_count: 0, check_runs: [] });
       if (url.pathname === `${r}/commits/${s.headSha}/status`) return json({ statuses: s.statuses });
       if (url.pathname === `${r}/rules/branches/main`) return json(s.rules);
+      const wr = new RegExp(`^${r}/actions/runs/(\\d+)$`).exec(url.pathname);
+      if (wr) {
+        const a = s.workflowRuns?.[wr[1]!];
+        return a === undefined ? json({ message: "Not Found" }, 404) : typeof a === "number" ? json({ message: "error" }, a) : json(a);
+      }
     }
     if (method === "POST" && path === `${r}/check-runs`) return json({ id: ++checkId });
     if (method === "POST" && path === "/graphql") {

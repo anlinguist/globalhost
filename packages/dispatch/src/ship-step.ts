@@ -14,7 +14,10 @@
 //
 // Logs and posted text are fixed text, codes, numbers and SHAs: nothing a PR author wrote.
 import {
+  actionsJobRunId,
   evaluateMergePolicy,
+  isTrustedShipRun,
+  shipWorkflowPath,
   headPushTime,
   issueOrigin,
   MERGE_DECISION_CHECK,
@@ -46,10 +49,11 @@ import { parseOwnerIds } from "./verify-owner-merge.js";
 
 /**
  * The merge App's installation token, for this job only: read the PR and its history, post the merge-policy check,
- * remove a stale `factory:ship` and comment why, update the branch, and merge. No workflows, administration or
+ * remove a stale `factory:ship` and comment why, update the branch, and merge. Actions read: look up a workflow run
+ * behind a check run on the head, so the ship workflow's own earlier runs aren't counted as checks. No workflows, administration or
  * secrets; no issues write (labels on a PR go through pull requests).
  */
-export const MERGE_PERMISSIONS = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" } as const;
+export const MERGE_PERMISSIONS = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read", actions: "read" } as const;
 
 export const DEFAULT_PAUSE_URL = "https://storage.googleapis.com/globalhost-public/pause.json";
 /**
@@ -117,6 +121,8 @@ interface ShipConfig {
   repoId: number | null;
   /** This ship run (GITHUB_RUN_ID): its own `merge` job is on the head and never counts as a check. Null: none left out. */
   selfRun: SelfRun | null;
+  /** GITHUB_WORKFLOW_REF: the ship workflow's own path, for telling its earlier runs from any other workflow's. */
+  workflowRef: string | undefined;
 }
 
 function readConfig(env: Env): ShipConfig {
@@ -165,6 +171,7 @@ function readConfig(env: Env): ShipConfig {
     selfRun: /^[1-9][0-9]{0,19}$/.test((env.GITHUB_RUN_ID ?? "").trim())
       ? { serverUrl: (env.GITHUB_SERVER_URL ?? "").trim() || "https://github.com", repo, runId: env.GITHUB_RUN_ID!.trim() }
       : null,
+    workflowRef: env.GITHUB_WORKFLOW_REF,
   };
 }
 
@@ -205,6 +212,7 @@ const CheckRuns = z.object({
     z.object({ id: z.number().int(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), app: App.optional(), details_url: z.string().nullable().optional() }),
   ),
 });
+const WorkflowRun = z.object({ id: z.number().int(), path: z.string(), event: z.string(), head_branch: z.string().nullable(), repository: z.object({ full_name: z.string() }) });
 const CombinedStatus = z.object({ statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 const Rules = z.array(z.object({ type: z.string(), parameters: z.unknown().optional() }));
 const RequiredChecks = z.object({ required_status_checks: z.array(z.object({ context: z.string(), integration_id: z.number().int().nullable().optional() })) });
@@ -283,7 +291,58 @@ async function latestVerdict(gh: GitHubClient, cfg: ShipConfig, n: number): Prom
   return undefined;
 }
 
-async function checksOn(gh: GitHubClient, cfg: ShipConfig, sha: string, base: string) {
+/** Distinct workflow runs looked up per ship step run; past it, a run's jobs count as checks (fail closed). */
+export const MAX_RUN_LOOKUPS = 40;
+
+/**
+ * Which workflow runs behind check runs on a head are runs of the trusted ship workflow itself (core
+ * isTrustedShipRun). Answers are kept for the whole step run (a run's path, event and branch never change); a failed
+ * lookup isn't kept, and its run's jobs count as checks.
+ */
+export class ShipRuns {
+  private readonly known = new Map<string, boolean>();
+  private lookups = 0;
+  private capped = false;
+  constructor(
+    private readonly gh: GitHubClient,
+    private readonly cfg: ShipConfig,
+    private readonly workflowPath: string | null,
+    private readonly defaultBranch: string,
+    private readonly log: (line: string) => void,
+  ) {}
+
+  async trusted(ids: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    const self = this.cfg.selfRun;
+    if (!self || !this.workflowPath) return out;
+    for (const id of ids) {
+      if (id === self.runId) continue;
+      let ok = this.known.get(id);
+      if (ok === undefined) {
+        if (this.lookups >= MAX_RUN_LOOKUPS) {
+          if (!this.capped) this.log(`ship: more than ${MAX_RUN_LOOKUPS} workflow runs to look up; the rest count as checks`);
+          this.capped = true;
+          continue;
+        }
+        this.lookups++;
+        try {
+          const run = await this.gh.request("GET", `/repos/${this.cfg.repo}/actions/runs/${id}`, undefined, WorkflowRun);
+          ok = isTrustedShipRun(run, { runId: id, repo: this.cfg.repo, workflowPath: this.workflowPath, defaultBranch: this.defaultBranch });
+          this.known.set(id, ok);
+        } catch (e) {
+          this.log(`ship: workflow run lookup failed (${e instanceof GitHubError ? `HTTP ${e.status}` : "unreadable"}); its jobs count as checks`);
+          continue;
+        }
+      }
+      if (ok) out.add(id);
+    }
+    return out;
+  }
+}
+
+const PASSING_RUN = new Set(["success", "neutral", "skipped"]);
+
+async function checksOn(gh: GitHubClient, cfg: ShipConfig, ships: ShipRuns, sha: string, base: string) {
   const runs: z.infer<typeof CheckRuns>["check_runs"] = [];
   for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
     const batch = await gh.request("GET", `/repos/${cfg.repo}/commits/${sha}/check-runs?per_page=100&page=${page}`, undefined, CheckRuns);
@@ -297,6 +356,14 @@ async function checksOn(gh: GitHubClient, cfg: ShipConfig, sha: string, base: st
     .filter((r) => r.type === "required_status_checks")
     .flatMap((r) => RequiredChecks.safeParse(r.parameters).data?.required_status_checks ?? [])
     .map((c) => (typeof c.integration_id === "number" ? { context: c.context, appId: c.integration_id } : { context: c.context }));
+  // Runs behind check runs that would block first (pending or not passing), so the lookup cap never hides those.
+  const ids: string[] = [];
+  const order = [...runs].sort((a, b) => Number(a.status === "completed" && PASSING_RUN.has(a.conclusion ?? "")) - Number(b.status === "completed" && PASSING_RUN.has(b.conclusion ?? "")));
+  for (const r of order) {
+    const id = actionsJobRunId({ appSlug: r.app?.slug ?? null, detailsUrl: r.details_url ?? null }, cfg.selfRun);
+    if (id !== null && !ids.includes(id)) ids.push(id);
+  }
+  const shipRunIds = await ships.trusted(ids);
   return summarizeChecks({
     checkRuns: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, appSlug: r.app?.slug ?? null, appId: r.app?.id ?? null, detailsUrl: r.details_url ?? null })),
     statuses: status.statuses,
@@ -304,7 +371,7 @@ async function checksOn(gh: GitHubClient, cfg: ShipConfig, sha: string, base: st
     ciChecks: cfg.ciChecks,
     mergeAppSlug: cfg.mergeAppSlug,
     // This run's own job (owner ships and the merge policy's L3 decision both read checks here): never waited on.
-    selfRun: cfg.selfRun,
+    selfRun: cfg.selfRun ? { ...cfg.selfRun, shipRunIds } : null,
   });
 }
 
@@ -330,7 +397,7 @@ interface Gathered {
 async function gather(
   gh: GitHubClient,
   cfg: ShipConfig,
-  ctx: { defaultBranch: string; appActorIds: number[]; fetchImpl: typeof fetch; now: () => number },
+  ctx: { defaultBranch: string; appActorIds: number[]; fetchImpl: typeof fetch; now: () => number; ships: ShipRuns },
   n: number,
 ): Promise<Gathered> {
   const pull = await gh.request("GET", `/repos/${cfg.repo}/pulls/${n}`, undefined, Pull);
@@ -381,7 +448,7 @@ async function gather(
     eventsComplete: complete,
     attestation,
     verdict: needsAttestation || cfg.alwaysRequireVerdict ? await latestVerdict(gh, cfg, n) : undefined,
-    checks: await checksOn(gh, cfg, sha, pull.base.ref),
+    checks: await checksOn(gh, cfg, ctx.ships, sha, pull.base.ref),
     paused: await pauseState(ctx.fetchImpl, cfg.pauseUrl),
   };
   return { input, pull };
@@ -474,9 +541,11 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
   for (const i of labelled) if (i.pull_request !== undefined && !queue.includes(i.number)) queue.push(i.number);
 
   const deadline = now() + cfg.waitMs;
+  // The ship workflow's earlier runs on a head (failed, cancelled) aren't checks either: looked up once per step run.
+  const ships = new ShipRuns(gh, cfg, shipWorkflowPath(cfg.workflowRef, cfg.repo, defaultBranch), defaultBranch, log);
   for (const n of queue.slice(0, MAX_PRS_PER_RUN)) {
     try {
-      outcomes.push(await shipOne(gh, cfg, { defaultBranch, appActorIds, fetchImpl, sleep, now, deadline, log }, n));
+      outcomes.push(await shipOne(gh, cfg, { defaultBranch, appActorIds, fetchImpl, sleep, now, deadline, log, ships }, n));
     } catch (e) {
       // One PR's failure doesn't stop the sweep. Only the error's kind and an HTTP status are logged.
       const why = e instanceof GitHubError ? `HTTP ${e.status}` : e instanceof z.ZodError ? "unexpected GitHub response" : (e as Error).name;
@@ -494,7 +563,7 @@ export async function shipStep(deps: ShipDeps): Promise<ShipOutcome[]> {
       finalDiff: deps.decisionDeps?.finalDiff ?? (runEval ? finalDiffFromGit({ token, runEval }) : async () => ({ ok: false })),
     };
     const reads = {
-      checks: (sha: string, base: string) => checksOn(gh, cfg, sha, base),
+      checks: (sha: string, base: string) => checksOn(gh, cfg, ships, sha, base),
       paused: () => pauseState(fetchImpl, cfg.pauseUrl),
       // Provenance for the policy's own merge: only the owner's own issue counts, never a start label (ADR-0015 §7).
       origin: (pull: Pick<PullT, "head">) => originOf(gh, cfg, pull, false),
@@ -526,6 +595,7 @@ function fromDecision(o: DecisionOutcome): ShipOutcome {
 }
 
 interface OneCtx {
+  ships: ShipRuns;
   defaultBranch: string;
   appActorIds: number[];
   fetchImpl: typeof fetch;

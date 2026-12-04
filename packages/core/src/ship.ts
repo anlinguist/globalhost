@@ -193,12 +193,14 @@ export interface CheckRunInput {
 /**
  * The ship workflow run doing the judging (GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID). Its own job is a
  * check run on the head (`merge`, from `github-actions`), in progress for as long as the ship polls: counted, the ship
- * would wait on itself until it gave up.
+ * would wait on itself until it gave up. `shipRunIds`: other runs of the trusted ship workflow itself, each looked up
+ * and checked with isTrustedShipRun (an earlier ship run's `merge` job ends failed or cancelled on the head too).
  */
 export interface SelfRun {
   serverUrl: string;
   repo: string;
   runId: string;
+  shipRunIds?: ReadonlySet<string>;
 }
 
 const RUN_ID = /^[1-9][0-9]{0,19}$/;
@@ -206,21 +208,69 @@ const SELF_REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const SERVER_URL = /^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/;
 
 /**
- * True only for a job of this very workflow run: from the `github-actions` App, with a details URL that is exactly
- * `<server>/<repo>/actions/runs/<this run id>/job/<digits>` (repo compared case-insensitively, nothing else allowed).
- * Every attempt of the run shares its ID, and every job in it is the ship's own. Never by job name: a PR's workflow can
- * add a job called `merge`. A run some other workflow made that claims this URL only hides itself, never another run.
- * No self run (GITHUB_RUN_ID missing or malformed) matches nothing.
+ * The workflow run ID in an Actions job's details URL, only when it is exactly
+ * `<server>/<repo>/actions/runs/<digits>/job/<digits>` for this server and repo (repo compared case-insensitively,
+ * nothing else allowed), from the `github-actions` App. Otherwise null.
  */
-export function isSelfRunJob(r: Pick<CheckRunInput, "appSlug" | "detailsUrl">, self: SelfRun | null | undefined): boolean {
-  if (!self || r.appSlug !== "github-actions" || typeof r.detailsUrl !== "string") return false;
+export function actionsJobRunId(r: Pick<CheckRunInput, "appSlug" | "detailsUrl">, self: Pick<SelfRun, "serverUrl" | "repo"> | null | undefined): string | null {
+  if (!self || r.appSlug !== "github-actions" || typeof r.detailsUrl !== "string") return null;
   const server = self.serverUrl.replace(/\/+$/, "").toLowerCase();
-  if (!RUN_ID.test(self.runId) || !SELF_REPO.test(self.repo) || !SERVER_URL.test(server)) return false;
+  if (!SELF_REPO.test(self.repo) || !SERVER_URL.test(server)) return null;
   const url = r.detailsUrl;
   const prefix = `${server}/`;
-  if (url.slice(0, prefix.length).toLowerCase() !== prefix) return false;
-  const m = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/actions\/runs\/([0-9]{1,20})\/job\/[0-9]{1,20}$/.exec(url.slice(prefix.length));
-  return m !== null && m[1]!.toLowerCase() === self.repo.toLowerCase() && m[2] === self.runId;
+  if (url.slice(0, prefix.length).toLowerCase() !== prefix) return null;
+  const m = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/actions\/runs\/([1-9][0-9]{0,19})\/job\/[0-9]{1,20}$/.exec(url.slice(prefix.length));
+  return m !== null && m[1]!.toLowerCase() === self.repo.toLowerCase() ? m[2]! : null;
+}
+
+/**
+ * True only for a job of the ship workflow itself: this very run (GITHUB_RUN_ID; every attempt of a run shares its ID),
+ * or another run in `shipRunIds`, matched by the run ID in a strict details URL (actionsJobRunId). Never by job name: a
+ * PR's workflow can add a job called `merge`. A check run some other workflow made that claims such a URL only hides
+ * itself, never another run. No self run (GITHUB_RUN_ID missing or malformed) matches nothing.
+ */
+export function isSelfRunJob(r: Pick<CheckRunInput, "appSlug" | "detailsUrl">, self: SelfRun | null | undefined): boolean {
+  if (!self || !RUN_ID.test(self.runId)) return false;
+  const id = actionsJobRunId(r, self);
+  return id !== null && (id === self.runId || self.shipRunIds?.has(id) === true);
+}
+
+/** `GET /repos/{repo}/actions/runs/{id}`, the fields isTrustedShipRun reads. */
+export interface WorkflowRunInfo {
+  id: number;
+  path: string;
+  event: string;
+  head_branch: string | null;
+  repository: { full_name: string };
+}
+
+/**
+ * A run of the trusted ship workflow: this repo, the ship workflow's own path (from GITHUB_WORKFLOW_REF), and an event
+ * that always runs the default branch's copy of the file: `pull_request_target`, or `workflow_run` on the default
+ * branch. Never `pull_request`, `push` or `workflow_dispatch`: those can run a PR's or another branch's edited file.
+ */
+export function isTrustedShipRun(run: WorkflowRunInfo, want: { runId: string; repo: string; workflowPath: string; defaultBranch: string }): boolean {
+  if (String(run.id) !== want.runId || run.repository.full_name.toLowerCase() !== want.repo.toLowerCase()) return false;
+  if (run.path !== want.workflowPath) return false;
+  if (run.event === "pull_request_target") return true;
+  return run.event === "workflow_run" && run.head_branch === want.defaultBranch;
+}
+
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9._-]{1,100}\.ya?ml$/;
+
+/**
+ * The ship workflow's path from GITHUB_WORKFLOW_REF (`<repo>/<path>@<ref>`), only for this repo and a ref of
+ * `refs/heads/<default branch>`. Otherwise null, and no other run is looked up.
+ */
+export function shipWorkflowPath(workflowRef: string | undefined, repo: string, defaultBranch: string): string | null {
+  const ref = (workflowRef ?? "").trim();
+  const prefix = `${repo.toLowerCase()}/`;
+  if (ref.slice(0, prefix.length).toLowerCase() !== prefix) return null;
+  const rest = ref.slice(prefix.length);
+  const at = rest.lastIndexOf("@");
+  if (at < 0) return null;
+  const path = rest.slice(0, at);
+  return WORKFLOW_PATH.test(path) && rest.slice(at + 1) === `refs/heads/${defaultBranch}` ? path : null;
 }
 /** A context the branch rules require; `appId` when the rule pins which App must report it. */
 export interface RequiredCheck {
