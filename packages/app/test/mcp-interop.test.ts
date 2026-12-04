@@ -1,13 +1,16 @@
 // The OAuth client wiring against the real MCP server code (packages/mcp, ADR-0021): the `ghost-app` client is in the
 // server's committed allowlist with exactly the app's callback, and the app's code exchange, refresh rotation and
 // tools/call work against the server's own /token and /mcp, including concurrent calls after expiry, without the
-// server ever seeing a refresh token twice (which it would treat as theft).
+// server ever seeing a refresh token twice (which it would treat as theft). And the push-device relay (ADR-0031 §6):
+// the app's grant, and only it, registers the owner's device with the server that sends the notifications.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig as loadMcpConfig, redirectAllowed, type Env as McpEnv } from "../../mcp/src/config.js";
 import { handle as mcpHandle } from "../../mcp/src/index.js";
 import { McpState, type StorageLike as McpStorage } from "../../mcp/src/state.js";
 import type { Deps as McpDeps, LogEntry as McpLog } from "../../mcp/src/util.js";
+import { addPushService, newSubscription, newVapidJwk, openPush } from "../../mcp/test/push-helpers.js";
+import type { World as McpWorld } from "../../mcp/test/helpers.js";
 import { CALLBACK_PATH } from "../src/worker/config.js";
 import { MAX_GRANT_S, openTokens } from "../src/worker/grant.js";
 import { KEY_B64, MemoryStorage, SAME_ORIGIN, makeHarness, ownerClaims, type Harness } from "./helpers.js";
@@ -58,9 +61,12 @@ describe("the committed configuration", () => {
     for (const bad of ["https://app.globalhost.ai/oauth/callback/", "https://app.globalhost.ai/oauth/callback?x=1", "https://evil.globalhost.ai/oauth/callback", "http://app.globalhost.ai/oauth/callback"]) {
       expect(redirectAllowed(client!, bad), bad).toBe(false);
     }
-    // Claude's connector is still there, unchanged.
+    // Only the app manages the owner's push devices (ADR-0031 §6).
+    expect(client!.push_devices).toBe(true);
+    // Claude's connector is still there, unchanged, and can't register a device.
     expect(cfg.clients.get("claude-ai")!.redirect_uris).toEqual(["https://claude.ai/api/mcp/auth_callback"]);
     expect(cfg.clients.get("claude-ai")!.max_grant_s).toBeUndefined();
+    expect(cfg.clients.get("claude-ai")!.push_devices).toBeUndefined();
     expect(wranglerVar(APP_WRANGLER, "MCP_ORIGIN")).toBe(cfg.origin);
   });
 
@@ -81,17 +87,26 @@ describe("against the real MCP server", () => {
   let mcpStorage: MemoryStorage;
   let env: McpEnv;
   const mcpLogs: McpLog[] = [];
+  /** The MCP server's only outside calls here: push services (a fake that records what it gets). */
+  const pushWorld = { routes: [] } as unknown as McpWorld;
+  let pushService: ReturnType<typeof addPushService>;
 
   beforeEach(async () => {
     vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
     h = await makeHarness();
     mcpStorage = new MemoryStorage();
-    env = mcpEnv(mcpStorage);
+    env = { ...mcpEnv(mcpStorage), PUSH_NOTIFY: "on", VAPID_PRIVATE_KEY: JSON.stringify(await newVapidJwk()) };
     mcpLogs.length = 0;
+    pushWorld.routes.length = 0;
+    pushService = addPushService(pushWorld);
     const deps: McpDeps = {
       now: () => Date.now(),
       log: (e) => mcpLogs.push(e),
-      fetch: async (u) => {
+      fetch: async (u, init) => {
+        for (const route of pushWorld.routes) {
+          const r = await route(new URL(String(u)), init ?? {});
+          if (r) return r;
+        }
         throw new Error(`MCP server made an outside call: ${String(u)}`);
       },
       waitUntil: () => undefined,
@@ -205,6 +220,46 @@ describe("against the real MCP server", () => {
     expect((await refresh()).status).toBe(400);
     expect(mcpLogs.filter((l) => l.reason === "refresh_expired")).toHaveLength(1);
     expect(await liveGrants()).toEqual([]);
+  });
+
+  it("registers the owner's device with the server through the app's grant, and the server's test notification reaches it", async () => {
+    await connectForReal();
+    const key = (await (await h.fetch("/api/push/key")).json()) as { ok: boolean; enabled: boolean; vapidPublicKey: string };
+    expect(key).toMatchObject({ ok: true, enabled: true });
+    expect(key.vapidPublicKey).toMatch(/^[A-Za-z0-9_-]{87}$/);
+    const { ua, json } = await newSubscription();
+    const r = await h.fetch("/api/push/subscribe", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ subscription: json }) });
+    expect(await r.json()).toEqual({ ok: true, code: "subscribed" });
+    expect([...mcpStorage.map.keys()].filter((k) => k.startsWith("pushsub:"))).toHaveLength(1);
+    expect(pushService.received).toHaveLength(1);
+    expect(await openPush(ua, pushService.received[0]!.body)).toMatchObject({ title: "Notifications are on", tag: "globalhost-test" });
+    const off = await h.fetch("/api/push/unsubscribe", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ endpoint: json.endpoint }) });
+    expect(await off.json()).toEqual({ ok: true, code: "unsubscribed" });
+    expect([...mcpStorage.map.keys()].filter((k) => k.startsWith("pushsub:"))).toEqual([]);
+  });
+
+  it("the server refuses a subscription the app's shape check let through (an unknown push service, a key off the curve)", async () => {
+    await connectForReal();
+    const { json } = await newSubscription();
+    for (const subscription of [
+      { ...json, endpoint: "https://push.evil.example/x" },
+      { ...json, keys: { ...json.keys, p256dh: `B${"A".repeat(86)}` } },
+    ]) {
+      const r = await h.fetch("/api/push/subscribe", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ subscription }) });
+      expect(r.status).toBe(400);
+      expect(await r.json()).toEqual({ ok: false, error: "bad_subscription" });
+    }
+    expect([...mcpStorage.map.keys()].filter((k) => k.startsWith("pushsub:"))).toEqual([]);
+    expect(pushService.received).toEqual([]);
+  });
+
+  it("with the server's push switch off, the app says so and registers nothing", async () => {
+    env.PUSH_NOTIFY = "off";
+    await connectForReal();
+    expect(await (await h.fetch("/api/push/key")).json()).toEqual({ ok: true, enabled: false, vapidPublicKey: null });
+    const r = await h.fetch("/api/push/subscribe", { method: "POST", headers: SAME_ORIGIN, body: JSON.stringify({ subscription: (await newSubscription()).json }) });
+    expect(r.status).toBe(503);
+    expect(pushService.received).toEqual([]);
   });
 
   it("a new grant for the client (another device connecting) makes this one reconnect, without a theft signal", async () => {

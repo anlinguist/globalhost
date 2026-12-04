@@ -59,10 +59,10 @@ Three facts about the MCP server shape where the grant can live:
 
    ADR-0024 §5's related-origins passkey stays unbuilt. A later ADR decides whether the app gets one.
 
-7. **The service worker caches the shell only.** `/api` and `/oauth` responses are never cached, so no factory text stays on the device. Hooks are left for the notifications track:
-   - its `push` and `notificationclick` listeners go in `packages/app/src/sw/sw.ts`, the one service worker, at scope `/`;
-   - its subscribe page is served from `/notifications/` (a static file under `public/notifications/`, under the same CSP);
-   - its endpoints go under `/api/push/`, which the Worker reserves (404 until then).
+7. **The service worker caches the shell only.** `/api` and `/oauth` responses are never cached, so no factory text stays on the device. Push notifications (ADR-0031) use the hooks this left, so the app stays the owner's one installable app (owner, 2026-12-03):
+   - the `push` and `notificationclick` listeners are in `packages/app/src/sw/sw.ts`, the one service worker, at scope `/`; a click opens only a `github.com` link or the app;
+   - the subscribe screen is a route of the shell, `#/notifications`, under the same CSP (not a separate page under `/notifications/`);
+   - its endpoints are `/api/push/key`, `/api/push/subscribe` and `/api/push/unsubscribe`. The Worker relays them to the MCP Worker's `/push/*` with this grant's access token, the same channel as `/api/tool`; the MCP Worker keeps the VAPID key and the devices and sends the notifications. The subscribe and unsubscribe POSTs need the app's own origin, and the Worker refuses a malformed subscription before relaying it.
 
 8. **Deployment follows the MCP Worker.** The owner deploys the Worker with Wrangler (`packages/app/wrangler.jsonc`), which handles its Durable Object migration and static assets. Pulumi manages the Access application. Nothing is applied or deployed by this change.
 
@@ -74,7 +74,7 @@ Three facts about the MCP server shape where the grant can live:
   - the `app.<zone>` Access application.
 - **Connections:** the owner reconnects every 8 hours, and after any lost refresh answer, with one consent passkey (plus GitHub sign-in if the MCP server needs one). Connecting from a second device replaces the first device's grant, since there's one per client.
 - **Exposure while the shell is the client:** taking over the app Worker or its Durable Object (its storage plus `GRANT_ENC_KEY`) gets an MCP grant that lasts at most until 8 hours after the owner connected: the MCP server refuses refreshes past that, whoever presents them. That allows the MCP tools, never a ship or share without the ship passkey. The Cloudflare account already reaches the MCP Worker's own state, which is worth more.
-- **MCP server change:** the optional `max_grant_s` field in `MCP_CLIENTS` (item 2). It only shortens a client's grant; ADR-0021's other rules are unchanged.
+- **MCP server change:** the optional `max_grant_s` field in `MCP_CLIENTS` (item 2). It only shortens a client's grant; ADR-0021's other rules are unchanged. ADR-0031 adds a second optional field, `push_devices`, set only for `ghost-app`, so this grant (and no other client's) can register the owner's push devices.
 - **Cost:** $0 at this volume (Workers, one Durable Object, static assets).
 - **Owner setup:**
   - `ghostApp: on`;

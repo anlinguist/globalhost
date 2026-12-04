@@ -8,6 +8,9 @@
 //   /admin/revoke-all, /admin/reopen-registration  admin, Bearer ADMIN_SECRET
 //   /ship/confirm                                the ship page's passkey POST, CORS from SHIP_ORIGIN only (P25-04)
 //   /share/confirm                               the share page's passkey POST, same rules (ADR-0026 §3)
+//   /push/key, /push/subscribe, /push/unsubscribe  the owner's push devices, relayed by the G.Host app's Worker (ADR-0031)
+//   /notify                                      a factory workflow's notification request, GitHub OIDC (ADR-0031 §3)
+//   /admin/push-clear                            admin: forget every push subscription
 //   /mcp                                         streamable HTTP MCP, Bearer access token
 import { ConfigError, loadConfig, type Env } from "./config.js";
 import { handleMcp } from "./mcp.js";
@@ -25,6 +28,9 @@ import {
   token,
   type Ctx,
 } from "./oauth.js";
+import { MemoryLimiter } from "./limiter.js";
+import { notifyIngest } from "./notify.js";
+import { pushClear, pushKey, pushSubscribe, pushUnsubscribe } from "./push.js";
 import { shareConfirm } from "./share.js";
 import { shipConfirm, shipPreflight } from "./ship.js";
 import { stateClient } from "./state.js";
@@ -32,37 +38,7 @@ import { errorPage } from "./pages.js";
 import { clientIp, defaultLog, json, type Deps, type FetchLike } from "./util.js";
 import { isTrustedClient } from "./config.js";
 
-/**
- * Per-IP fixed-window counter in isolate memory (best effort: each isolate has its own). Bounded in size, so a
- * flood of distinct IPs can't grow it without limit.
- */
-export class MemoryLimiter {
-  private readonly hits = new Map<string, { window: number; count: number }>();
-  constructor(
-    private readonly limit: number,
-    private readonly windowMs: number,
-    private readonly maxKeys = 5000,
-  ) {}
-
-  exhausted(key: string, now: number): boolean {
-    const h = this.hits.get(key);
-    return !!h && h.window === Math.floor(now / this.windowMs) && h.count >= this.limit;
-  }
-
-  hit(key: string, now: number): void {
-    const window = Math.floor(now / this.windowMs);
-    const h = this.hits.get(key);
-    if (h && h.window === window) h.count++;
-    else {
-      if (this.hits.size >= this.maxKeys) this.hits.clear();
-      this.hits.set(key, { window, count: 1 });
-    }
-  }
-
-  reset(): void {
-    this.hits.clear();
-  }
-}
+export { MemoryLimiter };
 
 /** Unauthenticated /mcp requests: 30 a minute per IP. */
 export const unauthLimiter = new MemoryLimiter(30, 60_000);
@@ -167,6 +143,17 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       // The share page's passkey POST (ADR-0026 §3): the same origin and CORS rules as /ship/confirm.
       if (m === "OPTIONS") return shipPreflight(ctx, req, "share");
       return m === "POST" ? shareConfirm(ctx, req) : methodNotAllowed("POST, OPTIONS");
+    // Push notifications (ADR-0031). The devices are the G.Host app's to manage, server to server: no CORS, no pages.
+    case "/push/key":
+      return m === "POST" ? pushKey(ctx, req) : methodNotAllowed("POST");
+    case "/push/subscribe":
+      return m === "POST" ? pushSubscribe(ctx, req) : methodNotAllowed("POST");
+    case "/push/unsubscribe":
+      return m === "POST" ? pushUnsubscribe(ctx, req) : methodNotAllowed("POST");
+    case "/notify":
+      return m === "POST" ? notifyIngest(ctx, req) : methodNotAllowed("POST");
+    case "/admin/push-clear":
+      return m === "POST" ? pushClear(ctx, req) : methodNotAllowed("POST");
     default:
       return notFound();
   }

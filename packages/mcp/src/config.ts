@@ -3,6 +3,7 @@
 import { parseOwnerPasskeys, SHARE_ORIGIN, type OwnerPasskey } from "@globalhost/core";
 import { z } from "zod";
 import { fromB64 } from "./util.js";
+import type { VapidJwk } from "./webpush.js";
 
 /** The Durable Object namespace binding, typed to just what the Worker uses. */
 export interface StateNamespace {
@@ -49,12 +50,18 @@ export interface Env {
   TRUSTED_CLIENT_CIDRS?: string;
   /** Comma-separated browser origins allowed to call /mcp. Requests without an Origin are always allowed. */
   MCP_ALLOWED_ORIGINS?: string;
+  /** Push notifications (ADR-0031): exactly "on" turns them on. Anything else, or unset, is off (the kill switch). */
+  PUSH_NOTIFY?: string;
+  /** JSON `{ "<repository_id>": { "repo": "owner/name", "branch": "main" } }`: the repos whose factory workflows may send. */
+  NOTIFY_REPOS?: string;
   // Secrets (wrangler secret put).
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_CLIENT_SECRET?: string;
   TOKEN_ENC_KEY?: string;
   ADMIN_SECRET?: string;
   SETUP_SECRET?: string;
+  /** The VAPID key (ADR-0031): a P-256 private JWK as JSON. Unset: push notifications can't be turned on. */
+  VAPID_PRIVATE_KEY?: string;
 }
 
 /** Anthropic's published outbound ranges (platform.claude.com/docs/en/api/ip-addresses: outbound, which includes MCP tool calls). */
@@ -83,6 +90,11 @@ const ClientSchema = z.strictObject({
    * tokens, rotating).
    */
   max_grant_s: z.number().int().min(600).max(7 * 24 * 3600).optional(),
+  /**
+   * The client may register and remove the owner's push devices (ADR-0031 §6) through /push/*. Only the G.Host app
+   * (`ghost-app`), whose grant lives behind its own Access check; never Claude's connector.
+   */
+  push_devices: z.boolean().optional(),
 });
 export type ClientConfig = z.infer<typeof ClientSchema> & { id: string };
 
@@ -124,7 +136,31 @@ export interface Config {
   setupSecret: string;
   trustedCidrs: Array<{ base: number; mask: number }>;
   allowedOrigins: Set<string>;
+  /** Push notifications are on: PUSH_NOTIFY is "on" and the VAPID key parses. */
+  pushEnabled: boolean;
+  /** The VAPID key's JWK, when set and well-formed. */
+  vapid: VapidJwk | null;
+  /** repository_id -> the repo (lowercase `owner/name`) and its default branch: who may call /notify. */
+  notifyRepos: Map<string, NotifyRepo>;
 }
+
+export interface NotifyRepo {
+  repo: string;
+  branch: string;
+}
+
+const B64URL_32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const VapidSchema = z.object({ kty: z.literal("EC"), crv: z.literal("P-256"), d: B64URL_32, x: B64URL_32, y: B64URL_32 });
+
+const NotifyReposSchema = z
+  .record(
+    z.string().regex(/^[1-9][0-9]{0,19}$/),
+    z.strictObject({
+      repo: z.string().regex(/^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/),
+      branch: z.string().regex(/^[A-Za-z0-9._-]{1,100}(?:\/[A-Za-z0-9._-]{1,100}){0,4}$/),
+    }),
+  )
+  .refine((r) => Object.keys(r).length <= 20, "at most 20 repos");
 
 export interface SharePreview {
   product: string;
@@ -267,6 +303,24 @@ export function loadConfig(env: Env): Config {
     allowedOrigins.add(o);
   }
 
+  let notifyRepos: Map<string, NotifyRepo>;
+  try {
+    notifyRepos = new Map(Object.entries(NotifyReposSchema.parse(JSON.parse(env.NOTIFY_REPOS || "{}"))));
+  } catch {
+    throw new ConfigError("NOTIFY_REPOS");
+  }
+  // A malformed VAPID key doesn't take the whole server down: push stays off, and the push pages say it isn't set up.
+  let vapid: VapidJwk | null = null;
+  if (env.VAPID_PRIVATE_KEY) {
+    try {
+      const parsed = VapidSchema.safeParse(JSON.parse(env.VAPID_PRIVATE_KEY));
+      if (parsed.success) vapid = { kty: "EC", crv: "P-256", d: parsed.data.d, x: parsed.data.x, y: parsed.data.y };
+    } catch {
+      vapid = null;
+    }
+  }
+  const pushEnabled = env.PUSH_NOTIFY === "on" && vapid !== null;
+
   return {
     origin: origin.data,
     rpId,
@@ -291,6 +345,9 @@ export function loadConfig(env: Env): Config {
     setupSecret,
     trustedCidrs,
     allowedOrigins,
+    pushEnabled,
+    vapid,
+    notifyRepos,
   };
 }
 

@@ -1,6 +1,18 @@
 // The G.Host app shell (ADR-0030): Inbox, Item and Actions over the MCP tools, through the app Worker. No chat agent
 // yet. Every string reaches the page as text (render.ts); the CSP's Trusted Types refuse any HTML sink anyway.
-import { callTool, disconnect, getSession, startConnect, type ToolName, type ToolResult } from "./api.js";
+import {
+  callTool,
+  disconnect,
+  getPushKey,
+  getSession,
+  startConnect,
+  subscribePush,
+  unsubscribePush,
+  type PushProblem,
+  type SubscriptionJson,
+  type ToolName,
+  type ToolResult,
+} from "./api.js";
 import { findConfirmLink, type ConfirmKind } from "./links.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
@@ -118,7 +130,9 @@ async function renderInbox(): Promise<void> {
   const r = await callTool("inbox", {});
   if (!r.ok) return renderProblem(r);
   const out = renderToolText(doc, r.text, { onRef: (ref) => go({ screen: "item", repo: ref.repo, number: ref.number }) }) as unknown as Node;
-  show(heading("Inbox"), out, button("Refresh", () => void renderInbox(), "btn secondary"));
+  const row = el("div", "row");
+  row.append(button("Refresh", () => void renderInbox(), "btn secondary"), button("Notifications", () => go({ screen: "notifications" }), "btn secondary"));
+  show(heading("Inbox"), out, row);
 }
 
 async function renderItem(repo: string, number: number): Promise<void> {
@@ -286,12 +300,132 @@ async function renderActions(repo: string, number: number): Promise<void> {
   show(...parts);
 }
 
+// ---- push notifications (ADR-0031) ------------------------------------------------------------------------------------
+// The MCP Worker sends them; this screen subscribes the device and hands the subscription to the app Worker, which relays
+// it with the app's grant. No passkey prompt here (this origin can't run one): connecting the app took the owner's
+// consent passkey on the MCP server, and Access guards every request.
+
+const PUSH_TEXT: Record<PushProblem, string> = {
+  not_connected: "",
+  access_expired: "",
+  offline: "You're offline. Try again when you're back online.",
+  disabled: "Push notifications aren't turned on in the factory yet.",
+  bad_subscription: "The factory didn't accept this browser's push subscription.",
+  upstream: "The factory didn't answer. Try again in a moment.",
+};
+
+function b64urlToBytes(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function sameBytes(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a) return false;
+  const x = new Uint8Array(a);
+  return x.length === b.length && x.every((v, i) => v === b[i]);
+}
+
+function subscriptionJson(s: PushSubscription): SubscriptionJson | null {
+  const j = s.toJSON();
+  return j.endpoint && j.keys?.p256dh && j.keys.auth ? { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } } : null;
+}
+
+async function renderNotifications(): Promise<void> {
+  loading("Notifications");
+  const back = button("Back to inbox", () => go({ screen: "inbox" }), "btn secondary");
+  const intro = el("p", undefined, "Get a notification on this device when a plan is ready, a factory PR opens or gets a new preview, a review is posted, or a run fails. Notifications carry only a product name, a number and a link to GitHub.");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    show(heading("Notifications"), intro, el("p", undefined, "This browser can't get notifications here. On iPhone: Share, then Add to Home Screen, then open G.Host from the home screen."), back);
+    return;
+  }
+  const key = await getPushKey();
+  if (!key.ok) {
+    if (key.error === "not_connected" || key.error === "access_expired") return renderProblem(key.error === "not_connected" ? { ok: false, error: "not_connected", reason: key.reason ?? "none" } : { ok: false, error: "access_expired" });
+    show(heading("Notifications"), intro, el("p", undefined, PUSH_TEXT[key.error]), back);
+    return;
+  }
+  if (!key.value.enabled || !key.value.vapidPublicKey) {
+    show(heading("Notifications"), intro, el("p", undefined, PUSH_TEXT.disabled), back);
+    return;
+  }
+  const serverKey = b64urlToBytes(key.value.vapidPublicKey);
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  const msg = el("p", undefined, "");
+  msg.setAttribute("role", "status");
+  const say = (t: string) => {
+    msg.textContent = t;
+  };
+  const failed = (e: PushProblem, reason?: string) => {
+    if (e === "not_connected" || e === "access_expired") renderProblem(e === "not_connected" ? { ok: false, error: "not_connected", reason: reason ?? "none" } : { ok: false, error: "access_expired" });
+    else say(PUSH_TEXT[e]);
+  };
+
+  const on = button(sub ? "Register this device again" : "Turn on notifications", () => {
+    on.disabled = true;
+    void (async () => {
+      try {
+        if ((await Notification.requestPermission()) !== "granted") return say("Notifications are blocked for G.Host. Allow them in Settings, then try again.");
+        let s = await reg.pushManager.getSubscription();
+        // Subscribed with an older VAPID key: that subscription can't receive anything now.
+        if (s && !sameBytes(s.options.applicationServerKey, serverKey)) {
+          await s.unsubscribe();
+          s = null;
+        }
+        s ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey });
+        const j = subscriptionJson(s);
+        if (!j) return say(PUSH_TEXT.bad_subscription);
+        const r = await subscribePush(j);
+        if (!r.ok) return failed(r.error, r.reason);
+        sub = s;
+        off.hidden = false;
+        say(r.value === "subscribed" ? "This device will get notifications. A test notification is on its way." : "Registered, but the test notification couldn't be sent. Try again.");
+      } catch {
+        say("Couldn't turn on notifications in this browser.");
+      } finally {
+        on.disabled = false;
+      }
+    })();
+  });
+  const off = button(
+    "Turn off on this device",
+    () => {
+      off.disabled = true;
+      void (async () => {
+        try {
+          const s = sub ?? (await reg.pushManager.getSubscription());
+          if (s) {
+            const r = await unsubscribePush(s.endpoint);
+            if (!r.ok) return failed(r.error, r.reason);
+            await s.unsubscribe();
+          }
+          sub = null;
+          off.hidden = true;
+          say("Notifications are off on this device.");
+        } catch {
+          say("Couldn't turn notifications off in this browser.");
+        } finally {
+          off.disabled = false;
+        }
+      })();
+    },
+    "btn secondary",
+  );
+  off.hidden = !sub;
+  const row = el("div", "row");
+  row.append(on, off);
+  show(heading("Notifications"), intro, el("p", "muted", sub ? "This device is subscribed." : "This device isn't subscribed."), row, msg, back);
+}
+
 // ---- routing, service worker ----------------------------------------------------------------------------------------
 
 function route(): void {
   if (sheet.open) sheet.close();
   const r = parseRoute(location.hash);
   if (r.screen === "inbox") void renderInbox();
+  else if (r.screen === "notifications") void renderNotifications();
   else if (r.screen === "item") void renderItem(r.repo, r.number);
   else void renderActions(r.repo, r.number);
 }

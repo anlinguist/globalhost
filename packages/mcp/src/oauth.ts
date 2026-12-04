@@ -45,6 +45,8 @@ const LIMITS = {
   ship: { limit: 20, windowS: 600 },
   // The share page's confirm POST (ADR-0026 §3): every request, per IP.
   share: { limit: 20, windowS: 600 },
+  // The push registration POSTs (ADR-0031): every request, per IP.
+  push: { limit: 20, windowS: 600 },
   // Failures only.
   token: { limit: 60, windowS: 600 },
   setup: { limit: 5, windowS: 3600 },
@@ -61,14 +63,14 @@ export async function rateLimited(ctx: Ctx, req: Request, name: LimitName): Prom
 }
 
 /** True when this IP has used up its failures (doesn't count anything itself). */
-async function failuresExhausted(ctx: Ctx, req: Request, name: LimitName): Promise<boolean> {
+export async function failuresExhausted(ctx: Ctx, req: Request, name: LimitName): Promise<boolean> {
   const l = LIMITS[name];
   const ok = await ctx.state.underLimit(`${name}:fail:${clientIp(req)}`, l.limit, l.windowS);
   if (!ok) ctx.deps.log({ event: "oauth", step: name, outcome: "rate_limited" });
   return !ok;
 }
 
-async function countFailure(ctx: Ctx, req: Request, name: LimitName): Promise<void> {
+export async function countFailure(ctx: Ctx, req: Request, name: LimitName): Promise<void> {
   const l = LIMITS[name];
   await ctx.state.rateLimit(`${name}:fail:${clientIp(req)}`, l.limit, l.windowS);
 }
@@ -289,7 +291,35 @@ export function challengeOf(clientDataJSON: string): string | undefined {
   }
 }
 
-async function takeChallengeFor(ctx: Ctx, clientDataJSON: string, kind: ChallengeKind, binding: string): Promise<string | undefined> {
+/**
+ * Verifies an assertion from the server's own passkey (RP ID and origin this server's; user verification required)
+ * against a challenge already taken, and stores the new counter.
+ */
+export async function verifyOwnerPasskey(ctx: Ctx, resp: z.infer<typeof AssertionSchema>, challenge: string): Promise<"ok" | "unknown_passkey" | "passkey_failed"> {
+  const passkey = (await ctx.state.listPasskeys()).find((p) => p.id === resp.id);
+  if (!passkey) return "unknown_passkey";
+  let verified: boolean;
+  let newCounter = passkey.counter;
+  try {
+    const v = await verifyAuthenticationResponse({
+      response: resp,
+      expectedChallenge: challenge,
+      expectedOrigin: ctx.cfg.origin,
+      expectedRPID: ctx.cfg.rpId,
+      requireUserVerification: true,
+      credential: { id: passkey.id, publicKey: fromB64url(passkey.publicKey) as never, counter: passkey.counter },
+    });
+    verified = v.verified;
+    newCounter = v.authenticationInfo.newCounter;
+  } catch {
+    verified = false;
+  }
+  if (!verified) return "passkey_failed";
+  await ctx.state.updatePasskeyCounter(passkey.id, newCounter);
+  return "ok";
+}
+
+export async function takeChallengeFor(ctx: Ctx, clientDataJSON: string, kind: ChallengeKind, binding: string): Promise<string | undefined> {
   const challenge = challengeOf(clientDataJSON);
   if (!challenge) return undefined;
   return (await ctx.state.takeChallenge(challenge, kind, binding)) ? challenge : undefined;
@@ -327,26 +357,9 @@ export async function consent(ctx: Ctx, req: Request): Promise<Response> {
   const resp = body.data.response;
   const challenge = await takeChallengeFor(ctx, resp.response.clientDataJSON, "consent", flowId);
   if (!challenge) return refused("bad_challenge", "This passkey request expired or was already used. Reload the page.");
-  const passkey = (await ctx.state.listPasskeys()).find((p) => p.id === resp.id);
-  if (!passkey) return refused("unknown_passkey", "That passkey isn't registered here.", 403);
-  let verified: boolean;
-  let newCounter = passkey.counter;
-  try {
-    const v = await verifyAuthenticationResponse({
-      response: resp,
-      expectedChallenge: challenge,
-      expectedOrigin: ctx.cfg.origin,
-      expectedRPID: ctx.cfg.rpId,
-      requireUserVerification: true,
-      credential: { id: passkey.id, publicKey: fromB64url(passkey.publicKey) as never, counter: passkey.counter },
-    });
-    verified = v.verified;
-    newCounter = v.authenticationInfo.newCounter;
-  } catch {
-    verified = false;
-  }
-  if (!verified) return refused("passkey_failed", "The passkey check failed.", 403);
-  await ctx.state.updatePasskeyCounter(passkey.id, newCounter);
+  const checked = await verifyOwnerPasskey(ctx, resp, challenge);
+  if (checked === "unknown_passkey") return refused("unknown_passkey", "That passkey isn't registered here.", 403);
+  if (checked === "passkey_failed") return refused("passkey_failed", "The passkey check failed.", 403);
 
   // The pending authorization is consumed here, so the same consent can't mint two codes.
   const taken = await ctx.state.takePending(flowId);

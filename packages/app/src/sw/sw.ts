@@ -1,5 +1,6 @@
-// The G.Host service worker (ADR-0030 §6): an offline copy of the shell, nothing else. It never caches /api or
-// /oauth responses, so no owner data or factory text is stored on the device, and every factory read is live.
+// The G.Host service worker (ADR-0030 §6): an offline copy of the shell, and the owner's push notifications (ADR-0031).
+// It never caches /api or /oauth responses, so no owner data or factory text is stored on the device, and every factory
+// read is live.
 // BUILD_ID and SHELL are filled in by scripts/build-assets.mjs; a new build gets a new cache and drops the old one.
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
@@ -54,7 +55,36 @@ sw.addEventListener("fetch", (event) => {
   event.respondWith((async () => (await caches.match(url.pathname, { cacheName: CACHE })) ?? fetch(req))());
 });
 
-// ---- notifications hook (ADR-0030 §7) ----------------------------------------------------------------------------------
-// The notifications track adds its `push` and `notificationclick` listeners here, in this file, so they ship in the one
-// service worker registered at scope "/". It serves its subscribe page from /notifications/ (public/notifications/,
-// same CSP) and its endpoints under /api/push/ in the Worker. Nothing here handles push yet.
+// ---- push notifications (ADR-0031) -------------------------------------------------------------------------------------
+// The MCP Worker sends them (encrypted to this subscription, fixed templates filled with a repo name and a number); the
+// app's Worker registered the subscription with it. Shown as sent, and a click opens only a github.com link or the app.
+// Every push shows a notification: iOS revokes a subscription whose pushes stay silent.
+
+/** A notification's link: a github.com URL as the MCP Worker builds them, else the app's inbox. */
+const safeUrl = (u: unknown): string => (typeof u === "string" && /^https:\/\/github\.com\/[A-Za-z0-9._/-]{1,200}$/.test(u) ? u : "/#/inbox");
+const str = (s: unknown, n: number, d: string): string => (typeof s === "string" && s.length > 0 ? s.slice(0, n) : d);
+
+sw.addEventListener("push", (event) => {
+  let d: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = event.data ? event.data.json() : {};
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) d = parsed as Record<string, unknown>;
+  } catch {
+    d = {};
+  }
+  const opts: NotificationOptions & { renotify?: boolean } = { body: str(d.body, 300, ""), data: { url: safeUrl(d.url) }, icon: "/icon.svg" };
+  const tag = str(d.tag, 200, "");
+  // A newer notification of the same kind replaces the older one on the device, and still alerts.
+  if (tag) {
+    opts.tag = tag;
+    opts.renotify = true;
+  }
+  event.waitUntil(sw.registration.showNotification(str(d.title, 120, "G.Host"), opts));
+});
+
+sw.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data: unknown = event.notification.data;
+  const url = safeUrl(typeof data === "object" && data !== null ? (data as { url?: unknown }).url : undefined);
+  event.waitUntil(sw.clients.openWindow(url).then(() => undefined));
+});

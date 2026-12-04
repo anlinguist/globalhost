@@ -7,13 +7,27 @@
 //   GET  /oauth/callback redeems the code from the MCP server's consent page
 //   POST /api/disconnect forgets the grant
 //   POST /api/tool       one allowlisted tools/call through the grant
+//   GET  /api/push/key          whether push is on, and the VAPID public key (from the MCP server, ADR-0031)
+//   POST /api/push/subscribe    relays this device's push subscription to the MCP server with the grant
+//   POST /api/push/unsubscribe  relays forgetting this device
 //   GET  anything else   the static shell (Workers assets), with the strict headers
 //
-// Reserved for the notifications track (ADR-0030 §7): `/notifications/` (its subscribe page, a static file under
-// public/) and `/api/push/` (its endpoints). Nothing here answers `/api/push/` yet.
+// Push notifications (ADR-0031 §6): the MCP Worker sends them and keeps the devices; this Worker only relays the owner's
+// subscription to it over the grant, so registering a device needs Access, the app's own origin and a live grant (the
+// owner's GitHub sign-in and consent passkey). The service worker's push handlers are in src/sw/sw.ts.
+import { z } from "zod";
 import { verifyAccess } from "./access.js";
 import { ConfigError, loadConfig, CALLBACK_PATH, type Config, type Env } from "./config.js";
-import { GrantLogic, isAppTool, type CallbackOutcome, type CallOutcome, type SessionInfo, type StorageLike } from "./grant.js";
+import {
+  GrantLogic,
+  isAppTool,
+  type CallbackOutcome,
+  type CallOutcome,
+  type PushOp,
+  type PushOutcome,
+  type SessionInfo,
+  type StorageLike,
+} from "./grant.js";
 import { json, page, withSecurityHeaders } from "./headers.js";
 import { defaultLog, getCookie, randomToken, readBody, sha256b64url, type FetchLike, type LogEntry } from "./util.js";
 
@@ -22,6 +36,20 @@ export type { Env } from "./config.js";
 /** Binds an OAuth flow to the browser that started it. `__Host-`: Secure, Path=/, no Domain, so no sibling can set it. */
 export const FLOW_COOKIE = "__Host-ghost-flow";
 const MAX_TOOL_BODY = 16 * 1024;
+const MAX_PUSH_BODY = 4 * 1024;
+
+/**
+ * A push subscription as the browser's PushSubscription.toJSON() gives it, checked for shape before it's relayed: an
+ * https endpoint and a base64url P-256 key (65 bytes) and auth secret (16 bytes). The MCP server, which POSTs to the
+ * endpoint, checks it again against its allowlist of push services and that the key is a point on the curve.
+ */
+export const PushSubscriptionShape = z.strictObject({
+  endpoint: z.string().max(1000).regex(/^https:\/\/[a-z0-9.-]{1,253}\/[\x21-\x7e]{0,700}$/),
+  keys: z.strictObject({
+    p256dh: z.string().regex(/^[A-Za-z0-9_-]{87}=*$/),
+    auth: z.string().regex(/^[A-Za-z0-9_-]{22}=*$/),
+  }),
+});
 
 export interface Deps {
   /** Public fetch (the Access certs). */
@@ -37,7 +65,8 @@ type Op =
   | { op: "callback"; state: string; code: string; iss: string | null; browserHash: string }
   | { op: "session" }
   | { op: "disconnect" }
-  | { op: "call"; name: string; args: Record<string, unknown> };
+  | { op: "call"; name: string; args: Record<string, unknown> }
+  | { op: "push"; push: PushOp; body: Record<string, unknown> };
 
 /** The MCP fetch the Durable Object uses: the service binding when bound, else the public origin. Never follows redirects. */
 export function mcpFetcher(env: Env, base: FetchLike = (u, i) => fetch(u, i)): FetchLike {
@@ -94,6 +123,9 @@ export class AppState {
       case "call":
         result = await this.grant.call(op.name, op.args);
         break;
+      case "push":
+        result = await this.grant.push(op.push, op.body);
+        break;
       default:
         return new Response(null, { status: 400 });
     }
@@ -133,6 +165,32 @@ function toolResponse(o: CallOutcome): Response {
       return json({ ok: false, error: "not_connected", reason: o.reason }, 401);
     case "upstream":
       return json({ ok: false, error: "upstream", ...(o.status !== undefined ? { status: o.status } : {}) }, 502);
+  }
+}
+
+/** What the browser gets back from /api/push/*: a code it maps to its own text. */
+function pushResponse(o: PushOutcome, op: PushOp): Response {
+  if (o.kind === "not_connected") return json({ ok: false, error: "not_connected", reason: o.reason }, 401);
+  if (o.kind === "upstream") return json({ ok: false, error: "upstream", ...(o.status !== undefined ? { status: o.status } : {}) }, 502);
+  const a = o.answer;
+  if (a.ok && op === "key") return json({ ok: true, enabled: a.enabled === true, vapidPublicKey: a.enabled === true ? (a.vapidPublicKey ?? null) : null });
+  if (a.ok && (a.code === "subscribed" || a.code === "test_failed" || a.code === "unsubscribed")) return json({ ok: true, code: a.code });
+  if (a.code === "disabled") return json({ ok: false, error: "disabled" }, 503);
+  if (a.code === "bad_subscription" || a.code === "bad_key") return json({ ok: false, error: "bad_subscription" }, 400);
+  // forbidden_client, browser, anything else: the MCP server's configuration, not the owner's doing.
+  return json({ ok: false, error: "upstream", status: o.status }, 502);
+}
+
+/** A same-origin JSON POST body of at most `max` bytes, parsed; or the response that refuses it. */
+async function jsonBody(cfg: Config, req: Request, max: number): Promise<{ body: unknown } | { refuse: Response }> {
+  if (!sameOrigin(cfg, req)) return { refuse: forbidden() };
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return { refuse: json({ ok: false, error: "bad_request" }, 415) };
+  const text = await readBody(req, max);
+  if (text === undefined) return { refuse: json({ ok: false, error: "bad_request" }, 413) };
+  try {
+    return { body: JSON.parse(text) };
+  } catch {
+    return { refuse: json({ ok: false, error: "bad_request" }, 400) };
   }
 }
 
@@ -234,6 +292,30 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       }
       if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args))) return json({ ok: false, error: "bad_request" }, 400);
       return toolResponse(await state<CallOutcome>(env, { op: "call", name, args: (args ?? {}) as Record<string, unknown> }));
+    }
+    case "/api/push/key": {
+      if (m !== "GET") return methodNotAllowed("GET");
+      return pushResponse(await state<PushOutcome>(env, { op: "push", push: "key", body: {} }), "key");
+    }
+    case "/api/push/subscribe": {
+      if (m !== "POST") return methodNotAllowed("POST");
+      const b = await jsonBody(cfg, req, MAX_PUSH_BODY);
+      if ("refuse" in b) return b.refuse;
+      const parsed = z.strictObject({ subscription: PushSubscriptionShape }).safeParse(b.body);
+      if (!parsed.success) {
+        // Refused here, before anything is relayed.
+        deps.log({ event: "push", step: "subscribe", outcome: "refused", reason: "bad_subscription" });
+        return json({ ok: false, error: "bad_subscription" }, 400);
+      }
+      return pushResponse(await state<PushOutcome>(env, { op: "push", push: "subscribe", body: { subscription: parsed.data.subscription } }), "subscribe");
+    }
+    case "/api/push/unsubscribe": {
+      if (m !== "POST") return methodNotAllowed("POST");
+      const b = await jsonBody(cfg, req, MAX_PUSH_BODY);
+      if ("refuse" in b) return b.refuse;
+      const parsed = z.strictObject({ endpoint: PushSubscriptionShape.shape.endpoint }).safeParse(b.body);
+      if (!parsed.success) return json({ ok: false, error: "bad_subscription" }, 400);
+      return pushResponse(await state<PushOutcome>(env, { op: "push", push: "unsubscribe", body: { endpoint: parsed.data.endpoint } }), "unsubscribe");
     }
   }
   if (path.startsWith("/api/") || path.startsWith("/oauth/")) return notFound();

@@ -81,6 +81,26 @@ export type CallOutcome =
 
 export type CallbackOutcome = { ok: true } | { ok: false; reason: "bad_state" | "expired" | "browser" | "issuer" | "exchange" };
 
+/**
+ * The owner's push devices (ADR-0031 §6): the app relays them to the MCP Worker, which stores them and sends the
+ * notifications. Each is a POST to the MCP server's `/push/<op>` with this grant's access token.
+ */
+export type PushOp = "key" | "subscribe" | "unsubscribe";
+
+/** What the MCP server's `/push/*` answers: codes, never text (packages/mcp push.ts). */
+const PushAnswer = z.object({
+  ok: z.boolean(),
+  code: z.enum(["subscribed", "test_failed", "unsubscribed", "disabled", "bad_subscription", "bad_key", "unauthorized", "forbidden_client", "browser"]).optional(),
+  enabled: z.boolean().optional(),
+  vapidPublicKey: z.string().regex(/^[A-Za-z0-9_-]{87}$/).nullable().optional(),
+});
+export type PushAnswer = z.infer<typeof PushAnswer>;
+
+export type PushOutcome =
+  | { kind: "ok"; status: number; answer: PushAnswer }
+  | { kind: "not_connected"; reason: DisconnectReason }
+  | { kind: "upstream"; status?: number };
+
 export interface SessionInfo {
   connected: boolean;
   connectedAt?: number;
@@ -327,6 +347,48 @@ export class GrantLogic {
     return this.drop("uncertain");
   }
 
+  /** Revoked or replaced at the server (a new grant for this client, revoke-all): reconnect, never refresh. */
+  private async dropIfCurrent(token: string): Promise<void> {
+    await this.withLock(async () => {
+      const g = await this.storage.get<StoredGrant>("grant");
+      const current = g ? await openTokens(this.cfg.grantKey, g) : undefined;
+      // Only drop the grant this call used; a concurrent reconnect may have stored a new one.
+      if (current?.access === token) await this.storage.delete("grant");
+    });
+  }
+
+  /**
+   * Relays one push-device request to the MCP server with this grant (ADR-0031 §6). The Worker has already checked
+   * Access, the origin and the body's shape; the MCP server checks the grant's client and the subscription again.
+   */
+  async push(op: PushOp, body: Record<string, unknown>): Promise<PushOutcome> {
+    const a = await this.access();
+    if (!a.ok) return a.outcome.kind === "ok" ? { kind: "upstream" } : a.outcome;
+    let resp: Response;
+    try {
+      resp = await this.post(`/push/${op}`, JSON.stringify(body), { authorization: `Bearer ${a.token}`, "content-type": "application/json", accept: "application/json" });
+    } catch {
+      this.deps.log({ event: "push", step: op, outcome: "error", reason: "network" });
+      return { kind: "upstream" };
+    }
+    if (resp.status === 401) {
+      await this.dropIfCurrent(a.token);
+      this.deps.log({ event: "push", step: op, outcome: "refused", reason: "mcp_401", status: 401 });
+      return { kind: "not_connected", reason: "revoked" };
+    }
+    let answer: PushAnswer;
+    try {
+      const text = await resp.text();
+      if (text.length > 4096) throw new Error("too large");
+      answer = PushAnswer.parse(JSON.parse(text));
+    } catch {
+      this.deps.log({ event: "push", step: op, outcome: "error", reason: "mcp_shape", status: resp.status });
+      return { kind: "upstream", status: resp.status };
+    }
+    this.deps.log({ event: "push", step: op, outcome: answer.ok ? "ok" : "refused", ...(answer.code ? { reason: answer.code } : {}), status: resp.status });
+    return { kind: "ok", status: resp.status, answer };
+  }
+
   /** One tools/call through the grant. Arguments are passed through; the MCP server validates them. */
   async call(name: string, args: Record<string, unknown>): Promise<CallOutcome> {
     if (!isAppTool(name)) return { kind: "upstream", status: 400 };
@@ -346,13 +408,7 @@ export class GrantLogic {
       return { kind: "upstream" };
     }
     if (resp.status === 401) {
-      // Revoked or replaced at the server (a new grant for this client, revoke-all): reconnect, never refresh.
-      await this.withLock(async () => {
-        const g = await this.storage.get<StoredGrant>("grant");
-        const current = g ? await openTokens(this.cfg.grantKey, g) : undefined;
-        // Only drop the grant this call used; a concurrent reconnect may have stored a new one.
-        if (current?.access === a.token) await this.storage.delete("grant");
-      });
+      await this.dropIfCurrent(a.token);
       this.deps.log({ event: "tool", tool: name, outcome: "refused", reason: "mcp_401", status: 401 });
       return { kind: "not_connected", reason: "revoked" };
     }

@@ -945,3 +945,48 @@ describe("factory PR body", () => {
     expect(body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b[\s:]*#\d+/i);
   });
 });
+
+describe("observe step: push notifications (ADR-0031)", () => {
+  const ON = { GLOBALHOST_NOTIFY_URL: "https://mcp.example", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "b" };
+  function withNotify(fake: Fake) {
+    const sent: unknown[] = [];
+    const fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      if (url.origin === "https://oidc.example") return Response.json({ value: `oidc-${url.searchParams.get("audience")}` });
+      if (url.href === "https://mcp.example/notify") {
+        sent.push({ auth: new Headers(init.headers).get("authorization"), body: JSON.parse(String(init.body)) });
+        return Response.json({ sent: 1, failed: 0, removed: 0 });
+      }
+      return fake.fetch(input, init);
+    }) as typeof fetch;
+    return { sent, fetchImpl };
+  }
+
+  it("announces a confirmed release as deployed", async () => {
+    const fake = new Fake();
+    fake.builds.push({ id: "build-1", trigger: "deploy-web", statuses: ["SUCCESS"], logUrl: LOG_URL });
+    fake.pulls.push(factoryPull(30, 12));
+    fake.issue(12);
+    const n = withNotify(fake);
+    expect((await observeStep(deps(fake, ON, { fetchImpl: n.fetchImpl }))).outcome).toBe("succeeded");
+    expect(n.sent).toEqual([{ auth: "Bearer oidc-globalhost-notify", body: { v: 1, kind: "deployed", number: 30 } }]);
+  });
+
+  it("announces a failed release, and stays quiet while one is still pending", async () => {
+    const fake = new Fake();
+    fake.builds.push({ id: "build-1", trigger: "deploy-web", statuses: ["FAILURE"], logUrl: LOG_URL });
+    fake.pulls.push(factoryPull(30, 12));
+    fake.issue(12);
+    const n = withNotify(fake);
+    await observeStep(deps(fake, ON, { fetchImpl: n.fetchImpl }));
+    expect(n.sent).toEqual([{ auth: "Bearer oidc-globalhost-notify", body: { v: 1, kind: "deploy_failed", number: 30 } }]);
+
+    const slow = new Fake();
+    slow.builds.push({ id: "build-2", trigger: "deploy-web", statuses: ["WORKING"], logUrl: LOG_URL });
+    slow.pulls.push(factoryPull(31, 13));
+    slow.issue(13);
+    const m = withNotify(slow);
+    expect((await observeStep(deps(slow, { ...ON, OBSERVE_TIMEOUT_MINUTES: "1" }, { fetchImpl: m.fetchImpl }))).outcome).toBe("pending");
+    expect(m.sent).toEqual([]);
+  });
+});

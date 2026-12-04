@@ -171,7 +171,24 @@ interface Expiring<T> {
 
 type TokenIndex = { clientId: string; grantId: string };
 
-const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:", "sharelink:"];
+const TEMP_PREFIXES = ["pending:", "ostate:", "setup:", "chal:", "code:", "usedcode:", "rl:", "shiplink:", "sharelink:", "njti:"];
+
+/** At most this many devices get notifications (ADR-0031 §2); a new one past it replaces the oldest. */
+export const MAX_PUSH_SUBSCRIPTIONS = 10;
+
+/**
+ * A device that gets push notifications (ADR-0031): the browser's PushSubscription, registered with the owner's passkey.
+ * `id` is the SHA-256 of the endpoint, so the same device registering again replaces its record.
+ */
+export interface PushSubscriptionRecord {
+  id: string;
+  endpoint: string;
+  /** base64url, 65 bytes: the subscription's P-256 public key. */
+  p256dh: string;
+  /** base64url, 16 bytes: the subscription's auth secret. */
+  auth: string;
+  createdAt: number;
+}
 
 /**
  * A pending ship (ADR-0021 §6, ADR-0025 §4): what `ship` validated, and the issue time and nonce it put in the link to
@@ -372,6 +389,41 @@ export class StateLogic {
   /** Single use: a link confirms at most one share. Atomic (one Durable Object request, no outside call). */
   takeShareLink(nonce: string): Promise<PendingShare | undefined> {
     return this.takeTemp<PendingShare>(`sharelink:${nonce}`);
+  }
+
+  // ---- push notifications (ADR-0031) ---------------------------------------------------------------------
+
+  /** Stores a device's subscription. Past MAX_PUSH_SUBSCRIPTIONS, the oldest other one is dropped. */
+  async putPushSubscription(sub: PushSubscriptionRecord): Promise<void> {
+    const all = [...(await this.storage.list<PushSubscriptionRecord>({ prefix: "pushsub:" })).values()].filter((s) => s.id !== sub.id);
+    all.sort((a, b) => a.createdAt - b.createdAt);
+    while (all.length >= MAX_PUSH_SUBSCRIPTIONS) await this.storage.delete(`pushsub:${all.shift()!.id}`);
+    await this.storage.put(`pushsub:${sub.id}`, sub);
+  }
+
+  async listPushSubscriptions(): Promise<PushSubscriptionRecord[]> {
+    return [...(await this.storage.list<PushSubscriptionRecord>({ prefix: "pushsub:" })).values()];
+  }
+
+  async deletePushSubscription(id: string): Promise<boolean> {
+    return this.storage.delete(`pushsub:${id}`);
+  }
+
+  async deleteAllPushSubscriptions(): Promise<number> {
+    const all = await this.storage.list({ prefix: "pushsub:" });
+    for (const k of all.keys()) await this.storage.delete(k);
+    return all.size;
+  }
+
+  /**
+   * Records a GitHub OIDC token's `jti` (by hash) until shortly after it expires: true the first time, false on any
+   * replay. So each notification needs its own token. Atomic: one Durable Object request, no outside call.
+   */
+  async useNotifyToken(jtiHash: string, expS: number): Promise<boolean> {
+    const key = `njti:${jtiHash}`;
+    if ((await this.getTemp<true>(key)) !== undefined) return false;
+    await this.putTemp(key, true, Math.max(120, Math.min(7200, expS - this.sec() + 120)));
+    return true;
   }
 
   // ---- passkeys ------------------------------------------------------------------------------------------
@@ -733,6 +785,11 @@ const OPS = [
   "createShareLink",
   "getShareLink",
   "takeShareLink",
+  "putPushSubscription",
+  "listPushSubscriptions",
+  "deletePushSubscription",
+  "deleteAllPushSubscriptions",
+  "useNotifyToken",
   "listPasskeys",
   "registrationOpen",
   "addFirstPasskey",

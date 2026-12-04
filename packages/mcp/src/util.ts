@@ -16,7 +16,7 @@ export interface Deps {
 
 /** The only fields a log line may carry (ADR-0021 §9): no free text, so no token or tool text can slip in. */
 export interface LogEntry {
-  event: "tool" | "oauth" | "admin" | "mcp" | "setup" | "ship" | "share" | "unhandled";
+  event: "tool" | "oauth" | "admin" | "mcp" | "setup" | "ship" | "share" | "push" | "notify" | "unhandled";
   step?: string;
   tool?: string;
   repo?: string;
@@ -109,9 +109,18 @@ export function getCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
-/** The client's IP as Cloudflare reports it, for rate-limit buckets. */
+/**
+ * The rate-limit bucket of a request with no `cf-connecting-ip`. Cloudflare's edge sets that header on every request
+ * that reaches this Worker through it (a client can't set or remove it), so the only callers without one are Workers
+ * reaching this one over a service binding, whose headers are their own: today only the G.Host app's Worker (behind
+ * Cloudflare Access, owner only). All of the app's calls then share this one bucket, never an edge client's, and the
+ * per-IP limits (`push` 20 and `token` failures 60 per 10 minutes) are sized for one owner's devices (ADR-0031 §8).
+ */
+export const SERVICE_BINDING_BUCKET = "service-binding";
+
+/** The client's IP as Cloudflare reports it, for rate-limit buckets; a service-binding caller gets its own bucket. */
 export function clientIp(req: Request): string {
-  return req.headers.get("cf-connecting-ip") ?? "unknown";
+  return req.headers.get("cf-connecting-ip") ?? SERVICE_BINDING_BUCKET;
 }
 
 /** Reads a request body with a byte cap, so a huge body can't exhaust the isolate. */

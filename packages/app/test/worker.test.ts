@@ -101,7 +101,8 @@ describe("writes need the app's own origin", () => {
     expect((await h.fetch("/api/tool")).status).toBe(405);
     expect((await h.fetch("/api/connect")).status).toBe(405);
     expect((await h.fetch("/", { method: "POST", headers: SAME_ORIGIN, body: "{}" })).status).toBe(405);
-    expect((await h.fetch("/api/push/subscribe", { method: "POST", headers: SAME_ORIGIN, body: "{}" })).status).toBe(404);
+    expect((await h.fetch("/api/push/subscribe")).status).toBe(405);
+    expect((await h.fetch("/api/push/unknown", { method: "POST", headers: SAME_ORIGIN, body: "{}" })).status).toBe(404);
   });
 });
 
