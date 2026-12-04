@@ -18,6 +18,9 @@ on:
       - packages/access-guard/**
       - skills/ghost/**
       - pnpm-lock.yaml
+      - package.json
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
       - .github/workflows/ghost-image.yml
   workflow_dispatch:
 
