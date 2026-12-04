@@ -154,6 +154,12 @@ function related(doc: MiniDocument, item: Item, number: number, label: string, c
   return b;
 }
 
+const GATE_CHIP: Record<"waiting" | "in-progress" | "refused", Chip> = {
+  waiting: { label: "Waiting for your ship", tone: "calm" },
+  "in-progress": { label: "Shipping", tone: "calm" },
+  refused: { label: "Ship refused", tone: "warn" },
+};
+
 const VERDICT_TEXT = { pass: "Passed", changes: "Changes asked", escalate: "Escalated to you" } as const;
 
 function reviewChip(item: Item): Chip | null {
@@ -269,9 +275,16 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
   }
   if (item.latestRun) fact(doc, dl, "Spent", `$${item.latestRun.costUsd.toFixed(2)} (${item.latestRun.role})`);
   if (item.pr?.mergeable === false) fact(doc, dl, "Merge", chip(doc, { label: "Conflict", tone: "warn" }));
-  // The factory's ship gate (the merge App's check) is ship state, not CI: it waits for the owner until they ship.
-  if (item.pr && !item.pr.merged && item.state === "open" && item.pr.ci.gate === "waiting") fact(doc, dl, "Ship", chip(doc, { label: "Waiting for your ship", tone: "calm" }));
+  // The factory's ship gate (the merge App's check) is ship state, not CI.
+  const gate = item.pr && !item.pr.merged && item.state === "open" ? item.pr.ci.gate : null;
+  if (gate && gate !== "passed") fact(doc, dl, "Ship", chip(doc, GATE_CHIP[gate]));
   root.append(dl);
+  // Why the ship was refused: the merge App's words, in a bot box like any other text the owner didn't write.
+  if (gate === "refused" && item.pr?.ci.gateReason) {
+    const why = textBlock(doc, item.pr.ci.gateReason);
+    why.className += " gate-reason";
+    root.append(why);
+  }
 
   // The actions: one primary, the rest secondary.
   const { primary, others } = itemActions(item);

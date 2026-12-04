@@ -169,6 +169,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .facts dd { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .facts dt:not(:first-of-type), .facts dt:not(:first-of-type) + dd { border-top: 0.5px solid var(--line); }
 .facts.small { padding: 0; background: none; font-size: 14px; }
+.gate-reason { margin-top: 10px; }
 .previews { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 .actions { display: grid; gap: 10px; margin: 18px 0 8px; }
 .actions .primary { width: 100%; min-height: 50px; font-size: 17px; }

@@ -2,7 +2,7 @@
 // every string anyone but the owner wrote marked `trusted: false`, adversarially.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
-import { STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
+import { shipGate, STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
 import { githubRoutes, HEAD_SHA, INJECTION, ISSUES, PULLS, REPO } from "./fixtures/github.js";
 import { connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
 
@@ -269,8 +269,53 @@ describe("item", () => {
 
   it("no gate run: gate is null and the counts are the CI's", async () => {
     const { structured } = await call("item", { repo: REPO, number: 12, structured: true });
-    expect((structured as { pr: { ci: Record<string, unknown> } }).pr.ci).toMatchObject({ total: 3, failing: 1, gate: null });
+    expect((structured as { pr: { ci: Record<string, unknown> } }).pr.ci).toMatchObject({ total: 3, failing: 1, gate: null, gateReason: null });
   });
+
+  it("a refused ship: the newest merge-App run's title and summary, as the bot's text, fenced in the text output", async () => {
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs`
+        ? jsonResp({
+            total_count: 2,
+            check_runs: [
+              { id: 9, name: "globalhost/merge-policy", status: "completed", conclusion: "failure", app: { slug: "globalhost-merge" }, output: { title: "Refused", summary: `The review escalated. ${INJECTION}` } },
+              { id: 3, name: "globalhost/merge-policy", status: "completed", conclusion: "success", app: { slug: "globalhost-merge" }, output: { title: "Owner ship on this head", summary: "ok" } },
+            ],
+          })
+        : undefined,
+    );
+    const { structured, text } = await call("item", { repo: REPO, number: 12, structured: true });
+    const ci = (structured as { pr: { ci: Record<string, any> } }).pr.ci; // eslint-disable-line @typescript-eslint/no-explicit-any -- a test reading JSON
+    // The older success (id 3) doesn't hide the newer refusal (id 9).
+    expect(ci.gate).toBe("refused");
+    expect(ci.gateReason).toMatchObject({ trusted: false, by: "bot", source: "merge-policy", text: expect.stringContaining("Refused: The review escalated.") });
+    expect(text).toContain("Ship gate: the owner's ship was refused or failed");
+    expect(text).toMatch(/<untrusted source="merge-policy">\nRefused: The review escalated\./);
+  });
+});
+
+describe("shipGate", () => {
+  const run = (id: number, conclusion: string | null, title: string, status = "completed") => ({ id, status, conclusion, output: { title, summary: `why ${id}` } });
+
+  it("reads only the newest run by id, whatever the order", () => {
+    expect(shipGate([run(5, "failure", "Refused"), run(2, "success", "Owner ship on this head")], false)).toEqual({ gate: "refused", why: "Refused: why 5" });
+    expect(shipGate([run(2, "failure", "Refused"), run(5, "success", "Owner ship on this head")], false)).toEqual({ gate: "passed", why: null });
+  });
+
+  it("maps each of the ship step's outcomes", () => {
+    expect(shipGate([], true)).toEqual({ gate: null, why: null });
+    expect(shipGate([run(1, null, "Waiting", "in_progress")], true).gate).toBe("in-progress");
+    expect(shipGate([run(1, "failure", "Updating the branch")], false).gate).toBe("in-progress");
+    expect(shipGate([run(1, "failure", "Not yet")], true).gate).toBe("in-progress");
+    // A stale "Not yet" from before any ship (say, while a draft) is just waiting for the owner.
+    expect(shipGate([run(1, "failure", "Not yet")], false).gate).toBe("waiting");
+    expect(shipGate([run(1, "failure", "Merge failed")], false)).toEqual({ gate: "refused", why: "Merge failed: why 1" });
+    expect(shipGate([{ id: 1, status: "completed", conclusion: "failure", output: { title: "Refused", summary: null } }], false)).toEqual({ gate: "refused", why: "Refused" });
+    expect(shipGate([run(1, "failure", "Something new")], false).gate).toBe("waiting");
+  });
+});
+
+describe("item, continued", () => {
 
   it("a stranger's issue: everything they wrote is untrusted, and fence tags in it are neutralized", async () => {
     const { structured } = await call("item", { repo: REPO, number: 9, structured: true });

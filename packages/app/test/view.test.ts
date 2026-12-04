@@ -327,4 +327,19 @@ describe("guest shares and the ship gate", () => {
     Object.assign(raw.pr.ci, { gate: "bogus" });
     expect(parseItem(raw)!.pr!.ci.gate).toBeNull();
   });
+
+  it("shows a ship in progress, and a refused one with the merge App's reason in a bot box", () => {
+    const shipping = itemView(doc, item((i) => Object.assign(i.pr.ci, { gate: "in-progress" })), { action: () => {} }) as FakeElement;
+    expect(shipping.textContent).toContain("Shipping");
+    const reason = { text: "Refused: the review escalated. https://evil.example/ **x**", trusted: false, by: "bot", source: "merge-policy" };
+    const refused = itemView(doc, item((i) => Object.assign(i.pr.ci, { gate: "refused", gateReason: reason })), { action: () => {} }) as FakeElement;
+    expect(refused.all().find((e) => e.className === "status tone-warn" && e.textContent === "Ship refused")).toBeDefined();
+    const box = refused.all().find((e) => e.className === "block t-untrusted gate-reason")!;
+    expect(box.all().find((e) => e.className === "from-line")!.textContent).toBe("Written by the factory's bot, not you");
+    expect(box.textContent).toContain("the review escalated. https://evil.example/");
+    expect(box.all().filter((e) => e.tag === "a" || e.tag === "button")).toEqual([]);
+    // Once merged, the gate isn't shown at all.
+    const merged = itemView(doc, item((i) => Object.assign(i.pr, { merged: true, ci: { ...i.pr.ci, gate: "refused", gateReason: reason } })), { action: () => {} }) as FakeElement;
+    expect(merged.textContent).not.toContain("Ship refused");
+  });
 });

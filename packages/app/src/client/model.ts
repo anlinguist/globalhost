@@ -64,10 +64,10 @@ export interface ItemPr {
   shares: string[];
   /**
    * CI on the head, without the factory's own ship gate (the merge App's `globalhost/merge-policy` and
-   * `globalhost/merge-decision`): `gate` is that gate, `waiting` until the owner ships this head; null from a server
-   * that doesn't report it, or when it hasn't run.
+   * `globalhost/merge-decision`): `gate` is that gate (from its newest run), and `gateReason` the merge App's words
+   * when it refused (the bot's text, shown as such); null from a server that doesn't report it, or when it hasn't run.
    */
-  ci: { total: number; passed: number; failing: number; pending: number; failingNames: Text | null; gate: "waiting" | "passed" | null };
+  ci: { total: number; passed: number; failing: number; pending: number; failingNames: Text | null; gate: ShipGate | null; gateReason: Text | null };
   review: (Review & { body: Text }) | null;
 }
 
@@ -185,6 +185,10 @@ export function parseInbox(v: unknown): Inbox | null {
   });
 }
 
+/** The ship gate's states, as `item` reports them (packages/mcp tools.ts shipGate). */
+export const SHIP_GATES = ["waiting", "in-progress", "refused", "passed"] as const;
+export type ShipGate = (typeof SHIP_GATES)[number];
+
 export function parseItem(v: unknown): Item | null {
   return parse(() => {
     const o = obj(v);
@@ -202,7 +206,7 @@ export function parseItem(v: unknown): Item | null {
         mergeable: nullable(p.mergeable, bool),
         previews: arr(p.previews ?? [], 20).map((u) => str(u, 300)),
         shares: arr(p.shares ?? [], 60).map((s) => str(s, 600)),
-        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), gate: ci.gate === "waiting" || ci.gate === "passed" ? ci.gate : null },
+        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
         review: nullable(p.review, (r) => ({ ...review(r), body: text(obj(r).body, 8000) })),
       };
     });
