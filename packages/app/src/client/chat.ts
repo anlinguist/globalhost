@@ -23,6 +23,7 @@ import {
   confirmKindOf,
   ERROR_TEXT,
   errorAction,
+  FILES_ONLY_MESSAGE,
   nearBottom,
   serialRunner,
   SUGGESTIONS,
@@ -247,16 +248,26 @@ function toolBox(call: string, name: string): { box: HTMLDetailsElement; label: 
   return made;
 }
 
+function warningNote(text: string): HTMLElement {
+  const p = el("p", "chat-warning");
+  p.setAttribute("role", "note");
+  p.append(el("strong", undefined, "Heads up. "), document.createTextNode(text));
+  return p;
+}
+
 function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): HTMLElement {
   const card = el("section", "chat-card chat-confirm");
   card.setAttribute("aria-label", "Confirm an action");
   const what = el("p", "chat-card-lead", e.summary);
   const foot = el("div", "chat-card-actions");
+  // The backend's caution (attachments in a conversation that writes to a public repo), above the details.
+  const warn = e.warning ? [warningNote(e.warning)] : [];
   if (!live) {
-    // A saved card: what was asked, never a button. Its action no longer exists in the backend.
+    // A saved card: what was asked, never a button. A pending action doesn't survive in the backend.
     card.classList.add("answered");
-    foot.append(el("p", "chat-card-done muted", "Expired. Ask Ghost again if it's still needed."));
-    card.append(what, asNode(argList(mdoc, e.tool, e.args)), foot);
+    const outcome = e.state === "approved" ? "Confirmed" : e.state === "declined" ? "Cancelled" : "Expired. Ask Ghost again if it's still needed.";
+    foot.append(el("p", "chat-card-done muted", outcome));
+    card.append(what, ...warn, asNode(argList(mdoc, e.tool, e.args)), foot);
     return card;
   }
   const settle = (approve: boolean) => {
@@ -277,7 +288,7 @@ function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): H
   const yes = button("Confirm", () => settle(true));
   const no = button("Cancel", () => settle(false), "btn quiet");
   foot.append(no, yes);
-  card.append(what, asNode(argList(mdoc, e.tool, e.args)), foot);
+  card.append(what, ...warn, asNode(argList(mdoc, e.tool, e.args)), foot);
   awaiting = true;
   refreshComposer();
   return card;
@@ -465,7 +476,8 @@ function submit(): void {
   jump.hidden = true;
   toBottom(true);
   const ids = files.map((f) => f.meta!.id);
-  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text, ...(ids.length ? { attachments: ids } : {}) });
+  // The backend needs some text; files sent on their own go with a short default line.
+  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) });
 }
 
 // ---- conversations: new, open a saved one ------------------------------------------------------------------------------

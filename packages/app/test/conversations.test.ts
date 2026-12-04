@@ -1,11 +1,10 @@
 // Ghost's saved conversations and attachments (ADR-0024, ADR-0030 amendment 2026-12-04 "Chat home, history,
-// attachments"): the composer's file rules, the parsers for the backend's answers, and the Worker's proxy for the new
-// endpoints, adversarial inputs included. Fixtures stand in for the backend.
+// attachments"): the composer's file rules and the parsers for the backend's answers, adversarial inputs included.
+// The proxy's routes are in ghost-proxy-files.test.ts; the client against the real backend in backend-contract.test.ts.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ACCEPT, checkFiles, filenameHeader, formatSize, LIMIT, MAX_PER_MESSAGE, shortName, typeOf } from "../src/client/attachments.js";
 import { ERROR_TEXT, errorAction, historySections, parseAttachment, parseConversation, parseConversationList, type HistoryItem } from "../src/client/chat-model.js";
-import { SAME_ORIGIN, makeHarness } from "./helpers.js";
 
 const MB = 1024 * 1024;
 const f = (name: string, type: string, size = 1000) => ({ name, type, size });
@@ -73,7 +72,9 @@ describe("which files the composer takes", () => {
     expect(filenameHeader("a\r\nX-Evil: 1")).toBe("aX-Evil%3A%201");
     expect(filenameHeader("café 👻.md")).toBe("caf%C3%A9%20%F0%9F%91%BB.md");
     expect(filenameHeader("")).toBe("file");
-    expect(decodeURIComponent(filenameHeader("x".repeat(500)))).toHaveLength(200);
+    expect(decodeURIComponent(filenameHeader("x".repeat(500)))).toHaveLength(100);
+    // Within the proxy's 1024 printable-ASCII limit even when every character encodes long.
+    expect(filenameHeader("👻".repeat(300))).toMatch(/^[\x20-\x7e]{1,1024}$/);
   });
 });
 
@@ -103,13 +104,17 @@ describe("the backend's answers", () => {
       updatedAt: 1764800000000,
       items: [
         { type: "owner", text: "What's this?", attachments: [{ id: "a1", name: "shot.png", type: "image/png", size: 1200 }, { id: "a2", name: "x.svg", type: "image/svg+xml", size: 10 }, { id: "../a3", name: "y.png", type: "image/png", size: 1 }] },
-        { type: "user", text: "alias" },
+        { type: "user", text: "not a stored shape" },
         { type: "text", text: "A screenshot." },
         { type: "script", src: "x" },
-        { type: "confirm", action: "a1", tool: "ship", summary: "Ship #61", args: { repo: "o/r", pr: 61 } },
+        { type: "confirm", action: "a1", tool: "ship", summary: "Ship #61", args: { repo: "o/r", pr: 61 }, state: "approved" },
+        { type: "confirm", action: "a2", tool: "file_idea", summary: "File an idea. Careful: public.", warning: "Careful: public.", args: {}, state: "toString" },
       ],
     });
-    expect(c!.items.map((i) => i.type)).toEqual(["owner", "owner", "text", "confirm"]);
+    expect(c!.items.map((i) => i.type)).toEqual(["owner", "text", "confirm", "confirm"]);
+    // The warning is shown once, on its own: the copy the backend appends to the summary comes off. Unknown states drop.
+    expect(c!.items[2]).toMatchObject({ state: "approved" });
+    expect(c!.items[3]).toEqual({ type: "confirm", action: "a2", tool: "file_idea", summary: "File an idea", warning: "Careful: public.", args: {} });
     expect((c!.items[0] as Extract<HistoryItem, { type: "owner" }>).attachments).toEqual([{ id: "a1", name: "shot.png", type: "image/png", size: 1200 }]);
     expect(parseConversation({ id: "c1", items: "x" })).toBeNull();
     expect(parseConversation({ id: "a/b", items: [] })).toBeNull();
@@ -171,104 +176,3 @@ describe("the client's own requests", () => {
   });
 });
 
-const BACKEND = "https://globalhost-ghost-abc123-uc.a.run.app";
-
-async function withBackend(answer: (url: string, init: RequestInit) => Response) {
-  const h = await makeHarness({ GHOST_CHAT: "on", GHOST_BACKEND_URL: BACKEND });
-  const calls: { url: string; init: RequestInit }[] = [];
-  const certs = h.deps.fetch;
-  h.deps.fetch = async (input, init) => {
-    if (input.startsWith(BACKEND)) {
-      calls.push({ url: input, init });
-      return answer(input, init);
-    }
-    return certs(input, init);
-  };
-  return { h, calls };
-}
-
-describe("the proxy's conversation and attachment paths", () => {
-  it("lists, reads and deletes conversations, with only the methods each takes", async () => {
-    const { h, calls } = await withBackend((url, init) => (init.method === "DELETE" ? new Response(null, { status: 204 }) : new Response('{"conversations":[]}', { headers: { "content-type": "application/json" } })));
-    expect((await h.fetch("/api/ghost/conversations")).status).toBe(200);
-    expect((await h.fetch("/api/ghost/conversations/c_1-x")).status).toBe(200);
-    const del = await h.fetch("/api/ghost/conversations/c_1-x", { method: "DELETE", headers: SAME_ORIGIN });
-    expect(del.status).toBe(204);
-    expect(await del.text()).toBe("");
-    expect(calls.map((c) => [c.init.method, c.url])).toEqual([
-      ["GET", `${BACKEND}/api/ghost/conversations`],
-      ["GET", `${BACKEND}/api/ghost/conversations/c_1-x`],
-      ["DELETE", `${BACKEND}/api/ghost/conversations/c_1-x`],
-    ]);
-    expect((await h.fetch("/api/ghost/conversations", { method: "DELETE", headers: SAME_ORIGIN })).status).toBe(405);
-    expect((await h.fetch("/api/ghost/chat", { method: "DELETE", headers: SAME_ORIGIN })).status).toBe(405);
-    expect((await h.fetch("/api/ghost/attachments/a1", { method: "DELETE", headers: SAME_ORIGIN })).status).toBe(405);
-    expect((await h.fetch("/api/ghost/conversations/c1", { method: "PUT", headers: SAME_ORIGIN, body: "{}" })).status).toBe(405);
-    for (const bad of ["/api/ghost/conversations/a.b", "/api/ghost/conversations/..%2Fsession", "/api/ghost/conversations/" + "x".repeat(65), "/api/ghost/other/abc1"]) {
-      expect((await h.fetch(bad)).status, bad).toBe(404);
-    }
-    expect(calls).toHaveLength(3);
-  });
-
-  it("forwards an upload of an allowed type and name, and its X-Filename, up to 10 MB", async () => {
-    const { h, calls } = await withBackend(() => new Response('{"id":"a1","name":"shot.png","type":"image/png","size":4}', { status: 200, headers: { "content-type": "application/json" } }));
-    const r = await h.fetch("/api/ghost/attachments", { method: "POST", headers: { ...SAME_ORIGIN, "content-type": "image/png", "x-filename": "Screenshot%202026.png" }, body: new Uint8Array([1, 2, 3, 4]) });
-    expect(r.status).toBe(200);
-    const sent = new Headers(calls[0]!.init.headers);
-    expect(sent.get("content-type")).toBe("image/png");
-    expect(sent.get("x-filename")).toBe("Screenshot%202026.png");
-    expect(new Uint8Array(calls[0]!.init.body as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3, 4]));
-    // A big file passes the JSON cap but not the attachment cap.
-    const ok = await h.fetch("/api/ghost/attachments", { method: "POST", headers: { ...SAME_ORIGIN, "content-type": "application/pdf", "x-filename": "a.pdf" }, body: new Uint8Array(200_000) });
-    expect(ok.status).toBe(200);
-    const big = await h.fetch("/api/ghost/attachments", { method: "POST", headers: { ...SAME_ORIGIN, "content-type": "application/pdf", "x-filename": "a.pdf" }, body: new Uint8Array(10 * MB + 1) });
-    expect(big.status).toBe(413);
-    expect(calls).toHaveLength(2);
-  });
-
-  it("refuses an upload of another type or with a bad name, before calling the backend", async () => {
-    const { h, calls } = await withBackend(() => new Response("{}"));
-    for (const [type, name] of [
-      ["image/svg+xml", "a.svg"],
-      ["text/html", "a.html"],
-      ["application/octet-stream", "a.bin"],
-      ["image/png", ""],
-      ["image/png", "a b.png"],
-      ["image/png", "a\".png"],
-      ["image/png", "x".repeat(801)],
-    ]) {
-      const r = await h.fetch("/api/ghost/attachments", { method: "POST", headers: { ...SAME_ORIGIN, "content-type": type!, ...(name ? { "x-filename": name } : {}) }, body: "x" });
-      expect(r.status, `${type} ${name}`).toBe(415);
-    }
-    // JSON posts elsewhere keep the 32 KB cap and never carry X-Filename on.
-    const chat = await h.fetch("/api/ghost/chat", { method: "POST", headers: { ...SAME_ORIGIN, "x-filename": "a.png" }, body: JSON.stringify({ message: "hi" }) });
-    expect(chat.status).toBe(200);
-    expect(new Headers(calls[0]!.init.headers).get("x-filename")).toBeNull();
-    expect((await h.fetch("/api/ghost/chat", { method: "POST", headers: SAME_ORIGIN, body: "x".repeat(40_000) })).status).toBe(413);
-    expect(calls).toHaveLength(1);
-  });
-
-  it("serves an attachment's bytes inline only as an image; other types download; anything else is refused", async () => {
-    const answers: Record<string, Response> = {};
-    const { h } = await withBackend((url) => answers[url.slice(url.lastIndexOf("/") + 1)]!);
-    answers.img = new Response(new Uint8Array([137, 80]), { headers: { "content-type": "image/png", "content-length": "2" } });
-    answers.pdf = new Response("%PDF", { headers: { "content-type": "application/pdf; name=x" } });
-    answers.html = new Response("<script>alert(1)</script>", { headers: { "content-type": "text/html" } });
-    answers.svg = new Response("<svg onload=alert(1)>", { headers: { "content-type": "image/svg+xml" } });
-    answers.gone = new Response("{}", { status: 404, headers: { "content-type": "text/html" } });
-    const img = await h.fetch("/api/ghost/attachments/img");
-    expect([img.status, img.headers.get("content-type"), img.headers.get("content-disposition"), img.headers.get("content-length")]).toEqual([200, "image/png", null, "2"]);
-    expect(img.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(img.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(img.headers.get("cache-control")).toBe("no-store");
-    const pdf = await h.fetch("/api/ghost/attachments/pdf");
-    expect([pdf.headers.get("content-type"), pdf.headers.get("content-disposition")]).toEqual(["application/pdf", "attachment"]);
-    for (const bad of ["html", "svg"]) {
-      const r = await h.fetch(`/api/ghost/attachments/${bad}`);
-      expect(r.status, bad).toBe(502);
-      expect(await r.text()).not.toContain("alert");
-    }
-    const gone = await h.fetch("/api/ghost/attachments/gone");
-    expect([gone.status, gone.headers.get("content-type")]).toEqual([404, null]);
-  });
-});

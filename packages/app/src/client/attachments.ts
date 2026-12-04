@@ -115,6 +115,6 @@ export function checkFiles<T extends Candidate>(files: readonly T[], alreadyAtta
 
 /** The name sent in X-Filename: URI-encoded UTF-8 (a header carries bytes only), at most 200 characters before encoding. */
 export function filenameHeader(name: string): string {
-  const clean = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}/\\]/gu, "").trim().slice(0, 200) || "file";
+  const clean = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}/\\]/gu, "").trim().slice(0, 100) || "file";
   return encodeURIComponent(clean);
 }

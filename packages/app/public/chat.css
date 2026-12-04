@@ -108,6 +108,8 @@ html.chat-mode main.screen {
 .chat-card-lead { font-size: 17px; font-weight: 600; letter-spacing: -0.005em; }
 .chat-confirm { box-shadow: 0 0 0 1.5px var(--primary); }
 .chat-confirm.answered { box-shadow: 0 0 0 0.5px var(--line); }
+.chat-warning { margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, var(--surface)); color: var(--text); font-size: 15px; line-height: 1.45; }
+.chat-warning strong { color: var(--warn); font-weight: 650; }
 .chat-args { display: grid; grid-template-columns: auto 1fr; margin: 0; font-size: 15px; }
 .chat-args dt, .chat-args dd { margin: 0; padding: 8px 0; border-top: 0.5px solid var(--line); }
 .chat-args dt:first-of-type, .chat-args dt:first-of-type + dd { border-top: 0; padding-top: 0; }
@@ -174,7 +176,7 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
   background: transparent; color: var(--text); resize: none; font-size: 17px; line-height: var(--line-h); overflow-y: auto;
 }
 .chat-input:focus-visible { outline: none; }
-.chat-input::placeholder { color: var(--placeholder); }
+.chat-input::placeholder { color: var(--placeholder); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-add, .chat-send {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: var(--btn); height: var(--btn); margin: 0; padding: 0; border: 0; border-radius: 50%; cursor: pointer;

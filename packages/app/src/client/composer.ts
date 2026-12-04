@@ -35,6 +35,8 @@ const UPLOAD_TEXT: Record<string, string> = {
   offline: "You're offline.",
   too_large: "Too large for Ghost.",
   refused: "Ghost refused this file.",
+  pdf_too_many_pages: "PDFs can be up to 30 pages.",
+  pdf_pages_unknown: "Ghost couldn't count this PDF's pages.",
   error: "Upload failed.",
 };
 
@@ -164,7 +166,7 @@ export class Composer {
     this.send.setAttribute("aria-label", busy ? "Stop" : "Send");
     this.send.classList.toggle("stop", busy);
     this.send.disabled = busy ? false : !canSend;
-    this.input.placeholder = awaiting ? "Confirm or cancel the action above first" : "Message Ghost";
+    this.input.placeholder = awaiting ? "Answer the card above first" : "Message Ghost";
   }
 
   grow(): void {

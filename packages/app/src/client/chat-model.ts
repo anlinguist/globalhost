@@ -8,7 +8,7 @@ export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "tool"; call: string; name: string }
   | { type: "tool_result"; call: string; name: string; text: string; isError: boolean }
-  | { type: "confirm"; action: string; tool: string; summary: string; args: Record<string, unknown> }
+  | { type: "confirm"; action: string; tool: string; summary: string; args: Record<string, unknown>; warning?: string; state?: ConfirmState }
   | { type: "memory"; id: string; repo: string; before: string[]; after: string[] }
   | { type: "notice"; code: string; text: string }
   | { type: "done"; stop: string; sessionUsd: number; todayUsd: number | null; limitUsd: number }
@@ -20,6 +20,13 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const id = (x: unknown): x is string => typeof x === "string" && ID.test(x);
 const strings = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 50 && x.every((s) => str(s, 400));
 const money = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 10_000;
+
+/** What a message with files and no text says to the model (the backend refuses an empty message). */
+export const FILES_ONLY_MESSAGE = "Here are some files.";
+
+/** A saved confirm card's outcome (history only). */
+const CONFIRM_STATES = ["pending", "approved", "declined", "expired"] as const;
+export type ConfirmState = (typeof CONFIRM_STATES)[number];
 
 /** One event, or null when it isn't one this screen knows (ignored). */
 export function parseChatEvent(v: unknown): ChatEvent | null {
@@ -33,8 +40,14 @@ export function parseChatEvent(v: unknown): ChatEvent | null {
       return id(v.call) && str(v.name, 40) ? { type: "tool", call: v.call, name: v.name } : null;
     case "tool_result":
       return id(v.call) && str(v.name, 40) && str(v.text, 300_000) && typeof v.isError === "boolean" ? { type: "tool_result", call: v.call, name: v.name, text: v.text, isError: v.isError } : null;
-    case "confirm":
-      return id(v.action) && str(v.tool, 40) && str(v.summary, 400) && isObject(v.args) ? { type: "confirm", action: v.action, tool: v.tool, summary: v.summary, args: v.args } : null;
+    case "confirm": {
+      // The backend appends the warning to the summary too (". <warning>"); the card shows it once, on its own.
+      if (!id(v.action) || !str(v.tool, 40) || !str(v.summary, 1000) || !isObject(v.args)) return null;
+      const warning = str(v.warning, 300) && v.warning.trim() ? v.warning : undefined;
+      const summary = warning && v.summary.endsWith(`. ${warning}`) ? v.summary.slice(0, -(warning.length + 2)) : v.summary;
+      const state = typeof v.state === "string" && (CONFIRM_STATES as readonly string[]).includes(v.state) ? (v.state as ConfirmState) : undefined;
+      return { type: "confirm", action: v.action, tool: v.tool, summary, args: v.args, ...(warning ? { warning } : {}), ...(state ? { state } : {}) };
+    }
     case "memory":
       return id(v.id) && str(v.repo, 200) && strings(v.before) && strings(v.after) ? { type: "memory", id: v.id, repo: v.repo, before: v.before, after: v.after } : null;
     case "notice":
@@ -255,7 +268,7 @@ export function parseConversationList(v: unknown): ConversationSummary[] | null 
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** An owner message: `owner` (or `user`), its text, and the attachments it carried (any malformed one is dropped). */
+/** An owner message as stored (`{type:"owner", text, attachments, at}`): any malformed attachment is dropped. */
 function parseOwner(v: Record<string, unknown>): HistoryItem | null {
   if (!str(v.text, 100_000)) return null;
   const attachments = Array.isArray(v.attachments) ? v.attachments.slice(0, 10).map(parseAttachment).filter((a): a is AttachmentMeta => a !== null) : [];
@@ -266,7 +279,7 @@ export function parseConversation(v: unknown): Conversation | null {
   if (!isObject(v) || !id(v.id) || !Array.isArray(v.items)) return null;
   const items: HistoryItem[] = [];
   for (const raw of v.items.slice(0, 2000)) {
-    const item = isObject(raw) && (raw.type === "owner" || raw.type === "user") ? parseOwner(raw) : parseChatEvent(raw);
+    const item = isObject(raw) && raw.type === "owner" ? parseOwner(raw) : parseChatEvent(raw);
     if (item) items.push(item);
   }
   return { id: v.id, title: str(v.title, 200) && v.title.trim() ? v.title : "Untitled chat", updatedAt: time(v.updatedAt) ?? 0, items };

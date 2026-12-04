@@ -75,7 +75,7 @@ export async function deleteConversation(id: string): Promise<"ok" | "busy" | "f
 /** Where an uploaded attachment's bytes are: same origin, for an image's thumbnail. */
 export const attachmentUrl = (id: string): string | null => (ID.test(id) ? `/api/ghost/attachments/${id}` : null);
 
-export type UploadResult = { ok: true; meta: AttachmentMeta } | { ok: false; error: "offline" | "too_large" | "refused" | "aborted" | "error" };
+export type UploadResult = { ok: true; meta: AttachmentMeta } | { ok: false; error: "offline" | "too_large" | "refused" | "pdf_too_many_pages" | "pdf_pages_unknown" | "aborted" | "error" };
 
 export interface Upload {
   done: Promise<UploadResult>;
@@ -100,13 +100,17 @@ export function uploadAttachment(file: Blob, name: string, type: string, onProgr
     xhr.addEventListener("load", () => {
       if (xhr.status === 413) return resolve({ ok: false, error: "too_large" });
       if (xhr.status === 400 || xhr.status === 415 || xhr.status === 403) return resolve({ ok: false, error: "refused" });
-      if (xhr.status < 200 || xhr.status >= 300) return resolve({ ok: false, error: "error" });
       let body: unknown;
       try {
         body = JSON.parse(xhr.responseText);
       } catch {
         body = null;
       }
+      if (xhr.status === 422) {
+        const code = body && typeof body === "object" ? (body as { error?: unknown }).error : null;
+        return resolve({ ok: false, error: code === "pdf_too_many_pages" ? "pdf_too_many_pages" : code === "pdf_pages_unknown" ? "pdf_pages_unknown" : "refused" });
+      }
+      if (xhr.status < 200 || xhr.status >= 300) return resolve({ ok: false, error: "error" });
       const meta = parseAttachment(body);
       resolve(meta ? { ok: true, meta } : { ok: false, error: "error" });
     });
