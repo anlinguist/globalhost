@@ -122,12 +122,26 @@ export const WEB_APP_RUNNER_GLOBS = [
   "**/.babelrc*",
   "**/.swcrc",
   "**/tsconfig*.json",
+  "**/jsconfig*.json",
+  // Task runners a test script can go through.
+  "**/Makefile",
+  "**/GNUmakefile",
+  "**/makefile",
+  "**/justfile",
+  "**/.justfile",
+  "**/Taskfile.*",
+  "**/turbo.json",
+  "**/.turbo/**",
+  "**/nx.json",
+  "**/project.json",
 ] as const;
 
 /** A token of the test script that names a file: a relative path ending in a script or config extension. */
 const SCRIPT_FILE = /^(?:\.{1,2}\/)*[\w@.-]+(?:\/[\w@.-]+)*\.(?:[cm]?[jt]sx?|sh|bash|json|ya?ml|toml)$/;
 /** A path the script names without a known extension (`-r ./setup`, `--dir src/specs`): a file, a module or a directory. */
 const PLAIN_PATH = /^[\w@./-]+$/;
+/** Commands whose first bare-word argument is a script file in the repo, whatever its extension. */
+const INTERPRETERS = new Set(["node", "sh", "bash", "zsh", "tsx", "ts-node", "python", "python3", "deno", "bun"]);
 /** Test-selection patterns (a quoted `src/**` glob): they pick test files, which are the tests' own. */
 const PATTERN_CHARS = /[*?[\]{}]/;
 
@@ -138,17 +152,37 @@ const PATTERN_CHARS = /[*?[\]{}]/;
  *   everything under it, since it may be a module or a directory;
  * - a path it can't classify (`$ROOT/x`, `~/x`, `%DIR%/x`), or the repo root itself: `**`, every file, so any change
  *   fails closed;
- * - the part itself (`.`), test-selection patterns, flags and bare words (commands, package names) add nothing: the
- *   part's runner config and `node_modules` are pinned already.
+ * - bare words after an interpreter in the same command (`node runner`, `sh run-tests`, `python run.py`): the word,
+ *   the word with any extension, and everything under it, whatever the extension;
+ * - the part itself (`.`), test-selection patterns, flags and other bare words (commands, package names) add nothing:
+ *   the part's runner config and `node_modules` are pinned already.
  * Paths that resolve outside the repo are dropped: no file there is in the tree under test.
  */
 export function scriptFiles(partPath: string, script: string): string[] {
   const out = new Set<string>();
-  for (const raw of script.split(/[\s;&|()<>"'`]+/)) {
-    const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
+  let afterInterpreter = false;
+  // Separators end a command, so an interpreter's argument is looked for within its own command only.
+  const tokens = script.split(/([;&|()]+)/).flatMap((part, i) => (i % 2 === 1 ? [";"] : part.split(/[\s<>"'`]+/)));
+  for (const raw of tokens) {
+    if (raw === ";") {
+      afterInterpreter = false;
+      continue;
+    }
+    const isValue = raw.includes("=");
+    const token = isValue ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
     if (token === "" || token.startsWith("-") || PATTERN_CHARS.test(token)) continue;
+    if (!isValue && INTERPRETERS.has(token.slice(token.lastIndexOf("/") + 1))) {
+      afterInterpreter = true;
+      continue;
+    }
+    // An absolute path (`/usr/bin/env`) is outside the tree under test.
+    if (token.startsWith("/")) continue;
     const pathLike = token.includes("/") || token.startsWith(".");
-    if (!pathLike && !SCRIPT_FILE.test(token)) continue;
+    // The script an interpreter runs: a bare word is a file (any extension) or a directory. Which bare word it is depends
+    // on the interpreter's flags (`node -r setup runner`), so every bare word to the end of the command is pinned: more
+    // than needed at worst, which only fails closed. A flag's `=` value isn't one.
+    const interpreted = afterInterpreter && !pathLike && !isValue;
+    if (!pathLike && !interpreted && !SCRIPT_FILE.test(token)) continue;
     if (!PLAIN_PATH.test(token)) {
       out.add("**");
       continue;
@@ -160,7 +194,7 @@ export function scriptFiles(partPath: string, script: string): string[] {
       if (climbsToRoot(full)) out.add("**");
       continue;
     }
-    if (SCRIPT_FILE.test(token)) out.add(resolved);
+    if (SCRIPT_FILE.test(token) && !interpreted) out.add(resolved);
     else for (const g of [resolved, `${resolved}.*`, `${resolved}/**`]) out.add(g);
   }
   return [...out].sort();

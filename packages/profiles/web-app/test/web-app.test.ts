@@ -252,10 +252,31 @@ describe("tests-first (P2-02)", () => {
   });
 
   it("pins extensionless paths and directories a script names as the path, any extension and everything under it", () => {
-    expect(scriptFiles(".", "node -r ./setup x.js")).toEqual(["setup", "setup.*", "setup/**", "x.js"]);
+    expect(scriptFiles(".", "node -r ./setup x.js")).toEqual(["setup", "setup.*", "setup/**", "x.js", "x.js.*", "x.js/**"]);
     expect(scriptFiles("apps/web", "vitest --dir src/specs --root=../../tools/cfg")).toEqual(["apps/web/src/specs", "apps/web/src/specs.*", "apps/web/src/specs/**", "tools/cfg", "tools/cfg.*", "tools/cfg/**"]);
     // The part itself adds nothing (its runner config is pinned already).
     expect(scriptFiles("apps/web", "vitest --dir . --root ./")).toEqual([]);
+  });
+
+  it("pins a bare word an interpreter runs as the word, any extension and everything under it, in its own command only", () => {
+    expect(scriptFiles(".", "node runner")).toEqual(["runner", "runner.*", "runner/**"]);
+    expect(scriptFiles(".", "sh run-tests")).toEqual(["run-tests", "run-tests.*", "run-tests/**"]);
+    expect(scriptFiles("apps/web", "python3 run.py")).toEqual(["apps/web/run.py", "apps/web/run.py.*", "apps/web/run.py/**"]);
+    expect(scriptFiles(".", "/usr/bin/env bun --smol tests-main")).toEqual(["tests-main", "tests-main.*", "tests-main/**"]);
+    for (const i of ["bash", "tsx", "ts-node", "python", "deno"]) expect(scriptFiles(".", `${i} go`), i).toEqual(["go", "go.*", "go/**"]);
+    // `node -r setup runner`: either word could be the script, so both are pinned.
+    expect(scriptFiles(".", "node -r setup runner")).toEqual(["runner", "runner.*", "runner/**", "setup", "setup.*", "setup/**"]);
+    // A flag's value isn't a script; a later command's words aren't the interpreter's.
+    expect(scriptFiles(".", "node --conditions=dev x.js && vitest run")).toEqual(["x.js", "x.js.*", "x.js/**"]);
+    expect(scriptFiles(".", "vitest run")).toEqual([]);
+  });
+
+  it("pins task-runner config: make, just, Taskfile, turbo, nx, jsconfig", async () => {
+    const d = await detectWebApp(repo({ "package.json": { dependencies: { next: "16" }, scripts: { test: "make test" } }, "pnpm-lock.yaml": "" }), ".");
+    const spec = webAppTestsFirst(part(d))!;
+    for (const p of ["Makefile", "apps/web/GNUmakefile", "justfile", "Taskfile.yml", "turbo.json", ".turbo/cache/x", "nx.json", "apps/web/project.json", "jsconfig.json", "apps/web/jsconfig.base.json"]) {
+      expect(spec.runnerFiles.some((g) => globMatch(g, p)), p).toBe(true);
+    }
   });
 
   it("fails closed (pins every file) for a path it can't classify, or the repo root from a nested part", () => {
