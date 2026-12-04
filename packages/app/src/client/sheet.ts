@@ -17,7 +17,9 @@ export class Sheet {
   private opener: Element | null = null;
   private closing = false;
   private programmatic = false;
-  private drag: { y: number; t: number; dy: number; id: number | null } | null = null;
+  private drag: { y: number; t: number; dy: number; id: number | null; h: number } | null = null;
+  /** Drops .rising if animationend never comes; cleared on the next open so an old timer can't cut a new rise short. */
+  private riseTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     readonly dialog: HTMLDialogElement,
@@ -61,9 +63,10 @@ export class Sheet {
     if (!this.dialog.open) {
       this.opener = document.activeElement;
       this.dialog.scrollTop = 0;
+      clearTimeout(this.riseTimer);
       this.dialog.classList.add("rising");
       this.dialog.addEventListener("animationend", () => this.dialog.classList.remove("rising"), { once: true });
-      setTimeout(() => this.dialog.classList.remove("rising"), 400);
+      this.riseTimer = setTimeout(() => this.dialog.classList.remove("rising"), 400);
       this.dialog.showModal();
       // showModal() focuses the first control (Done), which draws its focus ring on every open. Focus the sheet itself
       // instead: keyboard users still Tab to Done, and nobody sees a ring they didn't ask for.
@@ -107,13 +110,21 @@ export class Sheet {
     this.drag = null;
   }
 
+  /** A drag takes over from the rise: once it starts, nothing may replay the open animation. */
+  private startDrag(y: number, id: number | null): void {
+    clearTimeout(this.riseTimer);
+    this.dialog.classList.remove("rising");
+    this.drag = { y, t: performance.now(), dy: 0, id, h: Math.max(1, this.dialog.offsetHeight) };
+    this.dialog.classList.add("dragging");
+  }
+
   private move(y: number): void {
     if (!this.drag) return;
     // Up past the rest position resists; down follows the finger.
     const dy = y - this.drag.y;
     this.drag.dy = dy;
     this.dialog.style.transform = `translateY(${dy > 0 ? dy : dy / 6}px)`;
-    const h = Math.max(1, this.dialog.offsetHeight);
+    const h = this.drag.h;
     this.dialog.style.setProperty("--sheet-fade", String(Math.max(0, 1 - Math.max(0, dy) / h)));
   }
 
@@ -137,8 +148,7 @@ export class Sheet {
     d.addEventListener("pointerdown", (e) => {
       const t = e.target as Element;
       if (this.closing || !t.closest(".grabber, .sheet-head") || t.closest(INTERACTIVE)) return;
-      this.drag = { y: e.clientY, t: performance.now(), dy: 0, id: e.pointerId };
-      d.classList.add("dragging");
+      this.startDrag(e.clientY, e.pointerId);
       d.setPointerCapture(e.pointerId);
     });
     d.addEventListener("pointermove", (e) => {
@@ -169,8 +179,7 @@ export class Sheet {
         if (armed && !this.drag) {
           if (y - startY < -4 || d.scrollTop > 0) armed = false;
           else if (y - startY > 8) {
-            this.drag = { y: startY, t: performance.now(), dy: 0, id: null };
-            d.classList.add("dragging");
+            this.startDrag(startY, null);
           }
         }
         if (this.drag && this.drag.id === null) {
