@@ -125,6 +125,8 @@ const toolLines = new Map<string, { box: HTMLDetailsElement; label: HTMLElement 
 const working = el("div", "chat-working");
 const jump = el("button", "chat-jump");
 const dropHint = el("div", "drop-hint");
+/** Whether the conversation showing is about one inbox item (its chip is up): there a reply can steer it. */
+let itemBound = false;
 const composer = new Composer({ submit: () => submit(), stop: () => stopTurn(), changed: () => refreshComposer() });
 
 /** Called with true while Ghost is answering, false when done (the header's New chat waits for it). */
@@ -174,7 +176,7 @@ function setBusy(on: boolean): void {
 }
 
 function refreshComposer(): void {
-  composer.setMode(busy, awaiting, canSend(composer.text(), busy, awaiting, composer.state()));
+  composer.setMode(busy, awaiting, canSend(composer.text(), busy, awaiting, composer.state()), itemBound);
 }
 
 function fillComposer(text: string): void {
@@ -579,6 +581,8 @@ export function onSubjectDetails(f: (repo: string, number: number) => void): voi
 function showSubject(s: { repo: string; number: number; label: string } | null): void {
   subjectBar.replaceChildren();
   subjectBar.hidden = !s;
+  itemBound = !!s;
+  refreshComposer();
   if (!s) return;
   const b = el("button", "chat-subject-chip");
   b.type = "button";

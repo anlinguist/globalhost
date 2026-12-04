@@ -13,6 +13,15 @@ describe("ghost role (ADR-0024 §6)", () => {
     expect(def.system).not.toContain("report.json");
     expect((ROLE_IDS as readonly string[]).includes("ghost")).toBe(false);
   });
+
+  it("in an item's conversation, routes an owner reply: a question is answered, a change is a confirmed steer on that item", () => {
+    const def = ghostRoleDefinition();
+    expect(def.system).toContain("in an item's conversation, the chat is the steer");
+    expect(def.system).toContain("A question (what, why, how, should I): answer it, and write nothing.");
+    expect(def.system).toContain("call `steer` on that conversation's item, with the owner's words faithfully summarized");
+    expect(def.system).toContain("If you can't tell which it is, ask one short question instead of steering.");
+    expect(def.system).toContain("targets that item, unless the owner names another");
+  });
 });
 
 describe("role definitions", () => {

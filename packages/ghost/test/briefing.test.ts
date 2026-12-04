@@ -42,7 +42,7 @@ const briefer: Brain = (input) => {
   return [endTurn()];
 };
 
-const OFFERED: BriefAction[] = ["ship", "share", "steer"];
+const OFFERED: BriefAction[] = ["ship", "share"];
 
 const types = (events: ChatEvent[]) => events.map((e) => e.type);
 
@@ -63,6 +63,14 @@ describe("briefing cache key", () => {
 
   it("without a structured copy, keys on the whole text", () => {
     expect(briefKey(undefined, "a", OFFERED)).not.toBe(briefKey(undefined, "b", OFFERED));
+  });
+});
+
+describe("briefing instruction", () => {
+  it("offers no Steer button, and says the owner can just reply to change the work", () => {
+    const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
+    expect(t).not.toMatch(/"steer"/);
+    expect(t).toContain("they can just reply here to change it");
   });
 });
 
@@ -203,7 +211,7 @@ describe("POST /api/ghost/brief → Harness.brief", () => {
 describe("suggest_action", () => {
   it("is a custom tool limited to the briefing buttons' ids", () => {
     const def = toolDefinitions(NO_CONNECTORS).find((t) => t.name === "suggest_action")!;
-    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "steer", "fix_review", "ship", "share", "open_pr"] });
+    expect(def.input_schema.properties.action_id).toMatchObject({ enum: ["plan", "build", "rebuild", "fix_review", "ship", "share", "open_pr"] });
   });
 
   it("can't name an action that wasn't offered, or one that doesn't exist", async () => {

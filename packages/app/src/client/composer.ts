@@ -5,7 +5,7 @@
 // Image previews are blob: URLs of the owner's own files (CSP img-src 'self' blob:); nothing is read into the page as
 // markup, and file names are set as text.
 import { ACCEPT, checkFiles, formatSize, shortName, type AttachmentKind } from "./attachments.js";
-import type { AttachmentMeta, AttachmentState } from "./chat-model.js";
+import { composerPlaceholder, type AttachmentMeta, type AttachmentState } from "./chat-model.js";
 import { uploadAttachment, type Upload, type UploadResult } from "./ghost-api.js";
 import { icon } from "./icons.js";
 
@@ -160,13 +160,14 @@ export class Composer {
     this.fill(text);
   }
 
-  setMode(busy: boolean, awaiting: boolean, canSend: boolean): void {
+  /** `itemBound`: the conversation is about one inbox item, where a reply can steer it. */
+  setMode(busy: boolean, awaiting: boolean, canSend: boolean, itemBound = false): void {
     this.busy = busy;
     this.send.replaceChildren(icon(busy ? "stop" : "up", busy ? 18 : 20));
     this.send.setAttribute("aria-label", busy ? "Stop" : "Send");
     this.send.classList.toggle("stop", busy);
     this.send.disabled = busy ? false : !canSend;
-    this.input.placeholder = awaiting ? "Answer the card above first" : "Message Ghost";
+    this.input.placeholder = composerPlaceholder(awaiting, itemBound);
   }
 
   grow(): void {

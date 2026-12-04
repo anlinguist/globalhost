@@ -4,8 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { offeredFor } from "../../ghost/src/offered.js";
 import { BRIEF_ACTIONS, briefActionLabel, briefActions, fallbackBrief, type BriefActionId } from "../src/client/briefing.js";
-import { parseChatEvent, parseConversation, suggestionOf, type HistoryItem } from "../src/client/chat-model.js";
-import { derive, itemSituation, parseInbox, parseItem, STATE_RULES, type Item } from "../src/client/model.js";
+import { composerPlaceholder, parseChatEvent, parseConversation, suggestionOf, type HistoryItem } from "../src/client/chat-model.js";
+import { derive, itemActions, itemSituation, parseInbox, parseItem, STATE_RULES, type Item } from "../src/client/model.js";
 import { inboxView } from "../src/client/view.js";
 import { doc, type FakeElement } from "./fakedom.js";
 import { HOSTILE_TITLE, SAMPLE_INBOX, SAMPLE_ITEM } from "./sample.js";
@@ -50,32 +50,32 @@ const ROWS: Row[] = [
   ["merged PR", prItem([], PASS, (r) => (r.pr.merged = true)), "merged", []],
   ["closed PR", prItem([], PASS, (r) => (r.state = "closed")), "closed", []],
   ["unknown state", prItem([], PASS, (r) => (r.state = "unknown")), "unknown", []],
-  ["PR with a question for the owner", prItem(["factory:blocked"], PASS), "blocked", ["steer", "ship", "share"]],
-  ["PR in a fix round", prItem(["factory:fix-review"], CHANGES), "fixing", ["share", "steer"]],
-  ["PR shipping", prItem(["factory:ship"], PASS), "shipping", ["share", "steer"]],
-  ["#58: review escalated", prItem(["factory:planned", "factory:in-review"], ESCALATE), "escalated", ["fix_review", "share", "steer"]],
-  ["#58: needs approval, passed, draft", prItem(["needs:owner-approval"], PASS, (r) => (r.pr.draft = true)), "needs-approval", ["ship", "share", "steer"]],
-  ["needs approval, changes asked", prItem(["needs:owner-approval"], CHANGES), "needs-approval", ["fix_review", "share", "steer"]],
-  ["PR run failed", prItem(["factory:failed"], null), "pr-failed", ["steer", "share"]],
-  ["changes asked", prItem(["factory:in-review"], CHANGES), "changes", ["fix_review", "share", "steer"]],
-  ["ready to ship", prItem(["factory:in-review"], PASS), "ready", ["ship", "share", "steer"]],
-  ["ready, no preview", prItem(["factory:in-review"], PASS, (r) => (r.pr.previews = [])), "ready", ["ship", "steer"]],
+  ["PR with a question for the owner", prItem(["factory:blocked"], PASS), "blocked", ["ship", "share"]],
+  ["PR in a fix round", prItem(["factory:fix-review"], CHANGES), "fixing", ["share"]],
+  ["PR shipping", prItem(["factory:ship"], PASS), "shipping", ["share"]],
+  ["#58: review escalated", prItem(["factory:planned", "factory:in-review"], ESCALATE), "escalated", ["fix_review", "share"]],
+  ["#58: needs approval, passed, draft", prItem(["needs:owner-approval"], PASS, (r) => (r.pr.draft = true)), "needs-approval", ["ship", "share"]],
+  ["needs approval, changes asked", prItem(["needs:owner-approval"], CHANGES), "needs-approval", ["fix_review", "share"]],
+  ["PR run failed", prItem(["factory:failed"], null), "pr-failed", ["share"]],
+  ["changes asked", prItem(["factory:in-review"], CHANGES), "changes", ["fix_review", "share"]],
+  ["ready to ship", prItem(["factory:in-review"], PASS), "ready", ["ship", "share"]],
+  ["ready, no preview", prItem(["factory:in-review"], PASS, (r) => (r.pr.previews = [])), "ready", ["ship"]],
   ["someone else's PR", prItem([], PASS, (r) => ((r.author = "other"), (r.pr.factoryBranch = false))), "ready", []],
   ["someone else's draft", prItem([], PASS, (r) => ((r.author = "other"), (r.pr.factoryBranch = false), (r.pr.draft = true))), "draft", []],
-  ["PR building", prItem(["factory:building"], null), "pr-building", ["share", "steer"]],
-  ["PR re-reviewing", prItem(["factory:in-review"], STALE), "re-reviewing", ["share", "steer"]],
-  ["PR awaiting review", prItem(["factory:in-review"], null), "pr", ["share", "steer"]],
+  ["PR building", prItem(["factory:building"], null), "pr-building", ["share"]],
+  ["PR re-reviewing", prItem(["factory:in-review"], STALE), "re-reviewing", ["share"]],
+  ["PR awaiting review", prItem(["factory:in-review"], null), "pr", ["share"]],
   ["#57: issue with its PR #58 open", issueItem(["factory:planned", "factory:in-review"], { factoryPr: 58, checked: true }), "issue-has-pr", ["open_pr"]],
-  ["issue with a question", issueItem(["factory:blocked"]), "blocked", ["steer"]],
-  ["issue failed, plan approved", issueItem(["factory:planned", "factory:failed"]), "issue-failed", ["rebuild", "steer"]],
-  ["issue failed, no plan", issueItem(["factory:plan", "factory:failed"]), "issue-failed", ["plan", "steer"]],
-  ["#57 with #58 closed unmerged", issueItem(["factory:planned", "factory:in-review"], { checked: true }), "issue-pr-closed", ["rebuild", "steer"]],
-  ["issue in review (PR not looked up)", issueItem(["factory:planned", "factory:in-review"]), "issue-in-review", ["steer"]],
-  ["issue building", issueItem(["factory:building"]), "issue-building", ["steer"]],
-  ["plan awaiting approval", issueItem(["factory:planned"]), "plan-ready", ["build", "steer"]],
-  ["planning", issueItem(["factory:plan"]), "planning", ["steer"]],
-  ["autonomy lowered", issueItem(["factory:demoted"]), "demoted", ["steer"]],
-  ["other factory issue", issueItem(["factory:review"]), "factory-issue", ["steer"]],
+  ["issue with a question", issueItem(["factory:blocked"]), "blocked", []],
+  ["issue failed, plan approved", issueItem(["factory:planned", "factory:failed"]), "issue-failed", ["rebuild"]],
+  ["issue failed, no plan", issueItem(["factory:plan", "factory:failed"]), "issue-failed", ["plan"]],
+  ["#57 with #58 closed unmerged", issueItem(["factory:planned", "factory:in-review"], { checked: true }), "issue-pr-closed", ["rebuild"]],
+  ["issue in review (PR not looked up)", issueItem(["factory:planned", "factory:in-review"]), "issue-in-review", []],
+  ["issue building", issueItem(["factory:building"]), "issue-building", []],
+  ["plan awaiting approval", issueItem(["factory:planned"]), "plan-ready", ["build"]],
+  ["planning", issueItem(["factory:plan"]), "planning", []],
+  ["autonomy lowered", issueItem(["factory:demoted"]), "demoted", []],
+  ["other factory issue", issueItem(["factory:review"]), "factory-issue", []],
   ["plain issue", issueItem([]), "new-issue", ["plan"]],
 ];
 
@@ -94,9 +94,10 @@ describe("the buttons under a briefing, for every state", () => {
     expect(STATE_RULES.map((r) => r.name).filter((n) => !hit.has(n))).toEqual(["not-checked"]);
   });
 
-  it("every open factory item offers at least one button; discard and ending shares stay in Details", () => {
-    for (const [, item, , actions] of ROWS) {
-      if (item.state === "open" && !item.pr?.merged && item.pr?.factoryBranch !== false) expect(actions.length).toBeGreaterThan(0);
+  it("never offers Steer (the chat is the steer; Details keeps it); discard and ending shares stay in Details", () => {
+    expect(BRIEF_ACTIONS as readonly string[]).not.toContain("steer");
+    for (const [, , , actions] of ROWS) {
+      expect(actions as string[]).not.toContain("steer");
       expect(actions as string[]).not.toContain("discard");
       expect(actions as string[]).not.toContain("revoke");
     }
@@ -152,8 +153,8 @@ describe("Ghost's suggestion only highlights an offered button", () => {
 
   it("takes the last suggestion of the latest briefing, if it's offered now", () => {
     const h = items({ type: "brief", repo: "o/r", number: 1 }, { type: "text", text: "x" }, { type: "suggest", action: "ship" });
-    expect(suggestionOf(h, ["ship", "steer"])).toBe("ship");
-    expect(suggestionOf(h, ["fix_review", "steer"])).toBeNull();
+    expect(suggestionOf(h, ["ship", "share"])).toBe("ship");
+    expect(suggestionOf(h, ["fix_review", "share"])).toBeNull();
   });
 
   it("ignores a suggestion from an earlier briefing", () => {
@@ -163,6 +164,7 @@ describe("Ghost's suggestion only highlights an offered button", () => {
 
   it("drops a suggest event naming anything but a known button", () => {
     expect(parseChatEvent({ type: "suggest", action: "discard" })).toBeNull();
+    expect(parseChatEvent({ type: "suggest", action: "steer" })).toBeNull();
     expect(parseChatEvent({ type: "suggest", action: "Merge now" })).toBeNull();
     expect(parseChatEvent({ type: "suggest", action: "ship" })).toEqual({ type: "suggest", action: "ship" });
     expect(parseChatEvent({ type: "brief", repo: "../x", number: 1 })).toBeNull();
@@ -195,5 +197,19 @@ describe("the inbox in Ghost's words", () => {
     expect(lines).toContain("Needs your call on the plan.");
     for (const l of lines) expect(l).not.toMatch(/factory:|needs:|approved:/);
     for (const r of STATE_RULES) expect(r.line).not.toMatch(/factory:|needs:|approved:/);
+  });
+});
+
+describe("in an item's conversation, the chat is the steer", () => {
+  it("Details still offers Steer where the state allows it", () => {
+    const blocked = ROWS.find((r) => r[0] === "issue with a question")![1];
+    const { primary, others } = itemActions(blocked);
+    expect([primary, ...others]).toContain("steer");
+  });
+
+  it("the composer says a reply can steer or ask there; normal chats are unchanged", () => {
+    expect(composerPlaceholder(false, true)).toBe("Reply to steer or ask…");
+    expect(composerPlaceholder(false, false)).toBe("Message Ghost");
+    expect(composerPlaceholder(true, true)).toBe("Answer the card above first");
   });
 });
