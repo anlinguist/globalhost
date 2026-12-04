@@ -62,7 +62,12 @@ export interface ItemPr {
   mergeable: boolean | null;
   previews: string[];
   shares: string[];
-  ci: { total: number; passed: number; failing: number; pending: number; failingNames: Text | null };
+  /**
+   * CI on the head, without the factory's own ship gate (the merge App's `globalhost/merge-policy` and
+   * `globalhost/merge-decision`): `gate` is that gate (from its newest run), and `gateReason` the merge App's words
+   * when it refused (the bot's text, shown as such); null from a server that doesn't report it, or when it hasn't run.
+   */
+  ci: { total: number; passed: number; failing: number; pending: number; failingNames: Text | null; gate: ShipGate | null; gateReason: Text | null };
   review: (Review & { body: Text }) | null;
 }
 
@@ -180,6 +185,10 @@ export function parseInbox(v: unknown): Inbox | null {
   });
 }
 
+/** The ship gate's states, as `item` reports them (packages/mcp tools.ts shipGate). */
+export const SHIP_GATES = ["waiting", "in-progress", "refused", "passed"] as const;
+export type ShipGate = (typeof SHIP_GATES)[number];
+
 export function parseItem(v: unknown): Item | null {
   return parse(() => {
     const o = obj(v);
@@ -197,7 +206,7 @@ export function parseItem(v: unknown): Item | null {
         mergeable: nullable(p.mergeable, bool),
         previews: arr(p.previews ?? [], 20).map((u) => str(u, 300)),
         shares: arr(p.shares ?? [], 60).map((s) => str(s, 600)),
-        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)) },
+        ci: { total: int(ci.total, 10_000), passed: int(ci.passed, 10_000), failing: int(ci.failing, 10_000), pending: int(ci.pending, 10_000), failingNames: nullable(ci.failingNames, (t) => text(t, 2000)), gate: SHIP_GATES.find((g) => g === ci.gate) ?? null, gateReason: nullable(ci.gateReason, (t) => text(t, 1000)) },
         review: nullable(p.review, (r) => ({ ...review(r), body: text(obj(r).body, 8000) })),
       };
     });
@@ -525,9 +534,65 @@ export function itemActions(item: Item): { primary: ActionId | null; others: Act
   if (primary !== "ship" && shippable(s) && !s.labels.has("factory:ship")) others.push("ship");
   if (primary !== "steer") others.push("steer");
   if (pr.previews.length > 0) others.push("share");
-  if (pr.shares.length > 0) others.push("revoke");
+  // Ending shares is offered unless the server said there are none.
+  if (pr.shares.length > 0 && !parseShares(pr.shares).none) others.push("revoke");
   others.push("discard");
   return { primary, others };
+}
+
+/** One guest's share of a PR's preview, from the server's owner-only share lines (packages/mcp share.ts shareLines). */
+export interface GuestShare {
+  email: string;
+  hosts: string[];
+  /** When the share ends, as an epoch ms; null if the server didn't know. */
+  until: number | null;
+  /** True when the router would let the guest in now. */
+  live: boolean;
+  /** The server's words for the record's state: "live" or "won't open (reason)". */
+  status: string;
+}
+
+export interface Shares {
+  /** No share records at all ("Shares: none."). */
+  none: boolean;
+  guests: GuestShare[];
+  /** Anything else the server said (couldn't read, malformed records, a line this app doesn't know), as its text. */
+  notes: string[];
+}
+
+const SHARE_LINE = /^- ([^\s:]{1,254}@[^\s:]{1,254}): ([^;]{1,2000}); until ([^;]{1,40}); (.{1,300})$/;
+
+/**
+ * The share lines `item` returns, as a list. They're the server's own text (never a guest's: the email passed the
+ * server's check when the share was made), parsed loosely: a line that doesn't fit is kept as a note, as written.
+ */
+export function parseShares(lines: readonly string[]): Shares {
+  const out: Shares = { none: false, guests: [], notes: [] };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (/^Shares: none\.?$/.test(line)) {
+      out.none = true;
+      continue;
+    }
+    // The heading line: its count is the number of guests listed below, so it isn't shown on its own.
+    if (/^Shares \(owner-only[^)]*\): \d+ guest\(s\)$/.test(line)) continue;
+    const m = SHARE_LINE.exec(line);
+    if (m) {
+      const t = Date.parse(m[3]!);
+      out.guests.push({
+        email: m[1]!,
+        hosts: m[2]!.split(",").map((h) => h.trim()).filter((h) => h !== ""),
+        until: Number.isFinite(t) ? t : null,
+        live: m[4] === "live",
+        status: m[4]!,
+      });
+      continue;
+    }
+    out.notes.push(line.replace(/^- /, "").replace(/^Shares: /, ""));
+  }
+  if (out.guests.length > 0 || out.notes.length > 0) out.none = false;
+  return out;
 }
 
 /** For an item whose structured copy didn't come: every action of its kind (the server refuses what doesn't fit). */

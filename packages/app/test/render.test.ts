@@ -74,9 +74,10 @@ describe("renderToolText", () => {
       expect(boxes, evil).toHaveLength(1);
       const box = boxes[0]!;
       expect(box.all().find((e) => e.className === "untrusted-label")!.textContent).toBe("Not written by you · issue-body · stranger");
-      const pre = box.all().find((e) => e.tag === "pre")!;
-      // The text is exactly what the sanitizer passed: shown, not parsed (`&lt;/untrusted` stays escaped as text).
-      expect(pre.textContent, evil).toBe(parseToolText(fence(evil))[0]!.text);
+      const body = box.all().find((e) => e.className === "untrusted-text md")!;
+      // The text is exactly what the sanitizer passed: shown as text, never as HTML (`&lt;/untrusted` stays escaped).
+      expect(body.textContent, evil).toBe(parseToolText(fence(evil))[0]!.text);
+      expect(box.all().filter((e) => !["div", "p", "strong", "code"].includes(e.tag)), evil).toEqual([]);
       expect(box.all().filter((e) => e.tag === "a" || e.tag === "button"), evil).toEqual([]);
       for (const l of root.all().flatMap((e) => e.listeners)) l();
       expect(tapped, evil).toBe(false);
@@ -86,7 +87,7 @@ describe("renderToolText", () => {
   it("never creates an element from content: only the renderer's own tags appear", () => {
     const root = render(`${fence(HOSTILE.join("\n"))}\nSee https://github.com/anlinguist/numu-know/issues/3 and anlinguist/numu-know#3`, () => undefined);
     const tags = new Set(root.all().map((e) => e.tag));
-    for (const t of tags) expect(["div", "p", "pre", "a", "button"]).toContain(t);
+    for (const t of tags) expect(["div", "p", "pre", "a", "button", "strong", "code"]).toContain(t);
     for (const e of root.all()) for (const k of e.attrs.keys()) expect(["href", "target", "rel", "type", "role"]).toContain(k);
   });
 
@@ -148,11 +149,17 @@ describe("trusted markdown", () => {
     expect(el.textContent).not.toContain("**");
   });
 
-  it("never applies markdown inside a fenced block", () => {
-    const el = render(fence("## not a heading\n- not a list\n**not bold** `not code`"));
+  it("applies only the presentation subset inside a fenced block: no page headings, links or buttons", () => {
+    const refs: unknown[] = [];
+    const el = render(fence("## not a page heading\n- a list\n**bold** `code` [x](https://github.com/a/b) anlinguist/numu-know#9"), (r) => refs.push(r));
     const box = el.all().find((e) => e.className === "untrusted")!;
-    expect(box.all().map((e) => e.tag).filter((t) => ["h2", "h3", "ul", "li", "strong", "code"].includes(t))).toEqual([]);
-    expect(box.textContent).toContain("## not a heading");
+    const tagsIn = box.all().map((e) => e.tag);
+    expect(tagsIn).toEqual(expect.arrayContaining(["ul", "li", "strong", "code"]));
+    expect(tagsIn.filter((t) => ["h1", "h2", "h3", "a", "button"].includes(t))).toEqual([]);
+    expect(box.all().find((e) => e.className === "md-h")!.textContent).toBe("not a page heading");
+    expect(box.textContent).toContain("[x](https://github.com/a/b) anlinguist/numu-know#9");
+    for (const l of el.all().flatMap((e) => e.listeners)) l();
+    expect(refs).toEqual([]);
   });
 
   it("keeps HTML in headings, bullets, bold and code as text", () => {

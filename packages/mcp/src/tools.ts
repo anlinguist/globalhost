@@ -5,7 +5,8 @@
 // `inbox` and `item` also return `structuredContent` when asked (`structured: true`, for the G.Host app, ADR-0030 §5):
 // the same facts as fields, so the app needn't parse prose. Their text output is unchanged. Every free-text field in it
 // is a StructuredText: sanitized like the text output, and marked `trusted: false` unless the owner wrote it; the app
-// shows those as plain text only.
+// shows those marked as not the owner's, inside their own box, never as a link, button or markup it didn't make.
+import { MERGE_DECISION_CHECK, MERGE_POLICY_CHECK } from "@globalhost/core";
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
 import { FACTORY_BRANCH, INBOX_KINDS, LABELS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
@@ -633,11 +634,21 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     Object.assign(sPr, { previews: links, shares });
 
     const checks = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
-    const runs = checks.check_runs;
+    // The factory's own ship gate (ADR-0015 §10, ADR-0025, ADR-0034) isn't CI: `globalhost/merge-policy` fails by design
+    // until the owner ships this head, and `globalhost/merge-decision` is a neutral record. Only the merge App's own
+    // runs of those names count as the gate (anyone with `checks: write` can post a run with that name); they're
+    // reported as the gate, not as checks. Ship reads the checks itself (ship.ts), so this is display only.
+    const isGate = (c: (typeof checks.check_runs)[number]) => (c.name === MERGE_POLICY_CHECK || c.name === MERGE_DECISION_CHECK) && c.app?.slug === ctx.cfg.mergeAppSlug;
+    const runs = checks.check_runs.filter((c) => !isGate(c));
+    const policyRuns = checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_POLICY_CHECK);
+    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"));
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
     out.line(`CI on head: ${runs.length} check run(s): ${passed} passed, ${failing.length} not passing, ${pending} pending`);
+    if (gate) out.line(`Ship gate: ${GATE_TEXT[gate]}`);
+    // The merge App's own words for why: trusted code wrote it, but it's shown as the bot's text, fenced.
+    if (why) out.line(out.untrusted("merge-policy", why, 1000));
     if (failing.length > 0) {
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
@@ -648,6 +659,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       failing: failing.length,
       pending,
       failingNames: failing.length ? out.sUntrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")) : null,
+      gate,
+      gateReason: why ? out.sUntrusted("merge-policy", why, 1000, "bot") : null,
     };
 
     const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));
@@ -770,4 +783,38 @@ async function status(ctx: Ctx): Promise<ToolResult> {
       : `Ship passkey(s) (${ctx.cfg.shipRpId}): ${ship.map((p) => p.id).join(", ")}`,
   );
   return textResult(lines.join("\n"));
+}
+
+// ---- the ship gate ----------------------------------------------------------------------------------------------------
+
+type GateRun = { id?: number | undefined; status: string; conclusion: string | null; output?: { title?: string | null | undefined; summary?: string | null | undefined } | null | undefined };
+export type ShipGate = "waiting" | "in-progress" | "refused" | "passed";
+
+const GATE_TEXT: Record<ShipGate, string> = {
+  waiting: "waiting for the owner's ship",
+  "in-progress": "the owner's ship is in progress",
+  refused: "the owner's ship was refused or failed",
+  passed: "passed (shipped)",
+};
+
+/**
+ * The ship gate's state from the merge App's own `globalhost/merge-policy` runs on the head (packages/dispatch
+ * ship-step.ts), read from the newest run only (highest id), so an old success can't hide a newer failure:
+ *   - success: passed;
+ *   - still running ("Waiting"), "Not yet" or "Updating the branch": in progress while the PR carries `factory:ship`
+ *     or after a branch update, else waiting (a stale run from before any ship, say while it was a draft);
+ *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why;
+ *   - any other failure: waiting, or in progress with the ship label on.
+ */
+export function shipGate(runs: readonly GateRun[], shipLabel: boolean): { gate: ShipGate | null; why: string | null } {
+  if (runs.length === 0) return { gate: null, why: null };
+  const latest = runs.reduce((a, b, i) => ((b.id ?? i) >= (a.run.id ?? a.i) ? { run: b, i } : a), { run: runs[0]!, i: 0 }).run;
+  if (latest.status === "completed" && latest.conclusion === "success") return { gate: "passed", why: null };
+  const title = (latest.output?.title ?? "").trim();
+  if (latest.status === "completed" && (title === "Refused" || title === "Merge failed")) {
+    const summary = (latest.output?.summary ?? "").trim();
+    return { gate: "refused", why: summary ? `${title}: ${summary}` : title };
+  }
+  if (latest.status !== "completed" || title === "Updating the branch") return { gate: "in-progress", why: null };
+  return { gate: shipLabel ? "in-progress" : "waiting", why: null };
 }

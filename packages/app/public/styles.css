@@ -152,7 +152,7 @@ button, input, textarea { font: inherit; color: inherit; }
 /* Untrusted blocks sit on their own faint ground under a "not you" line, set apart without a side rule. */
 .block.t-untrusted { background: var(--press); border-radius: 10px; padding: 10px 12px; }
 .from-line { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
-.block-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 15px; line-height: 1.5; }
+.block-text { margin: 0; overflow-wrap: anywhere; font-size: 15px; line-height: 1.5; }
 
 /* ---- item ---- */
 .crumb { display: flex; gap: 8px; margin: 4px 0 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -169,6 +169,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .facts dd { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .facts dt:not(:first-of-type), .facts dt:not(:first-of-type) + dd { border-top: 0.5px solid var(--line); }
 .facts.small { padding: 0; background: none; font-size: 14px; }
+.gate-reason { margin-top: 10px; }
 .previews { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 .actions { display: grid; gap: 10px; margin: 18px 0 8px; }
 .actions .primary { width: 100%; min-height: 50px; font-size: 17px; }
@@ -186,10 +187,21 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .fold[open] summary::after { transform: rotate(45deg); }
 .fold-note { grid-column: 2; color: var(--muted); font-size: 14px; font-weight: 400; }
-.fold > :not(summary) { padding: 0 16px 16px; }
+/* Every fold's body has its header row's inset, whatever it holds (text, a list, key/value rows, a grey box). */
+.fold-body { padding: 0 16px 16px; min-width: 0; }
+.fold-body > .facts.small { padding: 0; }
+.fold-body > .facts.small dt:first-of-type, .fold-body > .facts.small dt:first-of-type + dd { padding-top: 2px; }
 .comments { display: grid; gap: 16px; }
 .comment-head { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .plain { margin: 0; padding-left: 18px; }
+.share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.share { display: grid; gap: 2px; min-width: 0; }
+.share-email { font-weight: 500; overflow-wrap: anywhere; }
+.share-meta { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: 14px; color: var(--muted); }
+.share-meta > * + *::before { content: "·"; margin-right: 6px; color: var(--faint); }
+.share-hosts { font-size: 13px; color: var(--faint); overflow-wrap: anywhere; }
+.shares .note { margin-top: 8px; }
+.shares .empty { margin: 0; padding: 0; background: none; color: var(--muted); font-size: 15px; }
 .github-link { display: inline-flex; align-items: center; min-height: 44px; }
 .link-button {
   display: flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer;
@@ -210,7 +222,35 @@ button, input, textarea { font: inherit; color: inherit; }
 .ref { border: 0; background: none; padding: 0; cursor: pointer; text-decoration: underline; font: inherit; }
 .untrusted { background: var(--press); border-radius: 10px; padding: 8px 12px; }
 .untrusted-label { margin: 0 0 2px; font-size: 12px; color: var(--muted); }
-.untrusted-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 15px; line-height: 1.45; }
+.untrusted-text { margin: 0; overflow-wrap: anywhere; font-size: 15px; line-height: 1.45; }
+
+/* ---- the markdown subset in text blocks (markdown.ts): body-sized, in the text's own color, never a link or a status.
+   Inside an untrusted box nothing gets a page heading's size, a button's look or a tone color. ---- */
+.md { min-width: 0; }
+.md > * { margin: 0; }
+.md > * + * { margin-top: 8px; }
+.md p { white-space: pre-wrap; }
+.md .md-h { font-size: inherit; }
+.md .md-h + * { margin-top: 2px; }
+.md ul, .md ol { padding-left: 20px; }
+.md li { margin: 2px 0; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md strong { font-weight: 600; color: inherit; }
+.md code, .md .md-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
+.md code { padding: 0 3px; border-radius: 4px; background: var(--press); overflow-wrap: anywhere; }
+.md .md-code {
+  padding: 8px 10px; border-radius: 8px; background: var(--press);
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45;
+}
+.md .md-table { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.md table { border-collapse: collapse; font-size: 14px; line-height: 1.4; min-width: 100%; }
+.md th, .md td {
+  padding: 5px 10px 5px 0; text-align: left; vertical-align: top;
+  min-width: 4em; overflow-wrap: break-word; word-break: normal; border-bottom: 0.5px solid var(--line);
+}
+.md th { font-weight: 600; border-bottom-color: color-mix(in srgb, var(--text) 25%, transparent); }
+.md th:last-child, .md td:last-child { padding-right: 0; }
+.md .md-more { font-size: 13px; color: var(--muted); }
 
 /* ---- panels, forms ---- */
 .panel { display: grid; gap: 10px; justify-items: start; padding: 16px; background: var(--surface); border-radius: var(--radius); }

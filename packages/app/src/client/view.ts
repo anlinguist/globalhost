@@ -2,7 +2,8 @@
 // string goes in as text, nothing the owner didn't write becomes a link, a button label or markup, and untrusted text
 // carries a small "not you" marker so it can't pass for the owner's or the app's own words. Written against the same
 // minimal DOM as render.ts, so the tests run it with a fake that has no HTML sinks.
-import { derive, filterInbox, groupInbox, itemActions, itemSituation, type ActionId, type Card, type Chip, type Inbox, type Item, type Scope, type Text } from "./model.js";
+import { derive, filterInbox, groupInbox, itemActions, itemSituation, parseShares, type ActionId, type Card, type Chip, type Inbox, type Item, type Scope, type Text } from "./model.js";
+import { renderMarkdown } from "./markdown.js";
 import { safeLink, type MiniDocument, type MiniElement } from "./render.js";
 
 type Tag = Parameters<MiniDocument["createElement"]>[0];
@@ -29,19 +30,15 @@ export function textInline(doc: MiniDocument, t: Text, cls: string): MiniElement
 }
 
 /**
- * Markdown punctuation dropped for reading: `**`, `__`, backticks and leading `#`s. Purely cosmetic and text to text:
- * the result still goes in with textContent, so nothing in it can become markup, a link or a heading.
+ * A free-text field as a block (bodies, comments, the plan, the review), as the presentation-only markdown subset of
+ * markdown.ts: no links, images, HTML or anything interactive, headings only as a bold line. Untrusted text stays in
+ * its own box under the line saying who wrote it, so it can't pass for the app's own screen.
  */
-export function readable(s: string): string {
-  return s.replace(/\*\*|__|`/g, "").replace(/^#{1,6}\s+/gm, "");
-}
-
-/** A free-text field as a block (bodies, comments, the plan, the review): pre-wrapped plain text. */
 export function textBlock(doc: MiniDocument, t: Text): MiniElement {
   const box = make(doc, "div", t.trusted ? "block t-owner" : "block t-untrusted");
   if (!t.trusted) box.append(make(doc, "p", "from-line", t.by === "bot" ? "Written by the factory's bot, not you" : "Not written by you"));
-  const shown = readable(t.text).trim();
-  box.append(make(doc, "pre", "block-text", shown === "" ? "(empty)" : shown));
+  const shown = t.text.trim();
+  box.append(shown === "" ? make(doc, "p", "block-text", "(empty)") : renderMarkdown(doc, shown, "block-text md"));
   return box;
 }
 
@@ -157,6 +154,12 @@ function related(doc: MiniDocument, item: Item, number: number, label: string, c
   return b;
 }
 
+const GATE_CHIP: Record<"waiting" | "in-progress" | "refused", Chip> = {
+  waiting: { label: "Waiting for your ship", tone: "calm" },
+  "in-progress": { label: "Shipping", tone: "calm" },
+  refused: { label: "Ship refused", tone: "warn" },
+};
+
 const VERDICT_TEXT = { pass: "Passed", changes: "Changes asked", escalate: "Escalated to you" } as const;
 
 function reviewChip(item: Item): Chip | null {
@@ -205,12 +208,44 @@ function link(doc: MiniDocument, href: string, label: string, cls = "link"): Min
   return a;
 }
 
+/** A folded section. Its body sits in one inset wrapper, so every section lines up with its header row. */
 function fold(doc: MiniDocument, title: string, body: MiniElement, note?: string): MiniElement {
   const d = make(doc, "details", "fold");
   const s = make(doc, "summary", undefined, title);
   if (note) s.append(make(doc, "span", "fold-note", note));
-  d.append(s, body);
+  const inner = make(doc, "div", "fold-body");
+  inner.append(body);
+  d.append(s, inner);
   return d;
+}
+
+/** "Jan 2", with the year when it isn't this one; in the device's time zone. */
+export function shortDate(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return d.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** The guests a PR's preview is shared with: one line each (email; then until when, whether it opens, the hosts). */
+function sharesList(doc: MiniDocument, lines: readonly string[]): { body: MiniElement; count: string | undefined } {
+  const sh = parseShares(lines);
+  const body = make(doc, "div", "shares");
+  if (sh.none && sh.guests.length === 0) body.append(make(doc, "p", "empty", "Not shared with anyone."));
+  if (sh.guests.length > 0) {
+    const ul = make(doc, "ul", "share-list");
+    for (const g of sh.guests) {
+      const li = make(doc, "li", "share");
+      li.append(make(doc, "span", "share-email", g.email));
+      const meta = make(doc, "span", "share-meta");
+      meta.append(make(doc, "span", undefined, g.until === null ? "no end date known" : `until ${shortDate(g.until)}`), make(doc, "span", g.live ? "tone-done" : "tone-warn", g.live ? "live" : g.status));
+      li.append(meta);
+      if (g.hosts.length > 0) li.append(make(doc, "span", "share-hosts", g.hosts.join(", ")));
+      ul.append(li);
+    }
+    body.append(ul);
+  }
+  for (const n of sh.notes) body.append(make(doc, "p", "note", n));
+  return { body, count: sh.guests.length > 0 ? String(sh.guests.length) : undefined };
 }
 
 export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniElement {
@@ -240,7 +275,16 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
   }
   if (item.latestRun) fact(doc, dl, "Spent", `$${item.latestRun.costUsd.toFixed(2)} (${item.latestRun.role})`);
   if (item.pr?.mergeable === false) fact(doc, dl, "Merge", chip(doc, { label: "Conflict", tone: "warn" }));
+  // The factory's ship gate (the merge App's check) is ship state, not CI.
+  const gate = item.pr && !item.pr.merged && item.state === "open" ? item.pr.ci.gate : null;
+  if (gate && gate !== "passed") fact(doc, dl, "Ship", chip(doc, GATE_CHIP[gate]));
   root.append(dl);
+  // Why the ship was refused: the merge App's words, in a bot box like any other text the owner didn't write.
+  if (gate === "refused" && item.pr?.ci.gateReason) {
+    const why = textBlock(doc, item.pr.ci.gateReason);
+    why.className += " gate-reason";
+    root.append(why);
+  }
 
   // The actions: one primary, the rest secondary.
   const { primary, others } = itemActions(item);
@@ -289,9 +333,8 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
     folds.append(fold(doc, "Comments", list, shown));
   }
   if ((item.pr?.shares.length ?? 0) > 0) {
-    const ul = make(doc, "ul", "plain");
-    for (const s of item.pr!.shares) ul.append(make(doc, "li", undefined, s));
-    folds.append(fold(doc, "Guest shares", ul));
+    const { body, count } = sharesList(doc, item.pr!.shares);
+    folds.append(fold(doc, "Guest shares", body, count));
   }
   const details = make(doc, "dl", "facts small");
   fact(doc, details, "Labels", item.labels.length ? item.labels.join(", ") : "none");

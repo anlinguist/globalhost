@@ -225,6 +225,7 @@ export const CheckRunsSchema = z.object({
       status: z.string(),
       conclusion: z.string().nullable(),
       app: z.object({ slug: z.string().optional(), id: z.number().int().optional() }).nullable().optional(),
+      output: z.object({ title: z.string().nullable().optional(), summary: z.string().nullable().optional() }).nullable().optional(),
     }),
   ),
 });
