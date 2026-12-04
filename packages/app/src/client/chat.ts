@@ -22,9 +22,11 @@ import {
   canSend,
   confirmKindOf,
   ERROR_TEXT,
+  confirmExpired,
   errorAction,
   FILES_ONLY_MESSAGE,
   nearBottom,
+  pendingConfirmOf,
   serialRunner,
   SUGGESTIONS,
   takeFrames,
@@ -186,12 +188,15 @@ const queue = serialRunner((on) => {
   setBusy(on);
 });
 
-function stream(path: string, body: unknown | (() => unknown)): Promise<void> {
-  return queue(() => streamOnce(path, typeof body === "function" ? (body as () => unknown)() : body));
+/** Takes an error event before the log does: true when the caller has shown it (a confirm card marking itself expired). */
+type ErrorHook = (code: string) => boolean;
+
+function stream(path: string, body: unknown | (() => unknown), onError?: ErrorHook): Promise<void> {
+  return queue(() => streamOnce(path, typeof body === "function" ? (body as () => unknown)() : body, onError));
 }
 
 /** Streams one POST's events into the log. Stop aborts it. */
-async function streamOnce(path: string, body: unknown): Promise<void> {
+async function streamOnce(path: string, body: unknown, onError?: ErrorHook): Promise<void> {
   const ctl = new AbortController();
   abort = ctl;
   const r = await post(path, body, ctl.signal);
@@ -208,7 +213,7 @@ async function streamOnce(path: string, body: unknown): Promise<void> {
       if (buffer.length > 2_000_000) break;
       const { events, rest } = takeFrames(buffer);
       buffer = rest;
-      for (const e of events) handle(e);
+      for (const e of events) if (!(e.type === "error" && onError?.(e.code))) handle(e);
     }
   } catch {
     showError(ctl.signal.aborted ? "stopped" : "upstream");
@@ -255,6 +260,8 @@ function warningNote(text: string): HTMLElement {
   return p;
 }
 
+const EXPIRED = "Expired. Ask Ghost again if it's still needed.";
+
 function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): HTMLElement {
   const card = el("section", "chat-card chat-confirm");
   card.setAttribute("aria-label", "Confirm an action");
@@ -263,9 +270,10 @@ function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): H
   // The backend's caution (attachments in a conversation that writes to a public repo), above the details.
   const warn = e.warning ? [warningNote(e.warning)] : [];
   if (!live) {
-    // A saved card: what was asked, never a button. A pending action doesn't survive in the backend.
+    // A saved card: what was asked, never a button. (The one pending card a saved chat still waits on is offered live by
+    // openConversation and recoverPending, not here.)
     card.classList.add("answered");
-    const outcome = e.state === "approved" ? "Confirmed" : e.state === "declined" ? "Cancelled" : "Expired. Ask Ghost again if it's still needed.";
+    const outcome = e.state === "approved" ? "Confirmed" : e.state === "declined" ? "Cancelled" : EXPIRED;
     foot.append(el("p", "chat-card-done muted", outcome));
     card.append(what, ...warn, asNode(argList(mdoc, e.tool, e.args)), foot);
     return card;
@@ -282,8 +290,23 @@ function confirmCard(e: Extract<ChatEvent, { type: "confirm" }>, live = true): H
       return;
     }
     foot.replaceChildren(el("p", approve ? "chat-card-done tone-act" : "chat-card-done muted", approve ? "Confirmed" : "Cancelled"));
-    // Queued behind the turn still streaming, if any; the conversation is read when it actually runs.
-    void stream("/api/ghost/confirm", () => ({ conversation, action: e.action, approve }));
+    // Queued behind the turn still streaming, if any; the conversation is read when it actually runs. If the backend
+    // has nothing to act on, the card says Expired (the chat can go on); if a reply is still running, it opens again.
+    void stream("/api/ghost/confirm", () => ({ conversation, action: e.action, approve }), (code) => {
+      if (confirmExpired(code)) {
+        foot.replaceChildren(el("p", "chat-card-done muted", EXPIRED));
+        return true;
+      }
+      if (code === "busy") {
+        foot.replaceChildren(no, yes);
+        yes.disabled = false;
+        no.disabled = false;
+        card.classList.remove("answered");
+        awaiting = true;
+        refreshComposer();
+      }
+      return false;
+    });
   };
   const yes = button("Confirm", () => settle(true));
   const no = button("Cancel", () => settle(false), "btn quiet");
@@ -378,6 +401,8 @@ function handle(e: ChatEvent, live = true): void {
     case "error":
       if (!live) return;
       if (e.code === "conversation_gone") conversation = undefined;
+      // The backend waits on a confirmation this screen never showed (Stop, then the turn asked): fetch it and offer it.
+      if (e.code === "awaiting_confirmation" && conversation) return void recoverPending(conversation);
       return showError(e.code);
   }
 }
@@ -480,6 +505,22 @@ function submit(): void {
   void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) });
 }
 
+/** Shows the confirmation the backend is waiting on, live, read back from the saved conversation. */
+async function recoverPending(id: string): Promise<void> {
+  const c = await getConversation(id);
+  if (conversation !== id) return; // the owner moved on
+  const pending = typeof c === "string" ? null : pendingConfirmOf(c.items);
+  if (!pending) return showError("awaiting_confirmation");
+  const box = el("div", "chat-error quiet");
+  box.append(el("p", undefined, "Ghost is waiting for your answer to this first. Confirm or cancel it, then send your message again."));
+  if (lastSent) box.append(button("Put my message back", () => fillComposer(lastSent), "btn quiet small"));
+  box.append(button("Start a new chat", () => newChat(), "btn quiet small"));
+  append(box);
+  append(confirmCard(pending, true));
+  stick = true;
+  toBottom(true);
+}
+
 // ---- conversations: new, open a saved one ------------------------------------------------------------------------------
 
 function clear(): void {
@@ -512,11 +553,14 @@ export async function openConversation(id: string): Promise<"ok" | "gone" | "bus
   clear();
   conversation = c.id;
   thread.replaceChildren();
+  // The confirmation it still waits on, if any, is offered live; every other card is history.
+  const pending = pendingConfirmOf(c.items);
   for (const item of c.items as HistoryItem[]) {
     if (item.type === "owner") {
       append(ownerMessage(item.text, item.attachments.map(fromSaved)), false);
       turnStart = true;
-    } else handle(item, false);
+    } else if (item === pending) append(confirmCard(item, true));
+    else handle(item, false);
   }
   if (c.items.length === 0) thread.append(emptyState());
   turnStart = true;

@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ACCEPT, checkFiles, filenameHeader, formatSize, LIMIT, MAX_PER_MESSAGE, shortName, typeOf } from "../src/client/attachments.js";
-import { ERROR_TEXT, errorAction, historySections, parseAttachment, parseConversation, parseConversationList, type HistoryItem } from "../src/client/chat-model.js";
+import { confirmExpired, ERROR_TEXT, errorAction, historySections, pendingConfirmOf, parseAttachment, parseConversation, parseConversationList, type HistoryItem } from "../src/client/chat-model.js";
 
 const MB = 1024 * 1024;
 const f = (name: string, type: string, size = 1000) => ({ name, type, size });
@@ -75,6 +75,11 @@ describe("which files the composer takes", () => {
     expect(decodeURIComponent(filenameHeader("x".repeat(500)))).toHaveLength(100);
     // Within the proxy's 1024 printable-ASCII limit even when every character encodes long.
     expect(filenameHeader("👻".repeat(300))).toMatch(/^[\x20-\x7e]{1,1024}$/);
+    // Cut by code points, never inside a pair; a lone surrogate (which can't be encoded) is dropped, not thrown on.
+    expect(decodeURIComponent(filenameHeader("👻".repeat(300)))).toBe("👻".repeat(83));
+    expect(Array.from(decodeURIComponent(filenameHeader("é".repeat(300))))).toHaveLength(100);
+    expect(filenameHeader("a\uD83Db.png")).toBe("ab.png");
+    expect(filenameHeader("\uDC00")).toBe("file");
   });
 });
 
@@ -126,6 +131,20 @@ describe("the backend's answers", () => {
     expect(parseAttachment({ id: "a1", name: "n", type: "toString", size: 5 })).toBeNull();
     expect(parseAttachment({ id: "a1", name: "n", type: "image/png", size: 11 * MB })).toBeNull();
     expect(parseAttachment({ id: "a1", name: "n", type: "image/png", size: 1.5 })).toBeNull();
+  });
+
+  it("finds the confirmation a saved chat still waits on: only the last card, only when pending", () => {
+    const card = (action: string, state?: string) => ({ type: "confirm" as const, action, tool: "file_idea", summary: "s", args: {}, ...(state ? { state: state as "pending" } : {}) });
+    const text = { type: "text" as const, text: "t" };
+    expect(pendingConfirmOf([card("a1", "pending"), text])).toMatchObject({ action: "a1" });
+    expect(pendingConfirmOf([card("a1", "pending"), card("a2", "declined")])).toBeNull();
+    expect(pendingConfirmOf([card("a1", "expired")])).toBeNull();
+    expect(pendingConfirmOf([card("a1")])).toBeNull();
+    expect(pendingConfirmOf([])).toBeNull();
+    expect(["no_such_action", "conversation_gone"].every(confirmExpired)).toBe(true);
+    expect(["busy", "upstream", "awaiting_confirmation"].some(confirmExpired)).toBe(false);
+    // The stuck case always has a way out.
+    expect(errorAction("awaiting_confirmation")).toBe("new");
   });
 
   it("says what the attachment errors mean, and offers the message back", () => {

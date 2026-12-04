@@ -11,7 +11,7 @@ import { silentLogger } from "../../ghost/src/log.js";
 import { createHandler } from "../../ghost/src/server.js";
 import { endTurn, needs, say, setup, use, type Brain } from "../../ghost/test/fakes.js";
 import { filenameHeader, typeOf } from "../src/client/attachments.js";
-import { FILES_ONLY_MESSAGE, parseAttachment, parseConversation, parseConversationList, takeFrames, type ChatEvent } from "../src/client/chat-model.js";
+import { confirmExpired, errorAction, FILES_ONLY_MESSAGE, parseAttachment, parseConversation, parseConversationList, pendingConfirmOf, takeFrames, type ChatEvent } from "../src/client/chat-model.js";
 import { APP, makeHarness } from "./helpers.js";
 
 const BACKEND = "https://globalhost-ghost-abc123-uc.a.run.app";
@@ -28,7 +28,12 @@ function backendJwt(nowS: number): string {
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1]);
 /** The brain files an idea in the public repo the owner names; any other turn just ends. */
-const writer: Brain = (input) => (input.kind === "message" ? [say("Filing it."), use("file_idea", { repo: "owner/pub-app", title: "from the screenshot" }, "w1"), needs("w1")] : [endTurn()]);
+let calls = 0;
+const writer: Brain = (input) => {
+  if (input.kind !== "message" || !input.text.includes("file")) return [say("OK."), endTurn()];
+  const id = `w${++calls}`;
+  return [say("Filing it."), use("file_idea", { repo: "owner/pub-app", title: "from the screenshot" }, id), needs(id)];
+};
 
 const servers: http.Server[] = [];
 afterEach(() => {
@@ -121,6 +126,36 @@ describe("the app client against the real Ghost backend", () => {
     const saved = parseConversation(await (await h.fetch(`/api/ghost/conversations/${id}`)).json())!;
     const stored = saved.items.find((i) => i.type === "confirm") as Extract<ChatEvent, { type: "confirm" }>;
     expect(stored).toMatchObject({ warning: card.warning, state: "declined", summary: card.summary });
+  });
+
+  it("after Stop, a turn that ended in a confirmation is found again and can be answered; a lost session reads as expired", async () => {
+    const { s, h, json, events } = await world(writer);
+    // Stop: the client drops the stream; the backend finishes the turn, which ends waiting on a confirmation.
+    const first = await h.fetch("/api/ghost/chat", json({ message: "file an idea in pub-app" }));
+    const id = (await events(first)).find((e) => e.type === "conversation")!.id as string;
+    // The next send is refused the way the client recovers from.
+    const refused = await events(await h.fetch("/api/ghost/chat", json({ conversation: id, message: "hello?" })));
+    expect(refused).toEqual([{ type: "error", code: "awaiting_confirmation" }]);
+    expect(errorAction("awaiting_confirmation")).toBe("new");
+    // recoverPending: the saved conversation names the pending card, and its action still works.
+    const pending = pendingConfirmOf(parseConversation(await (await h.fetch(`/api/ghost/conversations/${id}`)).json())!.items);
+    expect(pending).toMatchObject({ tool: "file_idea", state: "pending" });
+    const answered = await events(await h.fetch("/api/ghost/confirm", json({ conversation: id, action: pending!.action, approve: false })));
+    expect(answered.some((e) => e.type === "error")).toBe(false);
+    expect((await events(await h.fetch("/api/ghost/chat", json({ conversation: id, message: "thanks" })))).some((e) => e.type === "error")).toBe(false);
+
+    // Again, but the session ends before the owner answers: Confirm finds nothing, the card says Expired, and the chat
+    // itself continues (resumed, with the write expired).
+    const again = await events(await h.fetch("/api/ghost/chat", json({ conversation: id, message: "file another in pub-app" })));
+    const card = again.find((e) => e.type === "confirm") as Extract<ChatEvent, { type: "confirm" }>;
+    await s.harness.end(id);
+    // Ended: the saved card is no longer pending, so opening the chat shows it as history (Expired), not live.
+    expect(pendingConfirmOf(parseConversation(await (await h.fetch(`/api/ghost/conversations/${id}`)).json())!.items)).toBeNull();
+    // A card still on screen from before (or a pending one saved by a service that restarted) is answered with this.
+    const late = await events(await h.fetch("/api/ghost/confirm", json({ conversation: id, action: card.action, approve: true })));
+    expect(late).toHaveLength(1);
+    expect(late[0]!.type === "error" && confirmExpired(late[0]!.code)).toBe(true);
+    expect((await events(await h.fetch("/api/ghost/chat", json({ conversation: id, message: "ok" })))).some((e) => e.type === "error")).toBe(false);
   });
 
   it("refuses what the client would also refuse, with the answers the client maps", async () => {

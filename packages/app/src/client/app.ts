@@ -194,7 +194,7 @@ function markLive(): void {
 function setBadge(n: number | null): void {
   const show = n !== null && n > 0;
   badge.hidden = !show;
-  badge.textContent = show ? (n > 99 ? "99+" : String(n)) : "";
+  badge.textContent = show ? (n > 9 ? "9+" : String(n)) : "";
   inboxButton.setAttribute("aria-label", show ? `Inbox, ${n} ${n === 1 ? "needs" : "need"} you` : "Inbox");
 }
 

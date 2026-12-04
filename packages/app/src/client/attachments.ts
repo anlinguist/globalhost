@@ -113,8 +113,16 @@ export function checkFiles<T extends Candidate>(files: readonly T[], alreadyAtta
   return { accepted, errors };
 }
 
-/** The name sent in X-Filename: URI-encoded UTF-8 (a header carries bytes only), at most 200 characters before encoding. */
+/** X-Filename's encoded length, at most: under the Worker's 1024 printable-ASCII limit. */
+export const MAX_FILENAME_HEADER = 1000;
+
+/**
+ * The name sent in X-Filename: URI-encoded UTF-8 (a header carries bytes only). Controls, path separators and lone
+ * surrogates (which can't be encoded) are dropped; at most 100 characters (code points, the backend's display limit),
+ * fewer if their encoding would pass MAX_FILENAME_HEADER.
+ */
 export function filenameHeader(name: string): string {
-  const clean = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}/\\]/gu, "").trim().slice(0, 100) || "file";
-  return encodeURIComponent(clean);
+  let chars = Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]/gu, "").trim()).slice(0, 100);
+  while (chars.length > 0 && encodeURIComponent(chars.join("")).length > MAX_FILENAME_HEADER) chars = chars.slice(0, -1);
+  return encodeURIComponent(chars.join("").trim() || "file");
 }

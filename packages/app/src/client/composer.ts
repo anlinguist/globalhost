@@ -6,7 +6,7 @@
 // markup, and file names are set as text.
 import { ACCEPT, checkFiles, formatSize, shortName, type AttachmentKind } from "./attachments.js";
 import type { AttachmentMeta, AttachmentState } from "./chat-model.js";
-import { uploadAttachment, type Upload } from "./ghost-api.js";
+import { uploadAttachment, type Upload, type UploadResult } from "./ghost-api.js";
 import { icon } from "./icons.js";
 
 export interface Attached {
@@ -241,7 +241,9 @@ export class Composer {
       a.bar.style.width = `${Math.max(4, Math.round(f * 100))}%`;
     });
     a.upload = up;
-    void up.done.then((r) => {
+    // Anything thrown on the way (a header the browser refuses, say) is a failed upload with Retry and Remove, never a
+    // chip stuck uploading.
+    void up.done.catch((): UploadResult => ({ ok: false, error: "error" })).then((r) => {
       if (a.upload !== up || !this.items.includes(a)) return;
       a.upload = undefined;
       if (r.ok) {

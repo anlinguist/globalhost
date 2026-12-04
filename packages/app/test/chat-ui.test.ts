@@ -263,11 +263,12 @@ describe("the screen's source", () => {
     }
   });
 
-  it("history cards are inert: a saved confirmation shows as expired, with no buttons", async () => {
+  it("history cards are inert, except the one pending confirmation the chat still waits on", async () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
     const open = src.slice(src.indexOf("export async function openConversation"), src.indexOf("// ---- the screen"));
-    expect(open).toMatch(/else handle\(item, false\);/);
+    expect(open).toMatch(/const pending = pendingConfirmOf\(c\.items\);/);
+    expect(open).toMatch(/else if \(item === pending\) append\(confirmCard\(item, true\)\);\s*else handle\(item, false\);/);
     expect(open).not.toMatch(/handle\(item, true\)|handle\(item\)/);
     const card = src.slice(src.indexOf("function confirmCard"), src.indexOf("const settle = "));
     expect(card).toMatch(/if \(!live\) \{[\s\S]*return card;/);
@@ -282,5 +283,27 @@ describe("the screen's source", () => {
     expect(settle.indexOf("awaiting = false")).toBeLessThan(settle.indexOf("if (!conversation)"));
     expect(settle).toMatch(/stream\("\/api\/ghost\/confirm", \(\) =>/);
     expect(src).toMatch(/return queue\(\(\) => streamOnce\(/);
+  });
+
+  it("recovers a confirmation it never showed (after Stop), and a rejected answer reads as expired", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    // awaiting_confirmation on a send: fetch the saved chat and offer its pending card live, with a way out.
+    expect(src).toMatch(/if \(e\.code === "awaiting_confirmation" && conversation\) return void recoverPending\(conversation\);/);
+    const rec = src.slice(src.indexOf("async function recoverPending"), src.indexOf("// ---- conversations: new"));
+    expect(rec).toMatch(/if \(conversation !== id\) return;/);
+    expect(rec).toMatch(/if \(!pending\) return showError\("awaiting_confirmation"\);/);
+    expect(rec).toMatch(/append\(confirmCard\(pending, true\)\);/);
+    expect(rec).toMatch(/"Start a new chat"/);
+    // Confirm or Cancel answered "nothing to act on": the card says Expired and the error isn't shown on its own.
+    const settle = src.slice(src.indexOf("const settle = "), src.indexOf('const yes = button("Confirm"'));
+    expect(settle).toMatch(/if \(confirmExpired\(code\)\) \{\s*foot\.replaceChildren\(el\("p", "chat-card-done muted", EXPIRED\)\);\s*return true;/);
+    expect(src).toMatch(/for \(const e of events\) if \(!\(e\.type === "error" && onError\?\.\(e\.code\)\)\) handle\(e\);/);
+  });
+
+  it("a failed upload never leaves a chip stuck uploading", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/composer.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/up\.done\.catch\(\(\): UploadResult => \(\{ ok: false, error: "error" \}\)\)\.then\(/);
   });
 });

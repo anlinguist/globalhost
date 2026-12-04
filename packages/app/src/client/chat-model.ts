@@ -119,7 +119,7 @@ export const ERROR_TEXT: Record<string, string> = {
 export type ErrorAction = "new" | "retry" | "reload" | "connect" | null;
 
 export function errorAction(code: string): ErrorAction {
-  if (code === "conversation_gone" || code === "turn_cap" || code === "token_cap" || code === "session_cap") return "new";
+  if (code === "conversation_gone" || code === "turn_cap" || code === "token_cap" || code === "session_cap" || code === "awaiting_confirmation") return "new";
   if (code === "upstream" || code === "offline" || code === "budget_unreadable" || code === "attachment_unavailable" || code === "attachments_over_budget") return "retry";
   if (code === "access_expired") return "reload";
   if (code === "not_connected") return "connect";
@@ -274,6 +274,25 @@ function parseOwner(v: Record<string, unknown>): HistoryItem | null {
   const attachments = Array.isArray(v.attachments) ? v.attachments.slice(0, 10).map(parseAttachment).filter((a): a is AttachmentMeta => a !== null) : [];
   return { type: "owner", text: v.text, attachments };
 }
+
+/**
+ * The confirmation a saved conversation is still waiting on: the last confirm card, if its state is "pending". The
+ * backend holds its single-use action while the session lives, so the card is offered live again (Stop, a reload, or
+ * another device can lose the card the stream showed). An earlier pending card behind a later one is not offered.
+ */
+export function pendingConfirmOf(items: readonly HistoryItem[]): Extract<ChatEvent, { type: "confirm" }> | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.type === "confirm") return it.state === "pending" ? it : null;
+  }
+  return null;
+}
+
+/**
+ * A Confirm or Cancel the backend answered this way found nothing to act on: the session ended (the chat itself can
+ * still be continued, resumed with the write expired) or the action was answered already. The card shows Expired.
+ */
+export const confirmExpired = (code: string): boolean => code === "no_such_action" || code === "conversation_gone";
 
 export function parseConversation(v: unknown): Conversation | null {
   if (!isObject(v) || !id(v.id) || !Array.isArray(v.items)) return null;
