@@ -62,6 +62,10 @@ export class Sheet {
       this.opener = document.activeElement;
       this.dialog.scrollTop = 0;
       this.dialog.showModal();
+      // showModal() focuses the first control (Done), which draws its focus ring on every open. Focus the sheet itself
+      // instead: keyboard users still Tab to Done, and nobody sees a ring they didn't ask for.
+      this.dialog.tabIndex = -1;
+      this.dialog.focus({ preventScroll: true });
     }
   }
 
