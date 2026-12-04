@@ -277,7 +277,16 @@ export class GrantLogic {
     await this.storage.put("grant", g);
   }
 
-  async session(): Promise<SessionInfo> {
+  /**
+   * Whether a grant is live. Read under the refresh lock: a refresh marks the grant in flight, and reading it then said
+   * "not connected" while that refresh was about to succeed (the header showed "Not connected" over data the app had
+   * just loaded). After the lock, an in-flight mark is a refresh that never got an answer: not connected.
+   */
+  session(): Promise<SessionInfo> {
+    return this.withLock(() => this.readSession());
+  }
+
+  private async readSession(): Promise<SessionInfo> {
     const g = await this.storage.get<StoredGrant>("grant");
     if (!g || g.inFlight || this.sec() >= g.connectedAt + MAX_GRANT_S) return { connected: false };
     return { connected: true, connectedAt: g.connectedAt, endsAt: g.connectedAt + MAX_GRANT_S };

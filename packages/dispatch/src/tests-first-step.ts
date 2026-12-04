@@ -12,7 +12,10 @@
 // head, checked from the trees before any PR code runs, or the check fails closed (`runner-changed`). What stays the
 // head's is the tests and the implementation they import.
 //
-// It reports and doesn't block (ADR-0029): the job's conclusion is the check, and no ruleset requires it yet.
+// It reports and doesn't block (ADR-0029). Amended 2026-12-04: this job has no write token, so it hands its report to the
+// workflow's report job (`report=<json>` in GITHUB_OUTPUT, core testsFirstOutput), which posts `globalhost/tests-first`
+// as success or neutral (tests-first-report-step.ts). Its own exit code still says pass (0) or not (1) for older
+// workflows whose job is the check; the current template marks the step continue-on-error.
 import { spawn } from "node:child_process";
 import { mkdtemp, stat, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,8 +28,10 @@ import {
   MAX_TESTS_FIRST_COMMITS,
   parseFactoryYaml,
   renderTestsFirstReport,
+  TESTS_FIRST_OUTPUT,
   TESTS_FIRST_PHASES,
   testsFirstAnnotation,
+  testsFirstOutput,
   testsFirstPassed,
   validateFactoryConfig,
   type CommitChange,
@@ -299,8 +304,11 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
   const finish = async (report: TestsFirstReport): Promise<TestsFirstOutcome> => {
     const summary = renderTestsFirstReport(report);
     if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
-    // Workflow-command annotation: fixed text only, so nothing agent-written can inject another command.
-    log(`${testsFirstPassed(report.code) ? "::notice" : "::error"} title=tests-first::${testsFirstAnnotation(report.code)}`);
+    // For the report job: one line of JSON, so no path can start another output.
+    if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${TESTS_FIRST_OUTPUT}=${testsFirstOutput(report)}\n`);
+    // Workflow-command annotation: fixed text only, so nothing agent-written can inject another command. A finding is a
+    // warning: the check reports and doesn't block.
+    log(`${testsFirstPassed(report.code) ? "::notice" : "::warning"} title=tests-first::${testsFirstAnnotation(report.code)}`);
     return { report, summary };
   };
 

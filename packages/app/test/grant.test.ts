@@ -110,6 +110,31 @@ describe("refresh", () => {
     });
   }
 
+  it("a session read during a refresh waits for it and says connected, never 'not connected' over a live grant", async () => {
+    advance(3600);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let sent!: () => void;
+    const tokenSent = new Promise<void>((r) => (sent = r));
+    let refreshes = 0;
+    h.setMcp(async (path, init) => {
+      if (path === "/token") {
+        refreshes++;
+        sent();
+        await gate;
+        return jsonResp(tokenBody(2));
+      }
+      return rpcText(String(init.body), "ok");
+    });
+    const call = tool();
+    await tokenSent;
+    const session = h.fetch("/api/session", { jwt: await h.team.sign(ownerClaims(Math.floor(Date.now() / 1000))) }).then((r) => r.json());
+    release();
+    expect((await call).status).toBe(200);
+    expect(await session).toMatchObject({ connected: true });
+    expect(refreshes).toBe(1);
+  });
+
   it("an eviction while the refresh is out leaves the mark behind, and the next start sends nothing", async () => {
     let atRequest: unknown;
     let tokenCalls = 0;

@@ -1,4 +1,4 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first|tests-first-report>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
 import { PublishApiError, PublishRefusal } from "@globalhost/adapter-gce-vm-pull";
 import {
@@ -16,6 +16,7 @@ import {
   reviewStep,
   shipStep,
   testsFirstExitCode,
+  testsFirstReportStep,
   testsFirstStep,
   verifyOwnerMergeStep,
   vmReleasePublishStep,
@@ -113,12 +114,18 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       return 0;
     }
     if (argv[1] === "tests-first" && argv.length === 2) {
-      // P2-02, ADR-0029: the job's conclusion is the globalhost/tests-first check; any finding but a pass is red.
+      // P2-02, ADR-0029: any finding but a pass exits 1. The current template's step is continue-on-error and its report
+      // job posts the check (neutral for a finding); in an older template this job's conclusion was the check.
       const out = await testsFirstStep({ env, log, registry: deps.registry, profiles: deps.profiles });
       log(`tests-first: ${out.report.code}`);
       return testsFirstExitCode(out.report.code);
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first>");
+    if (argv[1] === "tests-first-report" && argv.length === 2) {
+      // ADR-0029 (amended 2026-12-04): posts globalhost/tests-first, success or neutral; the job fails only if it can't.
+      await testsFirstReportStep({ env, log });
+      return 0;
+    }
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first|tests-first-report>");
     return 2;
   } catch (e) {
     // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.

@@ -30,6 +30,12 @@ The plan text said the publisher would run the tests on the base. It can't: the 
 
 5. **It doesn't block merging yet.** No ruleset requires `globalhost/tests-first`, and the ship action's `ci-checks` shouldn't list it. The merge policy (P2-01c) can read it later as one input; making it required is a later decision.
 
+   *Amended 2026-12-04: report-only means never failing.* The job's conclusion was the check, so every finding showed as a failed check with no summary on the PR: job summaries don't reach the check run. That read as broken CI in the G.Host app ("1 failing" on numu-know #58, whose finding was `runner-changed`). It also kept `ship` from ever passing, because `summarizeChecks` counts any failing check run. The workflow now has two jobs:
+   - **Run job** (`tests-first: run the PR's tests`): same posture as before, contents read only. The step's exit code is unchanged, but the step is `continue-on-error`, so the job stays green. It writes its report as one line of JSON to the `report` output (core `testsFirstOutput`) and annotates a finding as a warning.
+   - **Report job** (`tests-first: post the check`, `needs` the run job, skipped only if the whole run is cancelled): `checks: write` only, no checkout, no PR code. `globalhost dispatch tests-first-report` reads the hand-off with zod (core `parseTestsFirstOutput`: closed code list, part names by the factory.yaml pattern, at most 200 paths). It posts `globalhost/tests-first` on the head with the fixed-text summary and a link to the run. The conclusion is `success` for `pass`/`not-applicable`. A finding is `neutral`, and so is a run job that left no report (an error before it judged, or its timeout), whose summary says so.
+
+   PR code ran in the run job and could write the hand-off. It could equally tamper with the old job's exit code, so this changes nothing about what the check proves (§Consequences). `ready_for_review` is no longer a trigger: it changes no commit, and re-running left the check pending while `ship` marked a draft ready (ADR-0025 amendment). An installed repo keeps its old one-job workflow, still red on a finding, until its workflow file and action pin are updated together.
+
 6. **No test command, no check.** A part whose profile returns no spec (web-app: no `test` script) is left out. With no part left the check passes as `not-applicable`. numu-know has no `test` script today, so it's `not-applicable` there until one is added.
 
 ## Consequences

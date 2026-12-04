@@ -7,10 +7,16 @@
 // part's profile (Profile.testsFirst), so nothing here names a test runner or language.
 //
 // Everything the history holds is agent-written: paths go out only through safePath, and every message is fixed text.
+import { z } from "zod";
+import { PART_NAME_PATTERN } from "./factory-yaml/schema.js";
 import { globMatch, scopeGlobToPart } from "./path-policy.js";
 import { pathForms, safePath } from "./guardrails.js";
 
-/** The check-run name: the installed workflow's job name. */
+/**
+ * The check-run name. Amended 2026-12-04 (ADR-0029): the installed workflow's report job posts it through the API,
+ * `success` for a pass or nothing to check and `neutral` for any finding or a run that didn't finish, so a report-only
+ * check never reads as failing. The job that runs the PR's code has another name and no write token.
+ */
 export const TESTS_FIRST_CHECK = "globalhost/tests-first";
 
 /** Paths listed in a report; the rest are counted. */
@@ -247,6 +253,8 @@ const PHASE_LABEL: Readonly<Record<TestsFirstPhase, string>> = {
 export interface TestsFirstReport extends TestsFirstJudgement {
   /** Paths the code is about (non-test files in the first commit, tests missing at the head, changed runner files), raw; the renderer makes them safe. */
   paths?: readonly string[];
+  /** Paths left out before `paths` (the hand-off carries at most MAX_TESTS_FIRST_OUTPUT_PATHS); counted in "and N more". */
+  pathsOmitted?: number;
 }
 
 /**
@@ -255,7 +263,7 @@ export interface TestsFirstReport extends TestsFirstJudgement {
  */
 export function renderTestsFirstReport(report: TestsFirstReport): string {
   const ok = testsFirstPassed(report.code);
-  const lines = [`### ${TESTS_FIRST_CHECK}: ${ok ? "passed" : "failed"} (\`${report.code}\`)`, "", TESTS_FIRST_MESSAGES[report.code]];
+  const lines = [`### ${TESTS_FIRST_CHECK}: ${ok ? "passed" : "finding"} (\`${report.code}\`)`, "", TESTS_FIRST_MESSAGES[report.code]];
   if (report.part !== undefined && report.phase !== undefined) {
     lines.push("", `Part \`${safePath(report.part)}\`, on ${PHASE_LABEL[report.phase]}.`);
   }
@@ -264,7 +272,8 @@ export function renderTestsFirstReport(report: TestsFirstReport): string {
     const all = [...new Set(paths.map(safePath))].sort();
     const shown = all.slice(0, MAX_TESTS_FIRST_PATHS);
     lines.push("", ...shown.map((p) => `- \`${p}\``));
-    if (all.length > shown.length) lines.push(`- and ${all.length - shown.length} more`);
+    const more = all.length - shown.length + (report.pathsOmitted ?? 0);
+    if (more > 0) lines.push(`- and ${more} more`);
   }
   if (!ok) lines.push("", "This check reports; it doesn't block merging (ADR-0029).");
   return `${lines.join("\n")}\n`;
@@ -273,4 +282,97 @@ export function renderTestsFirstReport(report: TestsFirstReport): string {
 /** A one-line annotation: fixed text and the code only. */
 export function testsFirstAnnotation(code: TestsFirstCode): string {
   return `${TESTS_FIRST_CHECK} ${code}: ${TESTS_FIRST_MESSAGES[code]}`;
+}
+
+// ---- the hand-off from the job that runs PR code to the job that posts the check (amended 2026-12-04) ----------------
+
+/** Paths carried in the hand-off; the renderer shows MAX_TESTS_FIRST_PATHS and counts the rest. */
+export const MAX_TESTS_FIRST_OUTPUT_PATHS = 200;
+
+/** The step output's name (`report=<json>` in GITHUB_OUTPUT). */
+export const TESTS_FIRST_OUTPUT = "report";
+
+/**
+ * The report as one line of JSON for GITHUB_OUTPUT. JSON escapes every newline, so a path can't end the line and add
+ * another output. Paths stay raw (the renderer makes them safe); past MAX_TESTS_FIRST_OUTPUT_PATHS they're counted.
+ */
+export function testsFirstOutput(report: TestsFirstReport): string {
+  const paths = report.paths ?? [];
+  return JSON.stringify({
+    v: 1,
+    code: report.code,
+    ...(report.part !== undefined ? { part: report.part } : {}),
+    ...(report.phase !== undefined ? { phase: report.phase } : {}),
+    ...(paths.length > 0 ? { paths: paths.slice(0, MAX_TESTS_FIRST_OUTPUT_PATHS), more: Math.max(0, paths.length - MAX_TESTS_FIRST_OUTPUT_PATHS) } : {}),
+  });
+}
+
+const OutputSchema = z.strictObject({
+  v: z.literal(1),
+  code: z.enum(TESTS_FIRST_CODES),
+  part: z.string().regex(PART_NAME_PATTERN).optional(),
+  phase: z.enum(TESTS_FIRST_PHASES).optional(),
+  paths: z.array(z.string().min(1).max(4096)).max(MAX_TESTS_FIRST_OUTPUT_PATHS).optional(),
+  more: z.number().int().min(0).max(1_000_000).optional(),
+});
+
+/**
+ * The hand-off read back in the report job. It was written in a job that ran the PR's code, which could have written
+ * anything there (as it could tamper with the job's own exit code before): so it is data, checked field by field, and
+ * anything malformed reads as no report.
+ */
+export function parseTestsFirstOutput(raw: string | undefined): TestsFirstReport | undefined {
+  if (!raw || raw.length > 1_000_000) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const o = OutputSchema.safeParse(json);
+  if (!o.success) return undefined;
+  const { code, part, phase, paths, more } = o.data;
+  return {
+    code,
+    ...(part !== undefined ? { part } : {}),
+    ...(phase !== undefined ? { phase } : {}),
+    ...(paths && paths.length > 0 ? { paths } : {}),
+    ...(more ? { pathsOmitted: more } : {}),
+  };
+}
+
+/** How the run that should have produced a report ended (the workflow's `needs.<job>.result`). */
+export const TESTS_FIRST_JOB_RESULTS = ["success", "failure", "cancelled", "skipped"] as const;
+
+export interface TestsFirstCheckRun {
+  conclusion: "success" | "neutral";
+  title: string;
+  summary: string;
+}
+
+/**
+ * The check run the report job posts. Report-only (ADR-0029 §5): `success` for a pass or nothing to check, `neutral`
+ * for any finding, and `neutral` with an explanation when there's no report at all (the run errored, timed out or was
+ * cancelled), so nothing here ever reads as a failed check.
+ */
+export function testsFirstCheckRun(report: TestsFirstReport | undefined, jobResult: string | undefined): TestsFirstCheckRun {
+  if (report) {
+    const ok = testsFirstPassed(report.code);
+    return {
+      conclusion: ok ? "success" : "neutral",
+      title: report.code === "pass" ? "Tests came first" : report.code === "not-applicable" ? "Nothing to check" : `Finding: ${report.code} (report-only)`,
+      summary: renderTestsFirstReport(report),
+    };
+  }
+  const result = (TESTS_FIRST_JOB_RESULTS as readonly string[]).includes(jobResult ?? "") ? jobResult! : "unknown";
+  const lines = [
+    `### ${TESTS_FIRST_CHECK}: didn't finish`,
+    "",
+    result === "cancelled"
+      ? "The job that runs the PR's tests was cancelled (a newer push, or the job's time limit) before it wrote a report, so there's no result for this head."
+      : `The job that runs the PR's tests ended (\`${result}\`) without a report, so there's no result for this head: the check errored before it could judge. The run's log (Details) says where it stopped.`,
+    "",
+    "This check reports; it doesn't block merging (ADR-0029).",
+  ];
+  return { conclusion: "neutral", title: "No result (report-only)", summary: `${lines.join("\n")}\n` };
 }

@@ -18,6 +18,7 @@ import { findConfirmLink, type ConfirmKind } from "./links.js";
 import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId } from "./model.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
+import { headerStatus, needsStaleNote, RECONNECT_LABEL, STALE_NOTE } from "./status.js";
 import { ACTION_LABEL, inboxView, itemView } from "./view.js";
 
 /** Must match TT_POLICY in the Worker's CSP (`trusted-types ghost-sw`). */
@@ -46,6 +47,8 @@ function button(label: string, onClick: () => void, cls = "btn primary"): HTMLBu
 }
 
 function show(...children: Child[]): void {
+  // Every new screen starts as not live; the inbox and item mark themselves once their data has come.
+  delete main.dataset.live;
   main.replaceChildren(...children);
   main.focus({ preventScroll: true });
 }
@@ -74,12 +77,19 @@ const REASON_TEXT: Record<string, string> = {
   refresh_failed: "The MCP server refused to renew the connection.",
 };
 
+/** Starts the connect flow (the MCP server's sign-in and consent passkey); false if it couldn't start. */
+async function connectNow(): Promise<boolean> {
+  const url = await startConnect();
+  if (!url) return false;
+  location.assign(url);
+  return true;
+}
+
 function renderConnect(reason: string): void {
   const go = button("Connect", () => {
     go.disabled = true;
-    void startConnect().then((url) => {
-      if (url) location.assign(url);
-      else {
+    void connectNow().then((ok) => {
+      if (!ok) {
         go.disabled = false;
         statusEl.textContent = "Couldn't start connecting. Try again.";
       }
@@ -107,11 +117,38 @@ function renderProblem(r: Exclude<ToolResult, { ok: true }>): void {
   show(heading("Something went wrong"), panel("The factory didn't answer. Try again in a moment.", button("Try again", () => route())));
 }
 
-/** The header's one line of connection state: empty while all is well. */
+/**
+ * The header's one line of connection state: empty while all is well, "Offline", or a Reconnect button when the grant
+ * has lapsed. A screen of factory data still showing then gets a note that it may be out of date (status.ts).
+ */
 async function refreshStatus(): Promise<void> {
-  const s = await getSession();
-  if (typeof s === "string") statusEl.textContent = s === "offline" ? "Offline" : "";
-  else statusEl.textContent = s.connected ? "" : "Not connected";
+  const st = headerStatus(await getSession());
+  if (st.kind === "reconnect") {
+    const b = button(
+      RECONNECT_LABEL,
+      () => {
+        b.disabled = true;
+        void connectNow().then((ok) => {
+          if (!ok) {
+            b.disabled = false;
+            b.textContent = "Couldn't start. Try again";
+          }
+        });
+      },
+      "status-action",
+    );
+    statusEl.replaceChildren(b);
+  } else statusEl.textContent = st.kind === "offline" ? "Offline" : "";
+  const note = main.querySelector(".stale-note");
+  if (needsStaleNote(main.dataset.live === "1", st)) {
+    if (!note) main.prepend(el("p", "note stale-note", STALE_NOTE));
+  } else note?.remove();
+}
+
+/** Marks the screen as showing data fetched just now, and checks the header against it. */
+function markLive(): void {
+  main.dataset.live = "1";
+  void refreshStatus();
 }
 
 // ---- screens --------------------------------------------------------------------------------------------------------
@@ -150,6 +187,7 @@ async function renderInbox(): Promise<void> {
   if (!model) {
     // Without a structured copy (an older MCP server, or a refusal): the tool's text, as before.
     show(top, renderToolText(doc, r.text, { onRef: (ref) => openItem(ref.repo, ref.number) }) as unknown as Node);
+    markLive();
     return;
   }
   const list = scopes(model, p.ok && !p.isError ? parseProducts(p.structured) : null);
@@ -159,6 +197,7 @@ async function renderInbox(): Promise<void> {
   };
   show(top);
   draw(savedScope());
+  markLive();
 }
 
 async function renderItem(repo: string, number: number): Promise<void> {
@@ -170,6 +209,7 @@ async function renderItem(repo: string, number: number): Promise<void> {
     const isPr = model.kind === "pr";
     const view = itemView(doc, model, { action: (id) => runAction(id, repo, number, isPr), open: openItem });
     show(back(), view as unknown as Node);
+    markLive();
     return;
   }
   // The text, with every action of its kind (the server refuses whichever doesn't fit).
@@ -182,6 +222,7 @@ async function renderItem(repo: string, number: number): Promise<void> {
     parts.push(row);
   }
   show(...parts, out);
+  markLive();
 }
 
 // ---- actions --------------------------------------------------------------------------------------------------------
@@ -547,6 +588,10 @@ function registerServiceWorker(): void {
 window.addEventListener("hashchange", route);
 window.addEventListener("online", () => void refreshStatus());
 window.addEventListener("offline", () => void refreshStatus());
+// Back to the home-screen app after a while: the grant may have lapsed under the screen that's showing.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void refreshStatus();
+});
 registerServiceWorker();
 initChatEntry();
 void refreshStatus();

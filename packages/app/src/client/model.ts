@@ -310,10 +310,14 @@ const escalated = (s: Situation) => {
   const rv = onHead(s);
   return !!rv && (rv.verdict === "escalate" || rv.escalations);
 };
-/** The owner's ship can go ahead: a review of the head that isn't an escalation, and not a draft. */
+/**
+ * The owner's ship can go ahead: a review of the head that isn't an escalation. A draft counts for a factory PR only: the
+ * publisher opens every factory PR as a draft, and `ship` marks one ready for review itself before it hands out the
+ * link (ADR-0025, 2026-12-04 amendment). Anyone else's draft stays a draft.
+ */
 const shippable = (s: Situation) => {
   const rv = onHead(s);
-  return !!rv && rv.verdict !== "escalate" && !rv.escalations && !s.draft;
+  return !!rv && rv.verdict !== "escalate" && !rv.escalations && (!s.draft || s.factoryPr);
 };
 const has = (s: Situation, l: string) => s.labels.has(l);
 const isPr = (s: Situation) => s.kind === "pr";
@@ -357,6 +361,7 @@ export const STATE_RULES: readonly Rule[] = [
   { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
   { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), rank: 5, primary: "fix_review" },
   { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), rank: 6, primary: "ship" },
+  // Someone else's draft with a passing review (a factory draft is shippable above: ship marks it ready).
   { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), rank: 12, primary: null },
   { name: "not-checked", when: (s) => isPr(s) && s.factoryPr && !s.reviewChecked, group: "progress", chip: c("Not checked", "calm"), rank: 13, primary: null },
   { name: "pr-building", when: (s) => isPr(s) && (has(s, "factory:building") || has(s, "factory:build")), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },

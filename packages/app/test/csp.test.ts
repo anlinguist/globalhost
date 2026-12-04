@@ -124,6 +124,13 @@ describe("the shell's own files", () => {
     expect(html).toMatch(/<meta name="theme-color" content="#14161F" media="\(prefers-color-scheme: dark\)">/);
   });
 
+  it("`hidden` beats every display rule, so the Chat link stays hidden while chat is off", () => {
+    const css = read("public/styles.css");
+    // .icon-link sets display: inline-flex, which would otherwise override the UA's [hidden] rule.
+    expect(css).toMatch(/^\[hidden\] \{ display: none !important; \}$/m);
+    expect(read("public/index.html")).toContain('<a class="icon-link" id="chat-link" href="#/chat" hidden>Chat</a>');
+  });
+
   it("the stylesheet loads no fonts, images or imports from anywhere", () => {
     const css = read("public/styles.css");
     expect(css).not.toMatch(/@import|url\(|@font-face/);

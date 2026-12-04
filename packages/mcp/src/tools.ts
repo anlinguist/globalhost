@@ -641,7 +641,7 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     const isGate = (c: (typeof checks.check_runs)[number]) => (c.name === MERGE_POLICY_CHECK || c.name === MERGE_DECISION_CHECK) && c.app?.slug === ctx.cfg.mergeAppSlug;
     const runs = checks.check_runs.filter((c) => !isGate(c));
     const policyRuns = checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_POLICY_CHECK);
-    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"));
+    const { gate, why } = shipGate(policyRuns, labels.includes("factory:ship"), pr.draft === true);
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
@@ -803,14 +803,17 @@ const GATE_TEXT: Record<ShipGate, string> = {
  *   - success: passed;
  *   - still running ("Waiting"), "Not yet" or "Updating the branch": in progress while the PR carries `factory:ship`
  *     or after a branch update, else waiting (a stale run from before any ship, say while it was a draft);
- *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why;
+ *   - "Refused" or "Merge failed": refused, with the run's title and summary so the owner sees why; except on a draft
+ *     without `factory:ship`, where it's waiting: the policy runs on every CI and review completion and refuses every
+ *     draft first, but nobody has shipped yet, and `ship` marks a draft factory PR ready itself (ADR-0025 amendment);
  *   - any other failure: waiting, or in progress with the ship label on.
  */
-export function shipGate(runs: readonly GateRun[], shipLabel: boolean): { gate: ShipGate | null; why: string | null } {
+export function shipGate(runs: readonly GateRun[], shipLabel: boolean, draft = false): { gate: ShipGate | null; why: string | null } {
   if (runs.length === 0) return { gate: null, why: null };
   const latest = runs.reduce((a, b, i) => ((b.id ?? i) >= (a.run.id ?? a.i) ? { run: b, i } : a), { run: runs[0]!, i: 0 }).run;
   if (latest.status === "completed" && latest.conclusion === "success") return { gate: "passed", why: null };
   const title = (latest.output?.title ?? "").trim();
+  if (latest.status === "completed" && title === "Refused" && draft && !shipLabel) return { gate: "waiting", why: null };
   if (latest.status === "completed" && (title === "Refused" || title === "Merge failed")) {
     const summary = (latest.output?.summary ?? "").trim();
     return { gate: "refused", why: summary ? `${title}: ${summary}` : title };

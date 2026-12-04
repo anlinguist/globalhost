@@ -73,6 +73,10 @@ export interface ShipView {
   verdict: "pass" | "changes";
   checksPassed: number;
   previews: string[];
+  /** Still a draft: only with `allowDraft`, when `ship` marks it ready itself (ADR-0025, 2026-12-04 amendment). */
+  draft: boolean;
+  /** The PR's GraphQL node ID, for marking it ready. */
+  nodeId: string | null;
 }
 
 const RepoInfo = z.object({ default_branch: z.string().min(1) });
@@ -96,8 +100,10 @@ const refuse = (reason: string, text: string): never => {
  * The ADR-0021 §6 conditions, read fresh: an open, non-draft factory PR into the default branch, opened by the factory
  * bot from a same-repo `factory/issue-<n>` branch, for an issue the owner opened or started; no conflict; every check
  * on the head passed; a factory review verdict on the head with no escalations. Throws WriteRefused with fixed text.
+ * `allowDraft` (the `ship` tool only, never the confirmation): a draft passes every other condition and comes back with
+ * `draft: true`, so the tool can mark it ready before handing out the link.
  */
-export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: number, info: ProductInfo, expectSha?: string): Promise<ShipView> {
+export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: number, info: ProductInfo, expectSha?: string, opts: { allowDraft?: boolean } = {}): Promise<ShipView> {
   const defaultBranch = (await gh.get(`/repos/${repo}`, RepoInfo)).default_branch;
   const pull = await gh.get(`/repos/${repo}/pulls/${pr}`, PullSchema);
   const sha = pull.head.sha;
@@ -110,7 +116,7 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
     refuse("not_factory", `${repo}#${pr} isn't a factory PR (a same-repo factory/issue-N branch opened by the factory).`);
   }
   if (pull.base.ref !== defaultBranch) refuse("wrong_base", `${repo}#${pr} doesn't target the default branch.`);
-  if (pull.draft) refuse("draft", `${repo}#${pr} is a draft.`);
+  if (pull.draft && !opts.allowDraft) refuse("draft", `${repo}#${pr} is a draft.`);
   if (pull.mergeable === false || pull.mergeable_state === "dirty") refuse("conflict", `${repo}#${pr} has a merge conflict.`);
 
   // Origin: the factory issue was opened by the owner or the bot, or an owner started it directly (not via an App).
@@ -180,7 +186,37 @@ export async function shipChecks(ctx: Ctx, gh: GitHubReader, repo: string, pr: n
     verdict: review!.verdict as "pass" | "changes",
     checksPassed: passed,
     previews: previewLinks(info, pr),
+    draft: pull.draft === true,
+    nodeId: pull.node_id ?? null,
   };
+}
+
+const READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft headRefOid } } }";
+const ReadyAnswer = z.object({ markPullRequestReadyForReview: z.object({ pullRequest: z.object({ isDraft: z.boolean(), headRefOid: z.string() }) }) });
+
+/**
+ * Marks a draft factory PR ready for review, as the owner (ADR-0025, 2026-12-04 amendment). The publisher opens every
+ * factory PR as a draft and the ship conditions refuse drafts, so `ship` does this one write before it hands out the
+ * link: only after every other condition passed (a same-repo factory/issue-N PR by the factory bot, reviewed on this
+ * head with no escalation), counted against the write budget and refused while the factory is paused. It changes no
+ * commit, so the head (and the review and ship binding to it) stays the same; the answer's head is checked anyway.
+ */
+async function markReady(ctx: Ctx, gh: GitHubReader, view: ShipView): Promise<void> {
+  if (!view.nodeId) refuse("draft", `${view.repo}#${view.pr} is a draft, and its ID to mark it ready couldn't be read.`);
+  await assertNotPaused(ctx);
+  await spendWrite(ctx);
+  let answer: z.infer<typeof ReadyAnswer>;
+  try {
+    answer = await gh.graphql(READY_MUTATION, { id: view.nodeId }, ReadyAnswer);
+  } catch (err) {
+    if (err instanceof GitHubError) refuse("ready_failed", `${view.repo}#${view.pr} is a draft, and GitHub didn't mark it ready for review (HTTP ${err.status}).`);
+    throw err;
+  }
+  const after = answer.markPullRequestReadyForReview.pullRequest;
+  if (after.isDraft) refuse("ready_failed", `${view.repo}#${view.pr} is still a draft after asking GitHub to mark it ready.`);
+  if (after.headRefOid !== view.sha) {
+    throw new WriteRefused("head_moved", `${view.repo}#${view.pr} was marked ready for review, but it has a new head since ship was asked for. Ask for ship again to review the new head.`);
+  }
 }
 
 /** The ship page link: the challenge inputs, in the fragment (a browser never sends it to a server). */
@@ -197,14 +233,17 @@ export async function runShip(ctx: Ctx, gh: GitHubReader, args: z.infer<typeof S
     throw new WriteRefused("no_ship_passkey", `No ship passkey is configured on this server (SHIP_PASSKEYS). Register one at ${ctx.cfg.shipOrigin}/register first. Nothing was changed.`);
   }
   const info = await assertProduct(gh, args.repo);
-  const view = await shipChecks(ctx, gh, args.repo, args.pr, info);
+  const view = await shipChecks(ctx, gh, args.repo, args.pr, info, undefined, { allowDraft: true });
   if (!(await ctx.state.rateLimit("ship:all", SHIPS_PER_HOUR, 3600))) {
     throw new WriteRefused("rate_limited", `The ship limit (${SHIPS_PER_HOUR} an hour) is used up. Nothing was changed; try again later.`);
   }
+  if (view.draft) await markReady(ctx, gh, view);
   const link: ShipLink = { repo: args.repo, pr: args.pr, sha: view.sha, iat: Math.floor(ctx.deps.now() / 1000), nonce: randomToken(24) };
   await ctx.state.createShipLink(link);
   return [
-    `Ready to ship ${args.repo}#${args.pr} at \`${view.sha.slice(0, 12)}\`, but nothing has happened yet.`,
+    view.draft
+      ? `${args.repo}#${args.pr} was a draft: it's now marked ready for review, as you (its head didn't change). Ready to ship it at \`${view.sha.slice(0, 12)}\`, but nothing else has happened yet.`
+      : `Ready to ship ${args.repo}#${args.pr} at \`${view.sha.slice(0, 12)}\`, but nothing has happened yet.`,
     `The owner must open ${shipLinkUrl(ctx, link)} within ${SHIP_CONFIRM_TTL_S / 60} minutes, check that it shows ${args.repo.toLowerCase()} #${args.pr} at ${view.sha}, and confirm with the ship passkey.`,
     "This server checks everything again before labelling the PR. After that, the ship action merges it once its checks pass. A push in the meantime cancels the ship.",
   ].join(" ");

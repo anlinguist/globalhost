@@ -38,13 +38,18 @@
 #   tests-first    globalhost-tests-first.yml (P2-02, ADR-0029): the acceptance-tests-first check on a factory PR. Runs PR
 #                  code, so give it no token, secret or environment: it reads the full-history checkout in
 #                  GITHUB_WORKSPACE, GLOBALHOST_PR_BASE_SHA / GLOBALHOST_PR_HEAD_SHA, and GLOBALHOST_PRODUCT_PATH (the
-#                  PATH the product's tests run with). Exits non-zero on any finding but a pass.
+#                  PATH the product's tests run with). Writes its report as the `report` output for the report job
+#                  and exits non-zero on any finding but a pass (the template marks the step continue-on-error).
+#   tests-first-report  the same workflow's report job (ADR-0029, amended 2026-12-04): runs no PR code; posts the
+#                  check globalhost/tests-first on GLOBALHOST_PR_HEAD_SHA from GLOBALHOST_TESTS_FIRST_REPORT (the run
+#                  job's `report` output) and GLOBALHOST_TESTS_FIRST_RESULT (its result): success for a pass or nothing
+#                  to check, neutral otherwise. Needs GITHUB_TOKEN with checks: write.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish, cloud-run-deploy, cloud-run-rollback or tests-first)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish, cloud-run-deploy, cloud-run-rollback, tests-first or tests-first-report)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | cloud-run-deploy | cloud-run-rollback | tests-first
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | cloud-run-deploy | cloud-run-rollback | tests-first | tests-first-report
     required: true
   owner-ids:
     description: "verify-owner-merge, ship, guardrails: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"
@@ -125,6 +130,9 @@ outputs:
   timeout:
     description: "review-gate: the review job's timeout-minutes (= limits.perRunMinutes; review, unlabel)"
     value: ${{ steps.dispatch.outputs.timeout }}
+  report:
+    description: "tests-first: the report as one line of JSON, for the tests-first-report step (data: PR code ran in this job)"
+    value: ${{ steps.dispatch.outputs.report }}
 runs:
   using: composite
   steps:

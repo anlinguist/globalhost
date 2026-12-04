@@ -184,6 +184,8 @@ export type Issue = z.infer<typeof IssueSchema>;
 
 export const PullSchema = z.object({
   number: z.number().int(),
+  /** The GraphQL node ID (ship marks a draft factory PR ready with it). */
+  node_id: z.string().optional(),
   title: z.string(),
   state: z.string(),
   draft: z.boolean().optional(),
@@ -351,6 +353,32 @@ export class GitHubReader {
     );
     if (!resp.ok) throw new GitHubError(path.split("?")[0]!, resp.status);
     return schema.parse(resp.status === 204 ? {} : await resp.json());
+  }
+
+  /**
+   * A GraphQL mutation or query with the owner's token, inside the same subrequest budget. GraphQL answers errors with
+   * HTTP 200 and an `errors` array: any error throws GitHubError (status 422), so a write that didn't happen never reads
+   * as done.
+   */
+  async graphql<T>(query: string, variables: Record<string, unknown>, schema: z.ZodType<T>): Promise<T> {
+    if (this.remaining-- <= 0) throw new Error("GitHub request budget for this call is used up");
+    const resp = await this.authed((token) =>
+      this.fetchImpl(`${API}/graphql`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "user-agent": "globalhost-mcp",
+        },
+        body: JSON.stringify({ query, variables }),
+      }),
+    );
+    if (!resp.ok) throw new GitHubError("/graphql", resp.status);
+    const body = z.object({ data: z.unknown().optional(), errors: z.array(z.unknown()).optional() }).parse(await resp.json());
+    if (body.errors && body.errors.length > 0) throw new GitHubError("/graphql", 422);
+    return schema.parse(body.data);
   }
 
   user(): Promise<z.infer<typeof UserSchema>> {

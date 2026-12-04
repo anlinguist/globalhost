@@ -6,6 +6,10 @@ import {
   MAX_TESTS_FIRST_PATHS,
   owningPart,
   renderTestsFirstReport,
+  parseTestsFirstOutput,
+  testsFirstCheckRun,
+  testsFirstOutput,
+  MAX_TESTS_FIRST_OUTPUT_PATHS,
   testFilePart,
   TESTS_FIRST_CHECK,
   TESTS_FIRST_CODES,
@@ -217,9 +221,72 @@ describe("reporting", () => {
 
   it("names the part and phase for phase results", () => {
     const out = renderTestsFirstReport({ code: "tests-pass-on-base", part: "web", phase: "tests-on-base" });
-    expect(out).toContain("failed (`tests-pass-on-base`)");
+    expect(out).toContain("finding (`tests-pass-on-base`)");
+    expect(out).not.toContain("failed");
     expect(out).toContain("Part `web`, on the PR's merge base plus the first commit's tests");
     expect(renderTestsFirstReport({ code: "pass" })).toContain("passed (`pass`)");
+  });
+});
+
+describe("the hand-off to the report job, and the check it posts (amended 2026-12-04)", () => {
+  it("round-trips every code as one line, with part, phase and paths", () => {
+    for (const code of TESTS_FIRST_CODES) {
+      const line = testsFirstOutput({ code, part: "web", phase: "head", paths: ["a.ts", "line\nbreak.ts"] });
+      expect(line).not.toContain("\n");
+      expect(parseTestsFirstOutput(line)).toEqual({ code, part: "web", phase: "head", paths: ["a.ts", "line\nbreak.ts"] });
+    }
+  });
+
+  it("carries at most MAX_TESTS_FIRST_OUTPUT_PATHS paths and counts the rest in the summary", () => {
+    const many = Array.from({ length: MAX_TESTS_FIRST_OUTPUT_PATHS + 7 }, (_, i) => `src/f${String(i).padStart(3, "0")}.ts`);
+    const back = parseTestsFirstOutput(testsFirstOutput({ code: "runner-changed", paths: many }))!;
+    expect(back.paths).toHaveLength(MAX_TESTS_FIRST_OUTPUT_PATHS);
+    expect(back.pathsOmitted).toBe(7);
+    expect(renderTestsFirstReport(back)).toContain(`- and ${MAX_TESTS_FIRST_OUTPUT_PATHS + 7 - MAX_TESTS_FIRST_PATHS} more`);
+  });
+
+  it("reads anything malformed (PR code could have written it) as no report", () => {
+    for (const bad of [
+      undefined,
+      "",
+      "not json",
+      "{}",
+      JSON.stringify({ v: 2, code: "pass" }),
+      JSON.stringify({ v: 1, code: "all-good" }),
+      JSON.stringify({ v: 1, code: "pass", extra: 1 }),
+      JSON.stringify({ v: 1, code: "head-fails", part: "../x" }),
+      JSON.stringify({ v: 1, code: "head-fails", part: "Web Part" }),
+      JSON.stringify({ v: 1, code: "head-fails", phase: "later" }),
+      JSON.stringify({ v: 1, code: "runner-changed", paths: [""] }),
+      JSON.stringify({ v: 1, code: "runner-changed", paths: Array(MAX_TESTS_FIRST_OUTPUT_PATHS + 1).fill("a") }),
+      JSON.stringify({ v: 1, code: "runner-changed", more: -1 }),
+      "x".repeat(1_000_001),
+    ]) {
+      expect(parseTestsFirstOutput(bad), String(bad).slice(0, 60)).toBeUndefined();
+    }
+  });
+
+  it("never posts a failing conclusion: success for pass or nothing to check, neutral for every finding", () => {
+    for (const code of TESTS_FIRST_CODES) {
+      const run = testsFirstCheckRun({ code }, "success");
+      expect(run.conclusion).toBe(testsFirstPassed(code) ? "success" : "neutral");
+      expect(run.summary).toContain(TESTS_FIRST_MESSAGES[code]);
+      if (!testsFirstPassed(code)) {
+        expect(run.title).toBe(`Finding: ${code} (report-only)`);
+        expect(run.summary).toContain("doesn't block merging");
+      }
+    }
+  });
+
+  it("explains a run that ended without a report, neutral, naming only a known job result", () => {
+    const failed = testsFirstCheckRun(undefined, "failure");
+    expect(failed).toMatchObject({ conclusion: "neutral", title: "No result (report-only)" });
+    expect(failed.summary).toContain("errored before it could judge");
+    expect(failed.summary).toContain("(`failure`)");
+    expect(testsFirstCheckRun(undefined, "cancelled").summary).toContain("was cancelled");
+    const odd = testsFirstCheckRun(undefined, "`<img src=x>`");
+    expect(odd.summary).toContain("(`unknown`)");
+    expect(odd.summary).not.toContain("<img");
   });
 });
 
