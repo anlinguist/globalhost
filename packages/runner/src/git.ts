@@ -52,11 +52,13 @@ export const GIT_SAFETY_ARGS: readonly string[] = [
 ];
 
 /** git with hooks off, no auto maintenance, and no user or system config; exported for other trusted callers (assessments). */
-export async function git(args: string[], opts: { cwd?: string; token?: string } = {}): Promise<string> {
+export async function git(args: string[], opts: { cwd?: string; token?: string; signal?: AbortSignal } = {}): Promise<string> {
   const { stdout } = await run("git", [...GIT_SAFETY_ARGS, ...args], {
     cwd: opts.cwd,
     env: gitEnv(opts.token),
     maxBuffer: 64 * 1024 * 1024,
+    // An aborted call kills git outright (a time budget ran out); the caller removes the temp dir.
+    ...(opts.signal ? { signal: opts.signal, killSignal: "SIGKILL" as const } : {}),
   });
   return stdout;
 }
@@ -113,6 +115,8 @@ export interface ReviewBundleRequest {
   pr: number;
   /** The head SHA the caller decided to review (e.g. the CI run's head). A PR that moved since is refused. */
   headSha: string;
+  /** Aborts the clone and fetch (git is killed) when the caller's time is up. */
+  signal?: AbortSignal;
 }
 
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -174,17 +178,19 @@ export async function bundleReviewFrom(source: string, req: ReviewBundleRequest,
 async function bundleReviewInto(
   dir: string,
   source: string,
-  { baseBranch, pr, headSha }: ReviewBundleRequest,
+  { baseBranch, pr, headSha, signal }: ReviewBundleRequest,
   headBranch: string,
   token: string | undefined,
 ): Promise<ReviewBundle> {
   const bareDir = join(dir, "repo.git");
   await git(["clone", "--quiet", "--bare", "--single-branch", "--no-tags", "--branch", baseBranch, "--", source, bareDir], {
     token,
+    ...(signal ? { signal } : {}),
   });
   await git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", source, `+refs/pull/${pr}/head:refs/heads/${headBranch}`], {
     cwd: bareDir,
     token,
+    ...(signal ? { signal } : {}),
   });
   await assertNoStoredCredentials(bareDir);
   const fetchedHead = (await git(["rev-parse", "--verify", `refs/heads/${headBranch}^{commit}`], { cwd: bareDir })).trim();

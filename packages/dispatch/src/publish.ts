@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { evaluatePathPolicy, pathPolicyAllows, type FactoryConfig } from "@globalhost/core";
+import { evaluatePathPolicy, pathPolicyAllows, type FactoryConfig, type RunProvenance } from "@globalhost/core";
 import { inspectResultBundle, type RepoBundle, type RunRecord } from "@globalhost/runner";
 import { z } from "zod";
 import { UnsafeCommitError, neutralizeClosingKeywords, rewriteClosingKeywords } from "./closing-keywords.js";
@@ -90,9 +90,25 @@ export function runReport(record: RunRecord, extra: string[] = []): string {
   lines.push(
     "",
     `<sub>Steer the builder by commenting on its PR. Start a comment with \`>\` or include \`[no-factory]\` to leave it alone. Session \`${record.sessionId}\`.</sub>`,
-    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd, ...(record.provenance?.viaOwnerApp ? { tainted: true as const } : {}) }),
+    marker({ role: record.role, session: record.sessionId, run: record.runId, costUsd: record.costUsd, ...provenanceFlag(record.provenance) }),
   );
   return lines.join("\n");
+}
+
+/**
+ * The run's provenance as its marker records it. `tainted` when an owner action behind it was made through an App (or
+ * couldn't be verified), or an earlier run was tainted. Otherwise nothing: never `clean`.
+ *
+ * `clean: true` means ADR-0015 §7's whole definition (ADR-0034 §3): no owner action through an App, no untrusted input
+ * seen by the run (fenced or not), and no web, package or GitHub egress beyond the allowed set. Today the harness
+ * proves only the first. It doesn't record what untrusted text a session read (an owner's issue can quote anything,
+ * and CI logs and review text reach fix rounds) or what the sandbox's egress actually reached. So no marker says
+ * `clean`, the merge policy reads every chain as unproven, and every decision escalates until the runner records
+ * those two facts and this function is changed with them.
+ */
+export function provenanceFlag(p: RunProvenance | undefined): { tainted: true } | Record<string, never> {
+  if (p === undefined) return {};
+  return p.viaOwnerApp || p.sources.length > 0 ? { tainted: true } : {};
 }
 
 export interface PublishContext {
@@ -246,7 +262,9 @@ export function pullRequestBody(issue: number): string {
   return [
     `Refs #${issue}. The factory closes the issue once this merge deploys.`,
     "",
-    "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR. The owner merges.",
+    "Built by the globalhost builder; the run report is in the first comment. CI and the preview run on this PR.",
+    "",
+    "Merging: the owner ships it (`factory:ship`) or merges it. Only at autonomy L3 may the factory's merge policy merge this exact head itself, when review, guardrails, provenance and CI all allow it (ADR-0015, ADR-0034); below L3 it only records what it would have done.",
   ].join("\n");
 }
 

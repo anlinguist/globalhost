@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import {
   evaluateGuardrails,
   guardrailInputsFor,
+  releaseSafeFor,
   parseFactoryYaml,
   validateFactoryConfig,
   MAX_FACTORY_YAML_BYTES,
@@ -22,6 +23,7 @@ import {
   type GuardrailRegistry,
   type GuardrailReport,
   type Registry,
+  type ReleaseSafetyRegistry,
 } from "@globalhost/core";
 import { GIT_SAFETY_ARGS } from "@globalhost/runner";
 import { z } from "zod";
@@ -79,7 +81,19 @@ export type EvalInput = z.infer<typeof EvalInputSchema>;
  * intersects them with the workflow file's again and recomputes every approval itself from its own label evidence, so
  * this answer can't clear a guardrail or add an owner (ADR-0028 §3).
  */
-export type EvalOutput = { ok: true; report: GuardrailReport; ownerIds: number[] } | { ok: false; code: EvalFailureCode };
+export type EvalOutput = { ok: true; report: GuardrailReport; ownerIds: number[]; policy: EvalPolicy } | { ok: false; code: EvalFailureCode };
+
+/**
+ * What the merge policy (ADR-0034) reads from factory.yaml on the default branch, which this process already
+ * validates: the autonomy level, whether every prod part's adapters declare ADR-0015 §9's release safety, and the
+ * PR review budget. The parent treats these as hints that can only lower what it does: a level below L3 or an unsafe
+ * release keeps it from acting, and a lower budget escalates sooner.
+ */
+export interface EvalPolicy {
+  autonomy: "L0" | "L1" | "L2" | "L3";
+  releaseSafe: boolean;
+  reviewPerPrUsd: number;
+}
 
 // ---- git ----------------------------------------------------------------------------------------------------------
 
@@ -221,7 +235,7 @@ export function gitReaders(bareDir: string, entries: readonly RawDiffEntry[], me
 
 // ---- the evaluation ----------------------------------------------------------------------------------------------
 
-export type GuardrailsRegistry = Registry & GuardrailRegistry;
+export type GuardrailsRegistry = Registry & GuardrailRegistry & ReleaseSafetyRegistry;
 
 /**
  * Everything the child does, in-process (tests call this directly). factory.yaml comes from the default branch's tip,
@@ -266,7 +280,8 @@ export async function evaluateAt(input: EvalInput, registry: GuardrailsRegistry)
       diff: gitReaders(input.bareDir, entries, input.mergeBaseSha, input.headSha),
       approval,
     });
-    return { ok: true, report, ownerIds: [...approval.ownerIds] };
+    const policy: EvalPolicy = { autonomy: config.autonomy, releaseSafe: releaseSafeFor(config, registry), reviewPerPrUsd: config.limits.reviewPerPrUsd };
+    return { ok: true, report, ownerIds: [...approval.ownerIds], policy };
   } catch {
     return { ok: false, code: "engine-error" };
   }

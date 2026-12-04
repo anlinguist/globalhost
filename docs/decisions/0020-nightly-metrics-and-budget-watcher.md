@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-04 (amended the same day for slice 2: cleanup, holds, the projection's pace)
+- Amended by: ADR-0034 §9 (a ledger that records reviews is deleted 30 days after its PR closed)
 - Relates to: ADR-0004 (budget), ADR-0014 (no API keys), ADR-0016 (identities pinned to the default branch's workflow)
 
 ## Context

@@ -1,6 +1,6 @@
 // Review inputs: the CI summary (caps before scanning), CI screenshots from an artifact zip, downloads that
 // follow redirects without the token, and the diff read for the scan.
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -286,6 +286,50 @@ describe("readDiff", () => {
     expect(d.commitMessages).toEqual(["subject\n\nbody line\n"]);
     expect(d.patchId).toMatch(/^[0-9a-f]{40}$/);
     expect(d.patchId).not.toBe(UNKNOWN_PATCH_ID);
+  });
+
+  it("is the exact tree diff: whitespace, mode and binary changes all change it; an identical rebase keeps it (ADR-0034 §3)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tid-"));
+    const work = join(dir, "work");
+    git(dir, "init", "-q", "-b", "main", work);
+    writeFileSync(join(work, "a.ts"), "x = 1\n");
+    writeFileSync(join(work, "other.ts"), "o\n");
+    git(work, "add", ".");
+    git(work, "commit", "-q", "-m", "base");
+    const base = git(work, "rev-parse", "HEAD");
+    const commitOn = (from: string, edit: () => void, msg: string) => {
+      git(work, "checkout", "-q", "--detach", from);
+      edit();
+      git(work, "add", "-A");
+      git(work, "commit", "-q", "-m", msg);
+      return git(work, "rev-parse", "HEAD");
+    };
+    const id = async (h: string, b = base) => (await readDiff(join(work, ".git"), b, h)).patchId;
+    const reviewed = commitOn(base, () => writeFileSync(join(work, "a.ts"), "x = 2\n"), "c");
+    // patch-id --stable can't tell these apart; the tree diff must.
+    const spaces = commitOn(base, () => writeFileSync(join(work, "a.ts"), "x  =  2\n"), "c");
+    const exec = commitOn(base, () => {
+      writeFileSync(join(work, "a.ts"), "x = 2\n");
+      chmodSync(join(work, "a.ts"), 0o755);
+    }, "c");
+    const binary = commitOn(base, () => {
+      writeFileSync(join(work, "a.ts"), "x = 2\n");
+      writeFileSync(join(work, "b.bin"), Buffer.from([0, 1, 2, 3]));
+    }, "c");
+    const binary2 = commitOn(base, () => {
+      writeFileSync(join(work, "a.ts"), "x = 2\n");
+      writeFileSync(join(work, "b.bin"), Buffer.from([0, 1, 2, 4]));
+    }, "c");
+    const ids = await Promise.all([reviewed, spaces, exec, binary, binary2].map((h) => id(h)));
+    expect(new Set(ids).size).toBe(5);
+    // A rebase onto a base that moved elsewhere, with the same change: the same identity.
+    const base2 = commitOn(base, () => writeFileSync(join(work, "other.ts"), "o2\n"), "base moved");
+    const rebased = commitOn(base2, () => writeFileSync(join(work, "a.ts"), "x = 2\n"), "c again");
+    expect(await id(rebased, base2)).toBe(ids[0]);
+    // A base that moved under the touched file: different, so the review doesn't carry.
+    const base3 = commitOn(base, () => writeFileSync(join(work, "a.ts"), "x = 0\n"), "base touched a");
+    const rebased3 = commitOn(base3, () => writeFileSync(join(work, "a.ts"), "x = 2\n"), "c");
+    expect(await id(rebased3, base3)).not.toBe(ids[0]);
   });
 
   it("gives the unknown patch id for an empty diff", async () => {

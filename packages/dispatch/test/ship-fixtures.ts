@@ -93,8 +93,19 @@ export interface Scenario {
   pause: { status: number; body: string };
   labelled: number[];
   mergeStatus: number;
+  /** HTTP status for PATCHing a check run; unset: success. */
+  patchCheckStatus?: number;
   /** What the last look before merging sees, if different from `labels`. */
   labelsAtMerge?: string[];
+  /** The merge policy's own reads (ADR-0034): comments on the factory issue (#7), issues labelled factory:demoted. */
+  issueComments?: unknown[];
+  demoted?: unknown[];
+  /** Issues the release observer (github-actions[bot]) opened, labelled or not. */
+  observerIssues?: unknown[];
+  /** Events of a demotion issue, by number. */
+  demotedEvents?: Record<number, unknown[]>;
+  /** The head as a second read sees it (a push mid-decision). */
+  headShaOnReread?: string;
 }
 
 export function scenario(over: Partial<Scenario> = {}): Scenario {
@@ -159,14 +170,33 @@ export function fakeGitHub(s: Scenario) {
     const r = `/repos/${REPO}`;
     const n = s.pr;
     const page = Number(url.searchParams.get("page") ?? "1");
-    const paged = (items: unknown[]) => (page === 1 ? items : []);
+    const paged = (items: unknown[]) => items.slice((page - 1) * 100, page * 100);
     if (method === "GET") {
       if (path === r) return json({ default_branch: "main" });
       if (url.pathname === "/users/globalhost-ai[bot]" || url.pathname === "/users/globalhost-ai%5Bbot%5D") return json({ id: BOT.id, type: "Bot" });
       if (url.pathname === "/users/globalhost-merge[bot]" || url.pathname === "/users/globalhost-merge%5Bbot%5D") return json({ id: MERGE_BOT.id, type: "Bot" });
       if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:ship") return json(s.labelled.map((x) => ({ number: x, pull_request: { url: "x" } })));
+      const pullReads = calls.filter((c) => c.method === "GET" && c.path === `${r}/pulls/${n}`).length;
+      if (url.pathname === `${r}/pulls`)
+        return json([
+          {
+            number: n,
+            state: s.state,
+            user: s.author,
+            labels: s.labels.map((name) => ({ name })),
+            head: { ref: s.headRef, sha: s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
+            base: { ref: "main", repo: { full_name: REPO } },
+          },
+        ]);
+      if (url.pathname === `${r}/issues/7/comments`) return json(paged(s.issueComments ?? []));
+      if (url.pathname === `${r}/issues` && url.searchParams.get("labels") === "factory:demoted") return json(paged(s.demoted ?? []));
+      if (url.pathname === `${r}/issues` && url.searchParams.get("creator") === "github-actions[bot]") return json(paged(s.observerIssues ?? []));
+      const demotedEvents = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(url.pathname);
+      if (demotedEvents && s.demotedEvents?.[Number(demotedEvents[1])]) return json(paged(s.demotedEvents[Number(demotedEvents[1])]!));
       if (url.pathname === `${r}/pulls/${n}`)
         return json({
+          title: "Add a thing",
+          body: "Refs #7.",
           number: n,
           state: s.state,
           merged: s.merged,
@@ -175,7 +205,7 @@ export function fakeGitHub(s: Scenario) {
           mergeable_state: s.mergeableState,
           user: s.author,
           labels: s.labels.map((name) => ({ name })),
-          head: { ref: s.headRef, sha: s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
+          head: { ref: s.headRef, sha: pullReads > 1 && s.headShaOnReread ? s.headShaOnReread : s.headSha, repo: s.headRepo ? { full_name: s.headRepo } : null },
           base: { ref: "main", repo: { full_name: REPO } },
         });
       if (url.pathname === `${r}/activity`) return json(s.activity);
@@ -190,7 +220,9 @@ export function fakeGitHub(s: Scenario) {
       if (url.pathname === `${r}/rules/branches/main`) return json(s.rules);
     }
     if (method === "POST" && path === `${r}/check-runs`) return json({ id: ++checkId });
-    if (method === "PATCH" && url.pathname.startsWith(`${r}/check-runs/`)) return json({ id: Number(url.pathname.split("/").pop()) });
+    if (method === "PATCH" && url.pathname.startsWith(`${r}/check-runs/`)) {
+      return s.patchCheckStatus ? json({ message: "no" }, s.patchCheckStatus) : json({ id: Number(url.pathname.split("/").pop()) });
+    }
     if (method === "DELETE" && url.pathname === `${r}/issues/${n}/labels/factory%3Aship`) {
       s.labels = s.labels.filter((l) => l !== "factory:ship");
       return json([]);
@@ -203,9 +235,9 @@ export function fakeGitHub(s: Scenario) {
   return { fetchImpl, calls };
 }
 
-/** The check runs posted, as [status, conclusion] per create/update. */
+/** The merge-policy check runs posted, as [status, conclusion] per create/update (not the merge-decision records). */
 export const checkWrites = (calls: Call[]) =>
-  calls.filter((c) => c.path.includes("/check-runs") && (c.method === "POST" || c.method === "PATCH")).map((c) => {
+  calls.filter((c) => c.path.includes("/check-runs") && (c.method === "POST" || c.method === "PATCH") && (c.body as { name?: string }).name !== "globalhost/merge-decision").map((c) => {
     const b = c.body as { status: string; conclusion?: string; name?: string; head_sha?: string };
     return [b.status, b.conclusion ?? null];
   });

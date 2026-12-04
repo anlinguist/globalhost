@@ -962,7 +962,11 @@ export class ControlPlane {
    * left waits for the next run. Claims go first, so a ledger with no claims left is still found again if a later
    * delete fails. "deleted" says only that nothing that should go is left.
    */
-  async deleteReviewState(pr: ReviewPr, claimShas: readonly string[]): Promise<"deleted" | "held" | "corrupt" | "conflict"> {
+  /**
+   * `deleteRecordedLedger`: also delete a ledger that records reviews (its retention ran out, ADR-0034). Without it only
+   * an empty ledger goes. A ledger with an open reservation, or a corrupt one, is never deleted.
+   */
+  async deleteReviewState(pr: ReviewPr, claimShas: readonly string[], opts: { deleteRecordedLedger?: boolean } = {}): Promise<"deleted" | "held" | "corrupt" | "conflict"> {
     const name = reviewLedgerObject(pr);
     const held = async () => {
       const obj = await this.store.read(CONTROL_BUCKET, name);
@@ -980,7 +984,8 @@ export class ControlPlane {
     }
     const after = await held();
     if (after.verdict) return after.verdict;
-    if (after.obj && after.empty && (await this.store.remove(CONTROL_BUCKET, name, after.obj.generation)) === "conflict") return "conflict";
+    const removable = after.empty || opts.deleteRecordedLedger === true;
+    if (after.obj && removable && (await this.store.remove(CONTROL_BUCKET, name, after.obj.generation)) === "conflict") return "conflict";
     return "deleted";
   }
 

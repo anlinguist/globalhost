@@ -258,7 +258,11 @@ export const ReviewRecordFields = z.strictObject({
   /** The head the harness checked out (`git rev-parse HEAD`), not the reviewer's claim. */
   sha: z.string().regex(GIT_SHA),
   baseSha: z.string().regex(GIT_SHA),
-  /** `git patch-id --stable` of base...sha, so a rebase with the same patch can be recognised (ADR-0015 §6). */
+  /**
+   * The diff's exact identity: SHA-1 of the raw tree diff of merge-base..sha (paths, modes, blob IDs; ADR-0034 §3), so
+   * a rebase that changed nothing can be recognised (ADR-0015 §6). Ledgers written before ADR-0034 hold
+   * `git patch-id --stable` values here, which never equal a tree-diff ID, so they never carry a review.
+   */
   patchId: z.string().regex(GIT_SHA),
   runId: z.string().min(1).max(200),
   /** Null when the run failed before a session existed. */

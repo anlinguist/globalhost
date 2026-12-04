@@ -41,6 +41,8 @@ function env(over: Record<string, string> = {}): Record<string, string> {
     GLOBALHOST_SHIP_CI_CHECKS: "globalhost-ci",
     // Most cases here exercise direct labels; the default (on) is tested on its own below.
     GLOBALHOST_REQUIRE_ATTESTATION: "false",
+    // The owner's ship on its own; the merge policy's own decision (default shadow) is merge-decision.test.ts.
+    GLOBALHOST_MERGE_POLICY: "off",
     ...over,
   };
 }
@@ -76,7 +78,9 @@ describe("ship: merging", () => {
     expect(r.merges[0]!.auth).toBe("Bearer ghs_merge");
     expect(r.calls.find((c) => c.path === "broker")!.body).toEqual({ job: "merge" });
     expect(r.checks).toEqual([["completed", "success"]]);
-    const created = r.calls.find((c) => c.method === "POST" && c.path.endsWith("/check-runs"))!.body as { name: string; head_sha: string };
+    const created = r.calls.find((c) => c.method === "POST" && c.path.endsWith("/check-runs") && (c.body as { name: string }).name === "globalhost/merge-policy")!.body as { name: string; head_sha: string };
+    // The ship record on the head, before the merge (ADR-0034 §7).
+    expect(r.calls.find((c) => c.method === "POST" && (c.body as { external_id?: string }).external_id === `v1:ship:${HEAD}`)).toBeDefined();
     expect(created).toMatchObject({ name: "globalhost/merge-policy", head_sha: HEAD });
   });
 

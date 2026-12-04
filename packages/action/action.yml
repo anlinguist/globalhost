@@ -15,6 +15,9 @@
 #                  and merges an owner's factory:ship bound to the head, with the globalhost-merge App's token from the
 #                  token broker (job `merge`; nothing happens while GLOBALHOST_TOKEN_BROKER_URL is unset). Runs no
 #                  product-repo code. Hard-code `owner-ids`, `factory-app-slug` and `owner-passkeys` in the workflow file.
+#                  First it records the merge policy's own decision on each open factory PR (`merge-policy`, ADR-0034:
+#                  shadow by default; acting merges only at an effective L3), reading verdicts from the review ledger in
+#                  GCS (after an optional google-github-actions/auth step) and running the guardrails engine itself.
 #   guardrails     globalhost-guardrails.yml (P2-03, ADR-0028): runs the guardrails engine on a factory PR's head in a
 #                  child process (heap limit, hard kill) and posts globalhost/guardrails there; approved:* labels count
 #                  only from an owner, after the head's last push. Fetches git objects into a bare repo, never checks
@@ -87,6 +90,10 @@ inputs:
     description: "ship: the factory CI's check-run names, comma-separated; each must have succeeded on the head. Written in the workflow file"
     required: false
     default: ""
+  merge-policy:
+    description: "ship: the merge policy's own decision (ADR-0034). shadow: record it on every factory PR as the neutral check globalhost/merge-decision, never merge. acting: also merge a head the policy approves, only at an effective L3. off: don't compute it. Written in the workflow file"
+    required: false
+    default: "shadow"
   require-verdict:
     description: "ship: require a review verdict on the head for every ship (always required for ships made through the MCP server)"
     required: false
@@ -149,6 +156,7 @@ runs:
         GLOBALHOST_REQUIRE_VERDICT: ${{ inputs.require-verdict }}
         GLOBALHOST_REQUIRE_ATTESTATION: ${{ inputs.require-attestation }}
         GLOBALHOST_SHIP_CI_CHECKS: ${{ inputs.ci-checks }}
+        GLOBALHOST_MERGE_POLICY: ${{ inputs.merge-policy }}
         GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: ${{ inputs.phase-minutes }}
         GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES: ${{ inputs.total-minutes }}
       run: node "$GITHUB_ACTION_PATH/../cli/dist/bin.js" dispatch "$STEP"

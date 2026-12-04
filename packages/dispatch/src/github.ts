@@ -291,6 +291,12 @@ export const MarkerSchema = z.object({
   costUsd: z.number().nonnegative(),
   /** Present (true) when the run was tainted (ADR-0015 §7): later runs in the chain inherit it. */
   tainted: z.literal(true).optional(),
+  /**
+   * Present (true) only when the run is proven clean by ADR-0015 §7's whole definition (no owner action through an
+   * App, no untrusted input seen, no egress beyond the allowed set). Nothing writes it yet (publish.ts
+   * provenanceFlag): a marker without it counts as unproven, so the merge policy escalates (ADR-0034 §3).
+   */
+  clean: z.literal(true).optional(),
 });
 export type Marker = z.infer<typeof MarkerSchema>;
 
@@ -311,4 +317,21 @@ export function latestMarker(comments: readonly Comment[], botLogin: string, rol
     if (parsed.success && (!role || parsed.data.role === role)) return { marker: parsed.data, comment: c };
   }
   return undefined;
+}
+
+/** Every run marker the factory bot wrote in these comments, oldest first: the run chain's provenance (ADR-0034). */
+export function runMarkers(comments: readonly Pick<Comment, "user" | "body">[], botLogin: string): Marker[] {
+  const out: Marker[] = [];
+  for (const c of comments) {
+    if (c.user.type !== "Bot" || c.user.login !== botLogin || !c.body) continue;
+    const m = MARKER.exec(c.body);
+    if (!m) continue;
+    try {
+      const parsed = MarkerSchema.safeParse(JSON.parse(m[1]!));
+      if (parsed.success) out.push(parsed.data);
+    } catch {
+      continue;
+    }
+  }
+  return out;
 }

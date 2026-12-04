@@ -18,6 +18,9 @@
 import { z } from "zod";
 import { isOwnerActor } from "./trust-gate.js";
 
+/** The merge policy's neutral decision record (merge-policy.ts MERGE_DECISION_CHECK; kept here to avoid an import cycle). */
+const MERGE_DECISION_CHECK = "globalhost/merge-decision";
+
 /** The owner's ship label. `factory:*` like the other owner commands; `approved:*` clears single guardrails (ADR-0025). */
 export const SHIP_LABEL = "factory:ship";
 /** The required check the merge App posts (ADR-0015 §10). */
@@ -203,7 +206,8 @@ export function summarizeChecks(input: {
   ciChecks: readonly string[];
   mergeAppSlug: string;
 }): ChecksSummary {
-  const own = (name: string, app: string | null) => name === MERGE_POLICY_CHECK && app === input.mergeAppSlug;
+  // The merge App's own checks: merge-policy, and the policy's neutral decision record (merge-policy.ts).
+  const own = (name: string, app: string | null) => (name === MERGE_POLICY_CHECK || name === MERGE_DECISION_CHECK) && app === input.mergeAppSlug;
   const guardrailsRules = input.required.filter((r) => r.context === GUARDRAILS_CHECK);
   const shadow = (name: string) => name === GUARDRAILS_CHECK && guardrailsRules.length === 0;
   const latest = new Map<string, CheckRunInput>();

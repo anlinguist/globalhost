@@ -180,6 +180,7 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
       contents: read
       issues: write # comment on and close the factory issue
       pull-requests: write # comment on the merged PR and list a commit's PRs
+      checks: read # the merge App's decision record on a merged head: did the merge policy merge it by itself (ADR-0034)
     steps:
       - uses: ${action}
         with:

@@ -7,6 +7,8 @@ import {
   MAX_CHANGES_PER_RUN,
   overCap,
   planReviewPr,
+  REVIEW_LEDGER_RETENTION_DAYS,
+  MAX_LEDGER_EXPIRIES_PER_RUN,
   prFromDomain,
   prFromTag,
   previewVerdict,
@@ -316,9 +318,17 @@ describe("review state policy", () => {
     expect(planReviewPr(closed(days), null, NOW_MS)).toEqual({ release: [], deleteClaims: purge, deleteLedger: false }); // claims with no ledger
   });
 
-  it("keeps a ledger with a review in it, however long ago the PR closed, and still deletes the claims", () => {
+  it(`keeps a ledger with a review in it until ${REVIEW_LEDGER_RETENTION_DAYS} days after closing (ADR-0034), and deletes the claims after a week`, () => {
     const withRun = { ...ledger(), reviewSpendUsd: 3, runs: [shadowEntry("r1", 3)] };
-    expect(planReviewPr(closed(400), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: false });
+    expect(planReviewPr(closed(REVIEW_LEDGER_RETENTION_DAYS - 0.01), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: false });
+    expect(planReviewPr(closed(REVIEW_LEDGER_RETENTION_DAYS), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: true, expired: true });
+    expect(planReviewPr(closed(400), withRun, NOW_MS)).toEqual({ release: [], deleteClaims: true, deleteLedger: true, expired: true });
+  });
+
+  it("an expired ledger with a young reservation is kept, and a corrupt one always is", () => {
+    const held = { ...ledger(reservation("young", ago(2))), reviewSpendUsd: 3, runs: [shadowEntry("r1", 3)] };
+    expect(planReviewPr(closed(400), held, NOW_MS)).toMatchObject({ deleteLedger: false, kept: "an open reservation is under 24 hours old" });
+    expect(planReviewPr(closed(400), "corrupt", NOW_MS)).toMatchObject({ deleteLedger: false });
   });
 
   it("keeps a ledger with spend whose runs have all dropped off", () => {
@@ -658,6 +668,23 @@ describe("cleanupStep", () => {
       const { report } = await cleanupStep(deps(c));
       expect(report.reviewState).toEqual([5]);
       expect([...c.objects.keys()].sort()).toEqual([LEDGER(REPO, 6), CLAIM(REPO, 6, SHA_A), `globalhost-control/reviews/${REPO}/pr-5/notes.txt`, "globalhost-control/state.json"].sort());
+    });
+
+    it(`deletes a recorded ledger ${REVIEW_LEDGER_RETENTION_DAYS} days after closing, ${MAX_LEDGER_EXPIRIES_PER_RUN} a night at most (ADR-0034)`, async () => {
+      const c = new Live();
+      const prs = Array.from({ length: MAX_LEDGER_EXPIRIES_PER_RUN + 2 }, (_, i) => i + 10);
+      for (const pr of prs) {
+        c.objects.set(LEDGER(REPO, pr), { body: shadowLedger(), generation: 1 });
+        c.pr(closedPr(pr, ago(31 * 24)));
+      }
+      c.objects.set(LEDGER(REPO, 5), { body: shadowLedger(), generation: 1 });
+      c.pr(closedPr(5, ago(29 * 24)));
+      const { report } = await cleanupStep(deps(c));
+      expect(report.reviewState).toEqual(prs.slice(0, MAX_LEDGER_EXPIRIES_PER_RUN));
+      for (const pr of prs.slice(0, MAX_LEDGER_EXPIRIES_PER_RUN)) expect(c.objects.has(LEDGER(REPO, pr))).toBe(false);
+      for (const pr of prs.slice(MAX_LEDGER_EXPIRIES_PER_RUN)) expect(c.objects.has(LEDGER(REPO, pr))).toBe(true);
+      expect(c.objects.has(LEDGER(REPO, 5))).toBe(true);
+      expect(report.kept.filter((k) => k.why.includes("retention"))).toHaveLength(2);
     });
 
     it("keeps an open PR's state, and its hold, quietly", async () => {

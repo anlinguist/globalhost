@@ -74,6 +74,11 @@ class Fake {
         },
       ]);
     }
+    // Demotion (ADR-0034): the merged PR is the owner's, with no merge-policy decision record.
+    if ((m = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p))) {
+      return Response.json({ number: Number(m[1]), merged_at: "2026-12-01T00:00:00Z", merged_by: { login: "anlinguist", type: "User" }, head: { ref: "factory/issue-12", sha: SHA } });
+    }
+    if (/\/commits\/[0-9a-f]{40}\/check-runs$/.test(p)) return Response.json({ check_runs: [] });
     if ((m = /\/issues\/(\d+)\/comments$/.exec(p))) {
       const issue = Number(m[1]);
       if (method === "GET") return Response.json(this.comments.filter((c) => c.issue === issue).map((c) => ({ ...c, user: { login: "github-actions[bot]", id: 1, type: "Bot" } })));
