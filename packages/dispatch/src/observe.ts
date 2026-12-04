@@ -7,6 +7,12 @@
 // until it reports the merged commit, and calls the release failed after HEALTH_WAIT_MINUTES (15). It needs no GCP
 // identity for that.
 //
+// A `cloud-run` part (ADR-0033) has no build to watch either: its release workflow's deploy job pushed the image and
+// ran the staged rollout (rolling back on failure) before this job runs. The observer only confirms, with the
+// read-only observer identity, that the service serves this commit's image by digest. The cloud-run workflow runs this
+// job whatever the deploy job's result and passes it as GLOBALHOST_DEPLOY_RESULT: when the deploy didn't succeed, the
+// part is reported failed at once, with what Cloud Run shows (rolled back, or a rollback that didn't finish).
+//
 // A successful build is not a deploy (ADR-0019): after the build succeeds the adapter's verifyLive() must say the
 // commit is what prod serves before anything says "Deployed" or closes an issue. Without a configured deploy target
 // the build is reported as unverified, never as deployed.
@@ -25,6 +31,7 @@ import {
   STATUS_MAP,
   createCloudBuildTriggerAdapter,
 } from "@globalhost/adapter-cloud-build-trigger";
+import { ADAPTER_ID as CLOUD_RUN, RunApiError, createCloudRunAdapter } from "@globalhost/adapter-cloud-run";
 import {
   ADAPTER_ID as GCE_VM_PULL,
   HEALTH_WAIT_MINUTES,
@@ -78,6 +85,8 @@ export interface ObserveDeps {
   adapterFactory?: (accessToken: AccessToken) => DeployAdapter;
   /** Builds the adapter that watches a `gce-vm-pull` part's health endpoint; default: the real one. */
   vmAdapterFactory?: () => DeployAdapter;
+  /** Builds the adapter that reads a `cloud-run` part's service; default: the real one. */
+  runAdapterFactory?: (accessToken: AccessToken) => DeployAdapter;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -112,8 +121,8 @@ export interface PartResult {
   httpStatus?: number;
   /** For "not-live": which check failed. */
   reason?: ReleaseNotLiveReason;
-  /** "health": a gce-vm-pull part, confirmed by the app's health endpoint rather than a build. */
-  kind?: "health";
+  /** "health": a gce-vm-pull part, confirmed by the app's health endpoint. "rollout": a cloud-run part, by its service. */
+  kind?: "health" | "rollout";
 }
 
 export interface ObserveResult {
@@ -198,6 +207,8 @@ interface Target {
   result: PartResult;
   /** Set once the build succeeded: until when to wait for prod to serve it. */
   verifyUntil?: number;
+  /** A cloud-run part whose deploy job didn't succeed: read once and report failed. */
+  deployFailed?: boolean;
   /** The last verify attempt's failure, reported if the wait runs out. */
   lastVerify?: { reason: ReleaseNotLiveReason } | { httpStatus?: number };
 }
@@ -218,9 +229,32 @@ function healthLine(r: PartResult, sha: string, p: string): string[] {
   }
 }
 
+/** A cloud-run part's line: fixed text only. */
+function rolloutLine(r: PartResult, sha: string, p: string): string[] {
+  switch (r.outcome) {
+    case "succeeded":
+      return [`${p}Deployed to prod: Cloud Run serves this commit's image by digest, after a staged rollout ✅`];
+    case "not-live":
+      return [
+        `${p}❌ ${sha.slice(0, 7)} isn't live: ${NOT_LIVE_TEXT[r.reason ?? "not-updated"]}. If the rollout failed a health check, it rolled back to the previous revision; see the deploy job.`,
+      ];
+    case "verify-error":
+      return [`${p}⚠️ Cloud Run couldn't be read to confirm the deploy${r.httpStatus ? ` (HTTP ${r.httpStatus})` : ""}.`];
+    case "failed":
+      if (r.reason === "not-updated") return [`${p}❌ The deploy of ${sha.slice(0, 7)} didn't finish (refused, failed or cancelled); prod serves the previous revision. See the workflow run.`];
+      if (r.reason !== undefined) {
+        return [`${p}🚨 The deploy of ${sha.slice(0, 7)} failed and its rollback didn't finish: ${NOT_LIVE_TEXT[r.reason]}. Owner action needed; see the workflow run.`];
+      }
+      return [`${p}⚠️ The deploy job of ${sha.slice(0, 7)} failed, but prod serves this commit. Check the workflow run.`];
+    default:
+      return [`${p}⏳ Cloud Run doesn't serve ${sha.slice(0, 7)} yet.`];
+  }
+}
+
 export function statusLine(r: PartResult, sha: string, minutes: number, prefix: boolean): string[] {
   const p = prefix ? `**${r.label}:** ` : "";
   if (r.kind === "health") return healthLine(r, sha, p);
+  if (r.kind === "rollout") return rolloutLine(r, sha, p);
   const id = r.buildId ? `\`${r.buildId}\`` : "(unknown id)";
   const url = consoleUrl(r.url);
   const link = (text: string) => (url ? [`[${text}](${url})`] : []);
@@ -285,7 +319,7 @@ async function upsertComment(gh: GitHubClient, repo: string, issue: number, sha:
 function classify(err: unknown): { permanent: boolean; httpStatus?: number } {
   // The app may be restarting or rolling back; only the wait's deadline ends a health check.
   if (err instanceof HealthCheckError) return { permanent: false, httpStatus: err.httpStatus };
-  if (err instanceof CloudBuildApiError || err instanceof CloudRunApiError) return { permanent: PERMANENT_HTTP.has(err.httpStatus), httpStatus: err.httpStatus };
+  if (err instanceof CloudBuildApiError || err instanceof CloudRunApiError || err instanceof RunApiError) return { permanent: PERMANENT_HTTP.has(err.httpStatus), httpStatus: err.httpStatus };
   if (err instanceof TypeError) return { permanent: false }; // fetch: network failure
   if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return { permanent: false }; // request timeout
   return { permanent: true };
@@ -319,6 +353,11 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   const env0 = config.environments.prod ?? { gcpProject: "", region: "" };
 
   const makeVmAdapter = deps.vmAdapterFactory ?? (() => createGceVmPullAdapter({ fetch: deps.fetchImpl }));
+  // The cloud-run workflow's deploy job result (success, failure, cancelled, skipped). Unset: an older workflow, which
+  // only ran this job after a successful deploy. Anything else unknown counts as not successful.
+  const deployResult = env.GLOBALHOST_DEPLOY_RESULT;
+  const deployFailed = deployResult !== undefined && deployResult !== "" && deployResult !== "success";
+  const makeRunAdapter = deps.runAdapterFactory ?? ((accessToken: AccessToken) => createCloudRunAdapter({ accessToken, ...(deps.fetchImpl ? { fetch: deps.fetchImpl } : {}) }));
   const targets: Target[] = [];
   for (const [part, p] of Object.entries(config.parts)) {
     const vm = p.release.filter((t) => t.adapter === GCE_VM_PULL);
@@ -337,6 +376,19 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
         verifyUntil: now() + HEALTH_WAIT_MINUTES * 60_000,
       });
     }
+    const run = p.release.filter((t) => t.adapter === CLOUD_RUN);
+    for (const [i, t] of run.entries()) {
+      const label = run.length > 1 ? `${part}[${i}]` : part;
+      if (!config.environments.prod) {
+        // Without prod's project there's nothing to read; say so rather than guess.
+        targets.push({ label, part, config: t.config, adapter: makeRunAdapter(gcpToken), result: { label, outcome: "unverified", kind: "rollout" } });
+        continue;
+      }
+      const adapter = makeRunAdapter(gcpToken);
+      // The deploy job finished before this one started, so only liveness is left to check.
+      const handle = await adapter.release({ product: config.product, part, sha, environment: env0 }, t.config);
+      targets.push({ label, part, config: t.config, adapter, handle, result: { label, outcome: "still-running", kind: "rollout" }, verifyUntil: now() + VERIFY_MINUTES * 60_000, deployFailed });
+    }
     const cbt = p.release.filter((t) => t.adapter === CLOUD_BUILD_TRIGGER);
     for (const [i, t] of cbt.entries()) {
       const label = cbt.length > 1 ? `${part}[${i}]` : part;
@@ -348,7 +400,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
     }
   }
   if (targets.length === 0) {
-    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER} or ${GCE_VM_PULL}` });
+    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER}, ${GCE_VM_PULL} or ${CLOUD_RUN}` });
     return { outcome: "no-release", parts: [], pulls: [], closedIssues: [] };
   }
 
@@ -363,6 +415,14 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   // the verify deadline.
   const verify = async (t: Target) => {
     if (!t.adapter.verifyLive) return finish(t, { outcome: "unverified" });
+    if (t.deployFailed) {
+      try {
+        const live = await t.adapter.verifyLive(t.handle!);
+        return finish(t, live.state === "not-live" ? { outcome: "failed", reason: live.reason } : { outcome: "failed" });
+      } catch (err) {
+        return finish(t, { outcome: "verify-error", httpStatus: classify(err).httpStatus });
+      }
+    }
     try {
       const live = await t.adapter.verifyLive(t.handle!);
       if (live.state === "live") return finish(t, { outcome: "succeeded" });

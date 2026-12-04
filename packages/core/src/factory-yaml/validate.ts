@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { scopeGlobToPart } from "../path-policy.js";
 import { formatPath, quote, sortErrors, type FactoryYamlError, type FactoryYamlErrorCode, type PathSegment } from "./errors.js";
-import type { Registry } from "./registry.js";
+import { RELEASE_SAFETY_KEYS, type AdapterDescriptor, type Registry } from "./registry.js";
 import {
   AUTO_MERGE_CATEGORIES,
   AUTONOMY_LEVELS,
@@ -251,6 +251,8 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
   const hostedPreviews: string[] = [];
   const previewConfigs: Array<[string, unknown]> = [];
   const normalizedParts: Record<string, PartConfig> = {};
+  // Release targets whose config failed its schema (already reported); every other target gets the L3 check.
+  const badTargetConfigs = new Set<string>();
 
   for (const name of partNames) {
     const p = parts[name]!;
@@ -276,7 +278,10 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
         push([...tBase, "adapter"], "adapter_not_allowed", `profile ${quote(p.profile)} does not allow adapter ${quote(target.adapter)}`);
       }
       const rawConfig = getAt(raw, ["parts", name, "release", i, "config"]) ?? {};
-      return { adapter: target.adapter, config: runForeignSchema(adapter.configSchema, rawConfig, [...tBase, "config"], "adapter_config", errors) };
+      const before = errors.length;
+      const config = runForeignSchema(adapter.configSchema, rawConfig, [...tBase, "config"], "adapter_config", errors);
+      if (errors.length > before) badTargetConfigs.add(`${name}\u0000${i}`);
+      return { adapter: target.adapter, config };
     });
 
     p.dependsOn.forEach((dep, i) => {
@@ -375,6 +380,28 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
     }
   }
 
+  // ADR-0015 §9, ADR-0033: L3 lets the merge policy merge without the owner, so every release target must build
+  // without prod credentials, deploy only the built artifact, roll out in stages behind health checks and roll back on
+  // its own. An adapter that declares less (or nothing, or throws) refuses L3. Config errors are reported above.
+  if (s.autonomy === "L3") {
+    for (const [name, part] of Object.entries(normalizedParts)) {
+      part.release.forEach((target, i) => {
+        const adapter = registry.adapter(target.adapter);
+        // Already reported: an unknown adapter, or a config that failed its schema. A config that parsed to
+        // `undefined` is still checked, and fails closed (missingReleaseSafety treats it as declaring nothing).
+        if (adapter === undefined || badTargetConfigs.has(`${name}\u0000${i}`)) return;
+        const missing = missingReleaseSafety(adapter, target.config);
+        if (missing.length > 0) {
+          push(
+            ["parts", name, "release", i, "adapter"],
+            "l3_release_unsafe",
+            `autonomy L3 needs every release target to declare ${RELEASE_SAFETY_KEYS.join(", ")} (ADR-0015 §9); adapter ${quote(target.adapter)} with this config lacks ${missing.join(", ")}`,
+          );
+        }
+      });
+    }
+  }
+
   if (s.autoMerge.length > 0 && s.autonomy !== "L3") {
     push(["autoMerge"], "automerge_requires_l3", `autoMerge must be empty unless autonomy is L3 (it is ${s.autonomy})`);
   }
@@ -430,6 +457,18 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
       notifications: s.notifications,
     },
   };
+}
+
+/** The ADR-0015 §9 guarantees an adapter doesn't declare for `config`. A missing or throwing declaration lacks all three. */
+function missingReleaseSafety(adapter: AdapterDescriptor, config: unknown): string[] {
+  let declared: unknown;
+  try {
+    declared = config === undefined ? undefined : adapter.releaseSafety?.(config);
+  } catch {
+    declared = undefined;
+  }
+  // Only a literal `true` counts: a truthy string or a getter returning something else is not a guarantee.
+  return RELEASE_SAFETY_KEYS.filter((k) => !(isRecord(declared) && Object.hasOwn(declared, k) && declared[k] === true));
 }
 
 /** One cycle per strongly connected component (size > 1), starting at its alphabetically first part. */

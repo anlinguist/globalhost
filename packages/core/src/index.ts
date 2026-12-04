@@ -20,7 +20,9 @@ export {
 } from "./factory-yaml/parse.js";
 export {
   createRegistry,
+  RELEASE_SAFETY_KEYS,
   type AdapterDescriptor,
+  type ReleaseSafety,
   type PreviewKind,
   type ProfileDescriptor,
   type Registry,

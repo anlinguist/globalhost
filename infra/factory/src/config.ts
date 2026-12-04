@@ -119,6 +119,31 @@ export const VmReleaseSchema = z
   .refine((v) => v.disk === undefined || v.disk.zone.startsWith(`${v.region}-`), "disk.zone must be in `region`");
 export type VmRelease = z.infer<typeof VmReleaseSchema>;
 
+/**
+ * A product released by the `cloud-run` adapter (ADR-0033, `src/run-releases.ts`): the `<product>-deploy` identity,
+ * its release image repository and its rights on the one service. Off unless listed.
+ */
+export const CloudRunReleaseSchema = z
+  .object({
+    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    prodProject: projectId.refine((p) => !p.endsWith("-dev"), "a Cloud Run release targets the prod project"),
+    repo: DispatchRepoSchema,
+    region: z.string().regex(/^[a-z]+-[a-z]+[0-9]$/),
+    /** The Cloud Run service the rollout updates; nothing else in the project is reachable. */
+    service: z.string().regex(/^[a-z](?:[a-z0-9-]{0,47}[a-z0-9])?$/),
+    /** The service's runtime account: the only one the deployer may act as. */
+    runtimeServiceAccount: z
+      .email()
+      .refine((e) => !e.endsWith("-compute@developer.gserviceaccount.com"), "runtimeServiceAccount must not be the default compute service account"),
+    /** The Artifact Registry repository id; defaults to `<product>-releases`. */
+    repository: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,62}$/)
+      .optional(),
+  })
+  .strict();
+export type CloudRunRelease = z.infer<typeof CloudRunReleaseSchema>;
+
 /** Not committed: identifiers are kept out of the public repo (`pulumi config set --secret cloudflare`). */
 export const CloudflareConfigSchema = z
   .object({
@@ -175,6 +200,8 @@ export const FactoryConfigSchema = z
     previews: z.array(PreviewProductSchema).default([]),
     releaseObservers: z.array(ReleaseObserverSchema).default([]),
     vmReleases: z.array(VmReleaseSchema).default([]),
+    /** ADR-0033: products deployed by the `cloud-run` adapter. Empty (the default) creates nothing. */
+    cloudRunReleases: z.array(CloudRunReleaseSchema).default([]),
     /**
      * Product repos whose `globalhost-review.yml` may act as the review identity (PLAN P2-01, ADR-0018). Each must
      * also be in `dispatchRepos`, with the same name and default branch. `name` must be GitHub's canonical casing
@@ -268,6 +295,12 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
     }
     // Prod is reached only by merging: the one enabled trigger builds the default branch; any other is disabled.
     const enabled = r.triggers.filter((t) => !t.disabled);
+    // A product deployed by the cloud-run adapter has one deploy path: its staged rollout. An enabled Cloud Build
+    // trigger would also deploy, straight to 100%, around the health checks and rollback (ADR-0033 §6).
+    if (config.cloudRunReleases.some((c) => c.product === r.product)) {
+      if (enabled.length > 0) throw new Error(`releaseObservers: ${r.product} is in cloudRunReleases, so its Cloud Build triggers must all be disabled`);
+      continue;
+    }
     if (r.triggers.length > 0 && (enabled.length !== 1 || enabled[0]!.branch !== `^${r.repo.defaultBranch}$`)) {
       throw new Error(`releaseObservers: ${r.product} needs exactly one enabled trigger, on ^${r.repo.defaultBranch}$`);
     }
@@ -277,6 +310,17 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   for (const field of ["product", "repo"] as const) {
     const values = config.vmReleases.map((v) => (field === "repo" ? v.repo.id : v.product));
     if (new Set(values).size !== values.length) throw new Error(`vmReleases: duplicate ${field}`);
+  }
+  for (const field of ["product", "repo"] as const) {
+    const values = config.cloudRunReleases.map((c) => (field === "repo" ? c.repo.id : c.product));
+    if (new Set(values).size !== values.length) throw new Error(`cloudRunReleases: duplicate ${field}`);
+  }
+  for (const c of config.cloudRunReleases) {
+    // The observe job confirms the rollout with the read-only observer identity, so the product needs one.
+    const o = config.releaseObservers.find((r) => r.product === c.product);
+    if (!o || o.repo.id !== c.repo.id || o.prodProject !== c.prodProject) {
+      throw new Error(`cloudRunReleases: ${c.product} needs a releaseObservers entry with the same repo and prodProject`);
+    }
   }
   const reviewIds = config.reviewRepos.map((r) => r.id);
   if (new Set(reviewIds).size !== reviewIds.length) throw new Error("reviewRepos: duplicate repo id");

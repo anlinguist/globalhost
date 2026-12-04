@@ -62,6 +62,19 @@ Per `vmReleases` entry (`product`, `prodProject`, `repo` with numeric `id`, `reg
 
 After `pulumi up`, `pulumi stack output vmReleases` gives the product repo's `GLOBALHOST_VM_RELEASE_WIF_PROVIDER` and `GLOBALHOST_VM_RELEASE_SA`, the bucket, `signingKeyVersion` and `pqSigningKeyVersion` for the part's `factory.yaml` config, and `publicKeyPem` to install on the VM. The SLH-DSA public key isn't an output: the provider's key-version lookup can't read PQC public keys, so the owner fetches it with `publicKeyFormat=NIST_PQC` (adapter README, owner step 3). The rest of the owner steps are in `packages/adapters/gce-vm-pull/README.md`. Cost: cents a month (that README, "Cost").
 
+### Cloud Run releases (ADR-0033, `src/run-releases.ts`, `packages/adapters/cloud-run`)
+
+Off by default: nothing exists until `cloudRunReleases` lists a product. Per entry (`product`, `prodProject`, `repo` with numeric `id`, `region`, `service`, `runtimeServiceAccount`, optional `repository`); the product must also be in `releaseObservers` with the same repo and prod project, and all of its Cloud Build triggers must be `disabled: true` (one deploy path):
+
+| Where | What | Access |
+|---|---|---|
+| factory project | WIF provider `<product>-run-deploy`, service account `<product>-deploy` | provider condition: owner ID, repo ID, `push`, default branch, the default branch's `globalhost-release.yml` (`job_workflow_ref` + `workflow_ref`), environment `release`, GitHub-hosted. Binding through `attribute.run_deploy/<repo id>`, which no other provider maps |
+| prod project | Artifact Registry API; DOCKER repository `<product>-releases` (or `repository`) in `region`, cleanup: untagged after 7 days, anything after 90, newest 20 kept | `artifactregistry.writer` for `<product>-deploy` only |
+| prod project | custom roles `globalhostRunDeployer_<product>` (`run.services.get/update`, `run.revisions.get`) and `globalhostRunDeployerOps_<product>` (`run.operations.get`, `monitoring.timeSeries.list`) | the first bound with an IAM condition on the one service's resource name (written with the project ID; IAM may evaluate it with the project number, so if the first deploy's `services.get` is denied, switch `serviceCondition` to the number); the second unconditioned |
+| prod project | the service's runtime account | `iam.serviceAccountUser` for `<product>-deploy`, on that account only |
+
+After `pulumi up`, `pulumi stack output cloudRunReleases` gives the product repo's `GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER` and `GLOBALHOST_RUN_DEPLOY_SA`, and the `image` for the part's `factory.yaml` config. The owner steps are ADR-0033's "Owner rollout".
+
 ### Reviewer (PLAN P2-01, ADR-0018, `src/reviews.ts`)
 
 Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` entry).

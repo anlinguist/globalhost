@@ -42,6 +42,7 @@ const config = parseFactoryConfig({
   previews: cfg.getObject("previews") ?? [],
   releaseObservers: cfg.getObject("releaseObservers") ?? [],
   vmReleases: cfg.getObject("vmReleases") ?? [],
+  cloudRunReleases: cfg.getObject("cloudRunReleases") ?? [],
   reviewRepos: cfg.getObject("reviewRepos") ?? [],
   ...(cfg.get("reviewEnvironment") ? { reviewEnvironment: cfg.get("reviewEnvironment") } : {}),
   mergeRepos: cfg.getObject("mergeRepos") ?? [],
@@ -90,6 +91,7 @@ export const previews = out.previews;
 export const releaseObservers = out.releaseObservers;
 /** Per product: the publisher's WIF provider and service account (repo variables), the bucket, the key version and the public key to install on the VM. */
 export const vmReleases = out.vmReleases;
+export const cloudRunReleases = out.cloudRunReleases;
 export const reviewServiceAccount = out.reviewServiceAccount;
 export const reviewWorkloadIdentityProvider = out.reviewWorkloadIdentityProvider;
 export const nightlyServiceAccount = out.nightlyServiceAccount;

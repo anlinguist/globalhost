@@ -36,6 +36,7 @@ export const FACTORY_YAML_ERROR_CODES = [
   "guardrail_conflict",
   "limits_inconsistent",
   "owner_duplicate",
+  "l3_release_unsafe",
 ] as const;
 
 export type FactoryYamlErrorCode = (typeof FACTORY_YAML_ERROR_CODES)[number];

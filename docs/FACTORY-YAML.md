@@ -160,6 +160,23 @@ The set leaves out the rest of the Docker build context, or it would be every fi
 
 Its release execution set is `.github/workflows/globalhost-release.yml` and `deploy/**`, plus `releaseInputs`. The build job holds no credentials and its output is signed as built, so build tooling isn't in the set.
 
+`cloud-run` config (strict; ADR-0033). Everything but `service`, `region` and `image` has a default:
+
+| Key | Required | Rule |
+|---|---|---|
+| `service` | yes | the Cloud Run service in `environments.prod.gcpProject` |
+| `region` | yes | a region such as `us-central1` |
+| `image` | yes | `<location>-docker.pkg.dev/<project>/<repository>/<image>`, no tag or digest (the `infra/factory` `cloudRunReleases` output) |
+| `build.context`, `build.dockerfile` | no | repo-relative; default `.` and `Dockerfile` |
+| `health.path` | no | default `/api/health`; must answer 200 and, with `health.expectCommit` (default true), `{"commit":"<sha>"}` |
+| `health.probes`, `health.intervalSeconds`, `health.maxLatencyMs`, `health.maxFailureRatio` | no | default 10, 6, 2000, 0 |
+| `rollout.steps` | no | strictly increasing percentages ending at 100, default `[10, 50, 100]`; `[100]` is not staged, so L3 is refused |
+| `rollout.soakSeconds` | no | 30–1800, default 180 |
+| `rollout.errorRate` | no | `{ maxRatio (0.05), minRequests (20) }`: a real-traffic 5xx gate per step from Cloud Monitoring |
+| `releaseInputs` | no | globs of anything else that runs with deploy credentials |
+
+Its release execution set is `.github/workflows/globalhost-release.yml` plus `releaseInputs`. The build job holds no identity and only its digest-checked output is deployed, so the Dockerfile and build tooling aren't in the set.
+
 `cloudRun` is the deploy target the release observer checks: the service in `environments.prod.gcpProject` must serve the merged commit before a merge is reported as deployed (ADR-0019). Without `cloudRun` or `environments.prod`, a successful build is reported as "can't be verified" and the issue stays open. The trigger's build config must list its images under `images:`, so Cloud Build records what it pushed. The JSON Schema (`schemas/factory.schema.json`) leaves adapter config open: it is generated from core, which doesn't know adapters, so this table is the reference.
 
 ### 3.6 Repo paths and globs
@@ -338,6 +355,7 @@ Codes are stable, because `--json` consumers depend on them:
 | `guardrail_conflict` | same pattern in `loadBearing` and `immutable` |
 | `limits_inconsistent` | `perRunUsd` > `dailyUsd`, or `reviewPerRunUsd` > `reviewPerPrUsd` or `dailyUsd` |
 | `owner_duplicate` | repeated owner `id` or `login` |
+| `l3_release_unsafe` | `autonomy: L3` and a release target whose adapter doesn't declare, for its config, all of: a build without prod credentials split from a deploy that consumes only the built artifact, a staged rollout behind synthetic health checks, and automatic rollback (ADR-0015 §9, ADR-0033). `cloud-build-trigger` declares none; `gce-vm-pull` has no staged rollout; `cloud-run` declares all three unless `rollout.steps` is `[100]` |
 
 ## 6. JSON Schema
 

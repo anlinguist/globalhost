@@ -20,6 +20,10 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/templates/gce-vm-pull/**"]
     },
+    "@globalhost/adapter-cloud-run#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/templates/cloud-run/**"]
+    },
     "@globalhost/profile-web-app#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/skills/web-app/**"]

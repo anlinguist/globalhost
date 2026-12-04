@@ -24,16 +24,24 @@
 #                  credential-free build: signs the build's tarball with Cloud KMS and uploads it create-only, refusing a
 #                  commit that isn't a descendant of the last release. Runs no product code. Needs WIF as
 #                  <product>-release and GLOBALHOST_RELEASE_TARBALL/_BUCKET/_KMS_KEY.
+#   cloud-run-deploy  the cloud-run release workflow's deploy job (ADR-0033), after verify-owner-merge and the
+#                  credential-free build: verifies the build's OCI layout against its digest, pushes it to Artifact
+#                  Registry, and runs the staged rollout with health checks and automatic rollback. Runs no product
+#                  code. Needs WIF as <product>-deploy and GLOBALHOST_OCI_LAYOUT/_IMAGE_DIGEST/_PROD_PROJECT/
+#                  _CLOUD_RUN_CONFIG.
+#   cloud-run-rollback  the same job's last step, `if: cancelled() || failure()`: if this commit's rollout didn't
+#                  finish, puts 100% back on the revision it recorded as previous. Idempotent; runs no product code.
+#                  Needs the deployer's WIF and GLOBALHOST_PROD_PROJECT/_CLOUD_RUN_CONFIG.
 #   tests-first    globalhost-tests-first.yml (P2-02, ADR-0029): the acceptance-tests-first check on a factory PR. Runs PR
 #                  code, so give it no token, secret or environment: it reads the full-history checkout in
 #                  GITHUB_WORKSPACE, GLOBALHOST_PR_BASE_SHA / GLOBALHOST_PR_HEAD_SHA, and GLOBALHOST_PRODUCT_PATH (the
 #                  PATH the product's tests run with). Exits non-zero on any finding but a pass.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish or tests-first)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish, cloud-run-deploy, cloud-run-rollback or tests-first)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | tests-first
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | cloud-run-deploy | cloud-run-rollback | tests-first
     required: true
   owner-ids:
     description: "verify-owner-merge, ship, guardrails: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"

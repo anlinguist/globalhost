@@ -1,8 +1,12 @@
-// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|tests-first>`: the steps of the installed workflows (P1-07, P1-12), run by
+// `globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first>`: the steps of the installed workflows (P1-07, P1-12), run by
 // packages/action inside a product repo's GitHub Actions job. Not meant for interactive use.
 import { PublishApiError, PublishRefusal } from "@globalhost/adapter-gce-vm-pull";
 import {
   OwnerMergeError,
+  cloudRunDeployReport,
+  cloudRunDeployStep,
+  cloudRunRollbackStep,
+  isKnownDeployError,
   dispatchStep,
   gateStep,
   guardrailsEvalMain,
@@ -96,13 +100,25 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
       log(`vm-release-publish: ${out.outcome} ${out.sha.slice(0, 12)} (seq ${out.seq})`);
       return 0;
     }
+    if (argv[1] === "cloud-run-deploy" && argv.length === 2) {
+      // ADR-0033: only a promotion is green. A refusal changed nothing; a rollback put the previous revision back.
+      const { code, line } = cloudRunDeployReport(await cloudRunDeployStep({ env, log }));
+      log(line);
+      return code;
+    }
+    if (argv[1] === "cloud-run-rollback" && argv.length === 2) {
+      // ADR-0033: after a failed or cancelled deploy job. Nothing to do, or rolled back: 0. A rollback it couldn't
+      // finish throws (RollbackFailedError), which is red; the observe job reports prod's state either way.
+      await cloudRunRollbackStep({ env, log });
+      return 0;
+    }
     if (argv[1] === "tests-first" && argv.length === 2) {
       // P2-02, ADR-0029: the job's conclusion is the globalhost/tests-first check; any finding but a pass is red.
       const out = await testsFirstStep({ env, log, registry: deps.registry, profiles: deps.profiles });
       log(`tests-first: ${out.report.code}`);
       return testsFirstExitCode(out.report.code);
     }
-    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|tests-first>");
+    log("usage: globalhost dispatch <gate|run|observe|review-gate|review|verify-owner-merge|ship|guardrails|vm-release-publish|cloud-run-deploy|cloud-run-rollback|tests-first>");
     return 2;
   } catch (e) {
     // An owner-merge refusal's message is fixed text; anything else from that step could quote a private repo's path.
@@ -111,6 +127,10 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
     else if (argv[1] === "vm-release-publish") {
       const known = e instanceof PublishRefusal || e instanceof PublishApiError || (e instanceof Error && e.message.startsWith("vm-release-publish: "));
       log(known ? (e as Error).message : `vm-release-publish: failed on an unexpected ${(e as Error).name}`);
+    }
+    else if (argv[1] === "cloud-run-deploy" || argv[1] === "cloud-run-rollback") {
+      // Its own errors are fixed text; anything else could quote a private repo's path. A failed rollback says so loudly.
+      log(isKnownDeployError(e) ? (e as Error).message : `${argv[1]}: failed on an unexpected ${(e as Error).name}`);
     }
     else log(`error: ${(e as Error).message}`);
     return 1;
