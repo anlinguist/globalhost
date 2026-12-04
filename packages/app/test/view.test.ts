@@ -1,8 +1,9 @@
 // The structured screens (model.ts, view.ts; ADR-0030 §5): the structured copy is checked field by field, untrusted
 // text is marked and shown as text only, and the actions fit the item. The fake DOM has no HTML sinks.
 import { describe, expect, it } from "vitest";
-import { classify, groupInbox, itemActions, parseInbox, parseItem, text, type Inbox, type InboxItem, type Item } from "../src/client/model.js";
-import { inboxView, itemView, readable, textInline } from "../src/client/view.js";
+import { classify, groupInbox, itemActions, parseInbox, parseItem, parseShares, text, type Inbox, type InboxItem, type Item } from "../src/client/model.js";
+import { renderMarkdown } from "../src/client/markdown.js";
+import { inboxView, itemView, shortDate, textInline } from "../src/client/view.js";
 import { doc, type FakeElement } from "./fakedom.js";
 import { HOSTILE_TITLE, SAMPLE_INBOX, SAMPLE_ITEM } from "./sample.js";
 
@@ -210,11 +211,15 @@ describe("the item", () => {
         }),
         { action: () => {} },
       ) as FakeElement;
-      for (const e of root.all()) expect(["div", "p", "span", "h1", "pre", "dl", "dt", "dd", "details", "summary", "button", "a", "ul", "li"], evil).toContain(e.tag);
+      for (const e of root.all()) expect(["div", "p", "span", "h1", "pre", "dl", "dt", "dd", "details", "summary", "button", "a", "ul", "li", "strong", "code"], evil).toContain(e.tag);
       expect(root.all().filter((e) => e.tag === "a").map((a) => a.attrs.get("href")), evil).toEqual(["https://numu-know-web-pr-66.globalhost.ai/", "https://github.com/anlinguist/numu-know/pull/66"]);
       const blocks = root.all().filter((e) => e.className === "block t-untrusted");
       expect(blocks.length, evil).toBe(4);
-      for (const b of blocks) expect(b.all().find((e) => e.tag === "pre")!.textContent).toBe(readable(evil).trim());
+      const shown = renderMarkdown(doc, evil.trim()).textContent;
+      for (const b of blocks) {
+        expect(b.all().find((e) => e.className === "block-text md")!.textContent).toBe(shown);
+        expect(b.all().filter((e) => ["a", "button", "h1", "h2", "h3"].includes(e.tag)), evil).toEqual([]);
+      }
       for (const v of attrValues(root)) expect(v, evil).not.toContain(TOKEN);
       // Buttons are the app's own labels.
       for (const b of root.all().filter((e) => e.tag === "button")) expect(b.textContent).not.toContain(TOKEN);
@@ -251,5 +256,75 @@ describe("against the real MCP server's structured output", async () => {
     const pr = parseItem(await call("item", { repo: REPO, number: 12 }))!;
     expect(pr.body.trusted).toBe(false);
     expect(pr.comments.filter((c) => c.body.trusted).map((c) => c.body.text)).toEqual(["Make the toggle bigger."]);
+  });
+});
+
+describe("guest shares and the ship gate", () => {
+  const LINES = [
+    "Shares (owner-only; never posted to GitHub): 2 guest(s)",
+    "- amy@example.com: numu-know-web-pr-66-g.globalhost.ai; until 2027-01-02T18:00:00Z; live",
+    "- bo@example.org: numu-know-web-pr-66-g.globalhost.ai, numu-know-api-pr-66-g.globalhost.ai; until 2026-12-20T00:00:00Z; won't open (expired)",
+    "- 1 malformed record(s) (the router ignores them)",
+  ];
+
+  it("parses the server's share lines: one guest each, the heading dropped, anything else a note", () => {
+    const sh = parseShares(LINES);
+    expect(sh.none).toBe(false);
+    expect(sh.guests.map((g) => [g.email, g.hosts.length, g.live, g.status])).toEqual([
+      ["amy@example.com", 1, true, "live"],
+      ["bo@example.org", 2, false, "won't open (expired)"],
+    ]);
+    expect(sh.guests[0]!.until).toBe(Date.parse("2027-01-02T18:00:00Z"));
+    expect(sh.notes).toEqual(["1 malformed record(s) (the router ignores them)"]);
+    expect(parseShares(["Shares: none."])).toEqual({ none: true, guests: [], notes: [] });
+    expect(parseShares(["Shares: couldn't be read from KV."]).notes).toEqual(["couldn't be read from KV."]);
+    expect(parseShares(["- not a share line"]).notes).toEqual(["not a share line"]);
+  });
+
+  it("renders one clean line per guest: no doubled markers, no ISO time, the count beside the heading", () => {
+    const root = itemView(doc, item((i) => Object.assign(i.pr, { shares: LINES })), { action: () => {} }) as FakeElement;
+    const fold = root.all().find((e) => e.tag === "details" && e.children[0] instanceof Object && (e.children[0] as FakeElement).textContent!.startsWith("Guest shares"))!;
+    expect(fold.all().find((e) => e.className === "fold-note")!.textContent).toBe("2");
+    const lis = fold.all().filter((e) => e.tag === "li");
+    expect(lis).toHaveLength(2);
+    for (const li of lis) {
+      expect(li.textContent).not.toMatch(/^- |\dT\d\d:|Z;/);
+      expect(li.textContent).toContain("until ");
+    }
+    expect(fold.textContent).not.toContain("guest(s)");
+    expect(shortDate(Date.parse("2027-01-02T12:00:00Z"), Date.parse("2027-01-01T00:00:00Z"))).toMatch(/Jan\s+2/);
+  });
+
+  it("offers ending shares only when there are some", () => {
+    const actions = (shares: string[]) =>
+      itemActions(
+        item((i) => {
+          Object.assign(i.pr, { shares });
+          i.pr.previews = ["https://numu-know-web-pr-66.globalhost.ai"];
+        }),
+      );
+    const none = actions(["Shares: none."]);
+    expect([none.primary, ...none.others]).not.toContain("revoke");
+    expect(actions(LINES).others).toContain("revoke");
+  });
+
+  it("every fold's body sits in the inset wrapper", () => {
+    const root = itemView(doc, item((i) => Object.assign(i.pr, { shares: LINES })), { action: () => {} }) as FakeElement;
+    const folds = root.all().filter((e) => e.tag === "details");
+    expect(folds.length).toBeGreaterThan(3);
+    for (const f of folds) expect(f.children.map((c) => (c as FakeElement).className)).toEqual(["", "fold-body"]);
+  });
+
+  it("shows the ship gate as ship state, not as a failing check", () => {
+    const waiting = itemView(doc, item((i) => Object.assign(i.pr.ci, { gate: "waiting" })), { action: () => {} }) as FakeElement;
+    expect(waiting.all().filter((e) => e.tag === "dt").map((e) => e.textContent)).toContain("Ship");
+    expect(waiting.textContent).toContain("Waiting for your ship");
+    expect(waiting.textContent).toContain("All passing");
+    expect(waiting.all().some((e) => e.tag === "summary" && e.textContent === "Checks not passing")).toBe(false);
+    const passed = itemView(doc, item((i) => Object.assign(i.pr.ci, { gate: "passed" })), { action: () => {} }) as FakeElement;
+    expect(passed.textContent).not.toContain("Waiting for your ship");
+    const raw = clone(SAMPLE_ITEM);
+    Object.assign(raw.pr.ci, { gate: "bogus" });
+    expect(parseItem(raw)!.pr!.ci.gate).toBeNull();
   });
 });

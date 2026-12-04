@@ -246,6 +246,32 @@ describe("item", () => {
     expectHostileOnlyUntrusted(structured);
   });
 
+  it("the factory's own ship gate isn't CI: the merge App's merge-policy and merge-decision runs are the gate, a forged one still counts", async () => {
+    const gateRuns = (policy: string) => [
+      { id: 1, name: "verify", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+      { id: 2, name: "globalhost/merge-policy", status: "completed", conclusion: policy, app: { slug: "globalhost-merge" } },
+      { id: 3, name: "globalhost/merge-decision", status: "completed", conclusion: "neutral", app: { slug: "globalhost-merge" } },
+      { id: 4, name: "globalhost/merge-policy", status: "completed", conclusion: "failure", app: { slug: "github-actions" } },
+    ];
+    let policy = "failure";
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/commits/${HEAD_SHA}/check-runs` ? jsonResp({ total_count: 4, check_runs: gateRuns(policy) }) : undefined));
+    const waiting = await call("item", { repo: REPO, number: 12, structured: true });
+    const ci = (waiting.structured as { pr: { ci: Record<string, unknown> & { failingNames: { text: string } } } }).pr.ci;
+    // The forged run (GitHub Actions, the gate's name) is still a failing check; the App's two are not checks at all.
+    expect(ci).toMatchObject({ total: 2, passed: 1, failing: 1, pending: 0, gate: "waiting" });
+    expect(ci.failingNames.text).toBe("globalhost/merge-policy: failure");
+    expect(waiting.text).toContain("CI on head: 2 check run(s): 1 passed, 1 not passing, 0 pending");
+    expect(waiting.text).toContain("Ship gate: waiting for the owner's ship");
+    policy = "success";
+    const passed = await call("item", { repo: REPO, number: 12, structured: true });
+    expect((passed.structured as { pr: { ci: Record<string, unknown> } }).pr.ci).toMatchObject({ gate: "passed" });
+  });
+
+  it("no gate run: gate is null and the counts are the CI's", async () => {
+    const { structured } = await call("item", { repo: REPO, number: 12, structured: true });
+    expect((structured as { pr: { ci: Record<string, unknown> } }).pr.ci).toMatchObject({ total: 3, failing: 1, gate: null });
+  });
+
   it("a stranger's issue: everything they wrote is untrusted, and fence tags in it are neutralized", async () => {
     const { structured } = await call("item", { repo: REPO, number: 9, structured: true });
     const s = structured as Record<string, unknown>;

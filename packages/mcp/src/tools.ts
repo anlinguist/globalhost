@@ -6,6 +6,7 @@
 // the same facts as fields, so the app needn't parse prose. Their text output is unchanged. Every free-text field in it
 // is a StructuredText: sanitized like the text output, and marked `trusted: false` unless the owner wrote it; the app
 // shows those as plain text only.
+import { MERGE_DECISION_CHECK, MERGE_POLICY_CHECK } from "@globalhost/core";
 import { fenceUntrusted, neutralizeFenceTags, sanitizeUntrusted, UNTRUSTED_PREAMBLE } from "@globalhost/sanitize";
 import { z } from "zod";
 import { FACTORY_BRANCH, INBOX_KINDS, LABELS, latestReview, latestRunMarker, previewLinks, readFactoryYaml, type ProductInfo } from "./factory.js";
@@ -633,11 +634,19 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     Object.assign(sPr, { previews: links, shares });
 
     const checks = await gh.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`, CheckRunsSchema);
-    const runs = checks.check_runs;
+    // The factory's own ship gate (ADR-0015 §10, ADR-0025, ADR-0034) isn't CI: `globalhost/merge-policy` fails by design
+    // until the owner ships this head, and `globalhost/merge-decision` is a neutral record. Only the merge App's own
+    // runs of those names count as the gate (anyone with `checks: write` can post a run with that name); they're
+    // reported as the gate, not as checks. Ship reads the checks itself (ship.ts), so this is display only.
+    const isGate = (c: (typeof checks.check_runs)[number]) => (c.name === MERGE_POLICY_CHECK || c.name === MERGE_DECISION_CHECK) && c.app?.slug === ctx.cfg.mergeAppSlug;
+    const runs = checks.check_runs.filter((c) => !isGate(c));
+    const policyRuns = checks.check_runs.filter((c) => isGate(c) && c.name === MERGE_POLICY_CHECK);
+    const gate = policyRuns.length === 0 ? null : policyRuns.some((c) => c.status === "completed" && c.conclusion === "success") ? "passed" : "waiting";
     const passed = runs.filter((c) => c.conclusion === "success" || c.conclusion === "skipped" || c.conclusion === "neutral").length;
     const pending = runs.filter((c) => c.status !== "completed").length;
     const failing = runs.filter((c) => c.status === "completed" && !["success", "skipped", "neutral"].includes(c.conclusion ?? ""));
     out.line(`CI on head: ${runs.length} check run(s): ${passed} passed, ${failing.length} not passing, ${pending} pending`);
+    if (gate) out.line(`Ship gate: ${gate === "passed" ? "passed (shipped)" : "waiting for the owner's ship"}`);
     if (failing.length > 0) {
       out.line("Not passing (check names come from workflow files):");
       out.line(out.untrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")));
@@ -648,6 +657,7 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       failing: failing.length,
       pending,
       failingNames: failing.length ? out.sUntrusted("check-runs", failing.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join("\n")) : null,
+      gate,
     };
 
     const reviews = await gh.get(`/repos/${repo}/pulls/${number}/reviews?per_page=100`, z.array(ReviewSchema));

@@ -2,11 +2,13 @@
 // write as `<untrusted source="…" author="…">\n…\n</untrusted>` (packages/sanitize fenceUntrusted). Here:
 //   - every string reaches the page through text nodes or `textContent`, never an HTML parser or any HTML-string sink
 //     (and the CSP's Trusted Types would refuse those anyway);
-//   - a fenced block is shown as plain text in a box marked "not written by you", and nothing inside it becomes a link
-//     or a button, even text that looks like `owner/repo#12` or a URL;
+//   - a fenced block is shown in a box marked "not written by you", as the presentation-only markdown subset of
+//     markdown.ts (paragraphs, bold lines for headings, lists, bold, code, pipe tables), and nothing inside it becomes a
+//     link or a button, even text that looks like `owner/repo#12` or a URL;
 //   - a block runs until its own closing tag, as the sanitizer guarantees; an opening tag with no closing tag makes the
 //     rest of the text untrusted (fail closed).
 // Written against a minimal DOM interface so tests can run it with a recording fake that has no HTML sinks at all.
+import { renderMarkdown } from "./markdown.js";
 
 /** The few DOM operations rendering needs. `document` satisfies it. */
 export interface MiniNode {
@@ -21,7 +23,7 @@ export interface MiniElement extends MiniNode {
 }
 export interface MiniDocument {
   createElement(
-    tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h1" | "h2" | "h3" | "ul" | "li" | "code" | "section" | "details" | "summary" | "dl" | "dt" | "dd" | "nav",
+    tag: "div" | "span" | "p" | "pre" | "a" | "button" | "strong" | "h1" | "h2" | "h3" | "ul" | "li" | "code" | "section" | "details" | "summary" | "dl" | "dt" | "dd" | "nav" | "ol" | "table" | "thead" | "tbody" | "tr" | "th" | "td",
   ): MiniElement;
   createTextNode(text: string): MiniNode;
 }
@@ -261,7 +263,7 @@ function renderTrusted(doc: MiniDocument, text: string, opts: RenderOptions): Mi
   return el;
 }
 
-/** One fenced block: a labelled box of plain text. Nothing in it is interactive. */
+/** One fenced block: a labelled box of the markdown subset (markdown.ts). Nothing in it is interactive. */
 function renderUntrusted(doc: MiniDocument, s: Extract<Segment, { kind: "untrusted" }>): MiniElement {
   const box = doc.createElement("div");
   box.className = "untrusted";
@@ -269,9 +271,7 @@ function renderUntrusted(doc: MiniDocument, s: Extract<Segment, { kind: "untrust
   const label = doc.createElement("p");
   label.className = "untrusted-label";
   label.textContent = `Not written by you · ${s.source}${s.author ? ` · ${s.author}` : ""}`;
-  const body = doc.createElement("pre");
-  body.className = "untrusted-text";
-  body.textContent = s.text;
+  const body = renderMarkdown(doc, s.text, "untrusted-text md");
   box.append(label, body);
   return box;
 }
