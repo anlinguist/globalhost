@@ -4,7 +4,8 @@
  *
  * What a G.Host session is given, and nothing more:
  * - an agent whose only tools are the backend's custom tools (no agent toolset: no bash, files, web or code), its
- *   versioned system prompt (packages/roles prompts/ghost.md) and its skill (skills/ghost);
+ *   versioned system prompt (packages/roles prompts/ghost.md) with its skill (skills/ghost) inlined, since a Managed
+ *   Agents skill would need the toolset's read tool; no Managed Agents skills;
  * - an environment with `limited` networking, no allowed hosts and no package managers;
  * - no resources, vaults or MCP servers. The session holds no credential of any kind; every tool call comes back to
  *   the backend as `agent.custom_tool_use`.
@@ -12,9 +13,9 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
-import Anthropic, { toFile } from "@anthropic-ai/sdk";
+import Anthropic from "@anthropic-ai/sdk";
 import { oidcFederationProvider } from "@anthropic-ai/sdk/lib/credentials/oidc-federation";
-import type { GhostRoleDefinition } from "@globalhost/roles";
+import type { GhostRoleDefinition, SkillFile } from "@globalhost/roles";
 import type { ToolDef } from "./policy.js";
 
 export const ANTHROPIC_AUDIENCE = "https://api.anthropic.com";
@@ -48,7 +49,6 @@ export interface SessionUsage {
 }
 
 export interface GhostAgentsApi {
-  ensureSkill(dir: string): Promise<{ skillId: string; version: string }>;
   ensureAgent(spec: AgentSpec): Promise<{ id: string; version: number }>;
   ensureEnvironment(): Promise<string>;
   createSession(spec: SessionSpec): Promise<string>;
@@ -74,7 +74,7 @@ export function anthropicClient(ids: { organizationId: string; federationRuleId:
 const HASH_KEY = "globalhost_definition";
 
 export function definitionHash(spec: AgentSpec): string {
-  const material = JSON.stringify({ model: spec.def.model, system: spec.def.system, tools: spec.tools, skills: spec.def.skills });
+  const material = JSON.stringify({ model: spec.def.model, system: spec.def.system, tools: spec.tools });
   return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
 
@@ -120,9 +120,10 @@ export function isLockedDown(config: unknown): boolean {
   );
 }
 
-function readSkillDir(dir: string): { path: string; data: Buffer }[] {
+/** The skill directory's files as text, in path order, for ghostRoleDefinition to inline. */
+export function readSkillFiles(dir: string): SkillFile[] {
   const name = basename(dir);
-  const files: { path: string; data: Buffer }[] = [];
+  const files: SkillFile[] = [];
   let total = 0;
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -131,7 +132,7 @@ function readSkillDir(dir: string): { path: string; data: Buffer }[] {
       else if (e.isFile()) {
         total += statSync(full).size;
         if (total > 1024 * 1024) throw new Error("skill too large");
-        files.push({ path: `${name}/${relative(dir, full).split(sep).join("/")}`, data: readFileSync(full) });
+        files.push({ path: `${name}/${relative(dir, full).split(sep).join("/")}`, text: readFileSync(full, "utf8") });
       } else throw new Error("skill holds a non-regular file");
     }
   };
@@ -143,29 +144,18 @@ function readSkillDir(dir: string): { path: string; data: Buffer }[] {
 export function sdkGhostApi(client: Anthropic): GhostAgentsApi {
   const beta = client.beta;
   const toolsOf = (spec: AgentSpec) => spec.tools.map((t) => ({ type: "custom" as const, name: t.name, description: t.description, input_schema: t.input_schema }));
-  const skillsOf = (spec: AgentSpec) => spec.def.skills.map((s) => ({ type: "custom" as const, skill_id: s.skillId, version: s.version }));
   return {
-    async ensureSkill(dir) {
-      const files = readSkillDir(dir);
-      const hash = createHash("sha256");
-      for (const f of files) hash.update(f.path).update("\0").update(f.data).update("\0");
-      const displayName = `globalhost-ghost ${hash.digest("hex").slice(0, 12)}`;
-      for await (const sk of client.skills.list({ source: "custom" })) {
-        if (sk.display_name === displayName) return { skillId: sk.id, version: sk.latest_version_id };
-      }
-      const sk = await client.skills.create({ display_name: displayName, files: await Promise.all(files.map((f) => toFile(f.data, f.path))) });
-      return { skillId: sk.id, version: sk.latest_version_id };
-    },
     async ensureAgent(spec) {
       const hash = definitionHash(spec);
       const metadata = { globalhost_role: "ghost", [HASH_KEY]: hash };
       for await (const a of beta.agents.list()) {
         if (a.name !== spec.def.agentName) continue;
         if (a.metadata[HASH_KEY] === hash) return { id: a.id, version: a.version };
-        const u = await beta.agents.update(a.id, { model: spec.def.model, system: spec.def.system, tools: toolsOf(spec), skills: skillsOf(spec), metadata });
+        // skills: [] clears any skill an earlier version attached (omitting it would keep them).
+        const u = await beta.agents.update(a.id, { model: spec.def.model, system: spec.def.system, tools: toolsOf(spec), skills: [], metadata });
         return { id: u.id, version: u.version };
       }
-      const c = await beta.agents.create({ name: spec.def.agentName, model: spec.def.model, system: spec.def.system, tools: toolsOf(spec), skills: skillsOf(spec), metadata });
+      const c = await beta.agents.create({ name: spec.def.agentName, model: spec.def.model, system: spec.def.system, tools: toolsOf(spec), metadata });
       return { id: c.id, version: c.version };
     },
     async ensureEnvironment() {

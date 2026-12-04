@@ -2,7 +2,7 @@
 
 G.Host's chat backend (ADR-0024): the Cloud Run service `globalhost-ghost`. The G.Host app's Chat screen talks to it
 through the app Worker (`/api/ghost/*`). Each conversation is one Managed Agents session of the `ghost` role
-(`packages/roles` `prompts/ghost.md`, `skills/ghost`). The session holds no credential: its only tools are custom
+(`packages/roles` `prompts/ghost.md`, with `skills/ghost` inlined into the system prompt). The session holds no credential: its only tools are custom
 tools that come back here, and this service calls the ADR-0021 MCP tools with the owner's grant.
 
 Built and tested, **off by default**. Nothing is created or deployed until the owner does the steps below.

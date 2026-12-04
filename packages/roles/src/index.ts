@@ -111,14 +111,28 @@ export interface GhostRoleDefinition {
   id: "ghost";
   agentName: string;
   model: string;
+  /** The role prompt, then the skill's files inlined (no Managed Agents skill: those need the read tool). */
   system: string;
-  skills: SkillPin[];
 }
 
 export const GHOST_AGENT_NAME = "globalhost-ghost";
 
-export function ghostRoleDefinition(model: string = DEFAULT_MODEL, skills: readonly SkillPin[] = []): GhostRoleDefinition {
-  return { id: "ghost", agentName: GHOST_AGENT_NAME, model, system: prompt("ghost"), skills: [...skills] };
+/** One text file of the role's skill (skills/ghost), `path` relative to the skills/ directory. */
+export interface SkillFile {
+  path: string;
+  text: string;
+}
+
+/**
+ * The skill is inlined into the system prompt rather than attached: a Managed Agents skill requires the agent toolset's
+ * read tool, and G.Host has custom tools only (ADR-0024 §6). Files go in path order so the prompt (and the agent's
+ * definition hash) depends only on their content.
+ */
+export function ghostRoleDefinition(model: string = DEFAULT_MODEL, skill: readonly SkillFile[] = []): GhostRoleDefinition {
+  const files = [...skill].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const inlined = files.map((f) => `<skill_file path="${f.path}">\n${f.text.trimEnd()}\n</skill_file>`).join("\n\n");
+  const system = files.length === 0 ? prompt("ghost") : `${prompt("ghost")}\n\n# Skill: ghost\n\nThe factory's vocabulary and the owner's usual flows. Owner-authored and versioned with this prompt.\n\n${inlined}\n`;
+  return { id: "ghost", agentName: GHOST_AGENT_NAME, model, system };
 }
 
 /** Stable hash of everything that defines the agent; a change means a new agent version. */

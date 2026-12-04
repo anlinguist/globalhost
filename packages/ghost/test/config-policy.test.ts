@@ -1,7 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
 import { ghostRoleDefinition } from "@globalhost/roles";
-import { sdkGhostApi, toEvent } from "../src/agents.js";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { definitionHash, readSkillFiles, sdkGhostApi, toEvent } from "../src/agents.js";
 import { ConfigError, loadConfig } from "../src/config.js";
 import { collectRepos, Directory, parseArgs, Taint, toolDefinitions, UNKNOWN } from "../src/policy.js";
 import { REPOS } from "./fakes.js";
@@ -89,13 +91,13 @@ describe("policy", () => {
 });
 
 describe("Managed Agents requests", () => {
-  function client(environments: unknown[] = []) {
+  function client(environments: unknown[] = [], agents: unknown[] = []) {
     const seen: { method: string; path: string; body: unknown }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       seen.push({ method: init?.method ?? "GET", path: url.pathname, body });
-      const reply = init?.method === "POST" && url.pathname === "/v1/environments" ? { id: "env_1", name: "globalhost-ghost" } : url.pathname === "/v1/sessions" ? { id: "sesn_1" } : url.pathname === "/v1/environments" ? { data: environments, next_page: null } : { data: [], next_page: null };
+      const reply = init?.method === "POST" && url.pathname === "/v1/environments" ? { id: "env_1", name: "globalhost-ghost" } : url.pathname === "/v1/sessions" ? { id: "sesn_1" } : url.pathname === "/v1/environments" ? { data: environments, next_page: null } : url.pathname === "/v1/agents" && (init?.method ?? "GET") === "GET" ? { data: agents, next_page: null } : url.pathname.startsWith("/v1/agents") ? { id: "agent_1", version: 2 } : { data: [], next_page: null };
       return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
     return { api: sdkGhostApi(new Anthropic({ apiKey: "test-key", baseURL: "https://api.anthropic.com", fetch: fetchImpl, maxRetries: 0 })), seen };
@@ -129,14 +131,44 @@ describe("Managed Agents requests", () => {
     }
   });
 
-  it("creates the agent with only custom tools", async () => {
+  const SKILL_DIR = fileURLToPath(new URL("../../../skills/ghost", import.meta.url));
+  const TOOLS = toolDefinitions({ cloudflare: "off", gcp: "off", sentry: "off", posthog: "off" });
+  type AgentBody = { tools: { type: string }[]; skills?: unknown[]; system: string };
+
+  it("creates the agent with only custom tools, no skills and the skill inlined in its system prompt", async () => {
     const { api, seen } = client();
     seen.length = 0;
-    await api.ensureAgent({ def: ghostRoleDefinition(), tools: toolDefinitions({ cloudflare: "off", gcp: "off", sentry: "off", posthog: "off" }) }).catch(() => undefined);
+    await api.ensureAgent({ def: ghostRoleDefinition("claude-opus-5-5", readSkillFiles(SKILL_DIR)), tools: TOOLS });
     const create = seen.find((s) => s.method === "POST" && s.path === "/v1/agents");
     expect(create).toBeDefined();
-    const tools = (create!.body as { tools: { type: string }[] }).tools;
-    expect(tools.every((t) => t.type === "custom")).toBe(true);
+    const body = create!.body as AgentBody;
+    expect(body.tools.length).toBeGreaterThan(0);
+    expect(body.tools.every((t) => t.type === "custom")).toBe(true);
+    expect(body.tools.some((t) => t.type === "agent_toolset_20260401")).toBe(false);
+    expect(body).not.toHaveProperty("skills");
+    const skill = readFileSync(`${SKILL_DIR}/SKILL.md`, "utf8").trimEnd();
+    expect(body.system).toContain(ghostRoleDefinition().system);
+    expect(body.system).toContain(`<skill_file path="ghost/SKILL.md">\n${skill}\n</skill_file>`);
+  });
+
+  it("updates an agent from an older definition by clearing its skills", async () => {
+    const def = ghostRoleDefinition("claude-opus-5-5", readSkillFiles(SKILL_DIR));
+    expect(definitionHash({ def, tools: TOOLS })).not.toBe(definitionHash({ def: ghostRoleDefinition(), tools: TOOLS }));
+    const old = { id: "agent_1", name: "globalhost-ghost", version: 1, metadata: { globalhost_definition: "0000000000000000" } };
+    const { api, seen } = client([], [old]);
+    expect(await api.ensureAgent({ def, tools: TOOLS })).toEqual({ id: "agent_1", version: 2 });
+    const update = seen.find((s) => s.method === "POST" && s.path === "/v1/agents/agent_1");
+    expect(update).toBeDefined();
+    const body = update!.body as AgentBody;
+    expect(body.skills).toEqual([]);
+    expect(body.tools.every((t) => t.type === "custom")).toBe(true);
+    expect(body.system).toBe(def.system);
+  });
+
+  it("reads the skill's files in path order, so the prompt is deterministic", () => {
+    const files = readSkillFiles(SKILL_DIR);
+    expect(files.map((f) => f.path)).toContain("ghost/SKILL.md");
+    expect(ghostRoleDefinition(undefined, [...files].reverse()).system).toBe(ghostRoleDefinition(undefined, files).system);
   });
 
   it("maps session events", () => {

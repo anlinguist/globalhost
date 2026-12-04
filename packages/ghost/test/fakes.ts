@@ -68,9 +68,6 @@ export class FakeAgents implements GhostAgentsApi {
   failRetrieve = false;
   constructor(public brain: Brain) {}
 
-  async ensureSkill() {
-    return { skillId: "skill_1", version: "1" };
-  }
   async ensureAgent(spec: AgentSpec) {
     this.agents.push(spec);
     return { id: "agent_1", version: 1 };
