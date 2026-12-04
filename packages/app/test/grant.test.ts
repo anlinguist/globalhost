@@ -300,6 +300,33 @@ describe("disconnect", () => {
     expect(h.mcpCalls.length).toBe(before);
   });
 
+  it("a stored grant that can't be read or opened is still wiped, and the owner still disconnected (no revoke, no 500)", async () => {
+    h.setMcp(() => new Response(null, { status: 200 }));
+    // Ciphertext that doesn't open under the key.
+    const g = h.storage.map.get("grant") as Record<string, unknown>;
+    h.storage.map.set("grant", { ...g, ct: "AAAA" });
+    let before = h.mcpCalls.length;
+    expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+    expect(h.storage.map.has("grant")).toBe(false);
+    expect(h.mcpCalls.length).toBe(before);
+
+    // Storage that fails to read: the delete still runs.
+    await connect(h, 1);
+    const get = h.storage.get.bind(h.storage);
+    h.storage.get = (async () => {
+      throw new Error("storage read failed");
+    }) as typeof h.storage.get;
+    before = h.mcpCalls.length;
+    try {
+      expect(await disconnect()).toEqual({ status: 200, body: { ok: true, revoked: false } });
+    } finally {
+      h.storage.get = get;
+    }
+    expect(h.storage.map.has("grant")).toBe(false);
+    expect(h.mcpCalls.length).toBe(before);
+    expect(h.logs.map((l) => JSON.stringify(l)).join("\n")).not.toContain(String(tokenBody(1).refresh_token));
+  });
+
   it("revokes even with a refresh left in flight (the server ends the grant for a rotated-out token too)", async () => {
     const g = h.storage.map.get("grant") as Record<string, unknown>;
     h.storage.map.set("grant", { ...g, inFlight: true });

@@ -290,10 +290,12 @@ export class GrantLogic {
    * one included, so a refresh left in flight by an eviction is covered too. Returns whether the server confirmed.
    */
   async disconnect(): Promise<{ revoked: boolean }> {
+    // Only a failed delete reaches the caller: the grant would still be here. Reading or opening it is best-effort, so a
+    // record that can't be read is still deleted and the owner still disconnected, just without a revoke.
     const tokens = await this.withLock(async () => {
-      const g = await this.storage.get<StoredGrant>("grant");
+      const g = await this.storage.get<StoredGrant>("grant").catch(() => undefined);
       await this.storage.delete("grant");
-      return g ? await openTokens(this.cfg.grantKey, g) : undefined;
+      return g ? await openTokens(this.cfg.grantKey, g).catch(() => undefined) : undefined;
     });
     if (!tokens) {
       this.deps.log({ event: "grant", step: "disconnect", outcome: "ok", reason: "none" });

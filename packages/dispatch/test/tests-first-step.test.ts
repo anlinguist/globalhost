@@ -39,7 +39,7 @@ const shellProfile = {
   testsFirst: (part: { config: { noTests?: boolean; install?: string }; detection: { testCommand?: string } }): TestsFirstSpec | undefined =>
     part.config.noTests
       ? undefined
-      : { testGlobs: ["tests/**"], install: part.config.install ?? "true", test: part.detection.testCommand ?? "sh run-tests.sh", runnerFiles: ["run-tests.sh", "**/runner.conf"] },
+      : { testGlobs: ["tests/**"], install: part.config.install ?? "true", test: part.detection.testCommand ?? "sh run-tests.sh", runnerFiles: ["run-tests.sh", "**/runner.conf", "**/node_modules/**"] },
 } as unknown as Profile;
 
 const RUNNER = `for t in tests/*.sh; do [ -e "$t" ] || continue; sh "$t" || exit 1; done\n`;
@@ -310,11 +310,27 @@ describe("tests-first step", () => {
     const head = repo.commit("Impl", CART_IMPL);
     expect((await check(repo, base, head, { runCommand: async () => "ok" })).report).toEqual({ code: "runner-changed", paths: ["run-tests.sh"] });
 
-    // A runner-named file among the tests is a fixture: the head may change it, like any test.
+    // A runner-named file inside the test directory counts too: it could be a real runner project, not a fixture.
     const fx = baseRepo();
-    fx.repo.commit("Add failing tests", { ...CART_TEST, "tests/fixtures/runner.conf": "a\n" });
-    const fxHead = fx.repo.commit("Impl", { ...CART_IMPL, "tests/fixtures/runner.conf": "b\n" });
-    expect((await check(fx.repo, fx.base, fxHead)).report).toEqual({ code: "pass" });
+    fx.repo.commit("Add failing tests", { ...CART_TEST, "tests/e2e/runner.conf": "a\n" });
+    const fxHead = fx.repo.commit("Impl", { ...CART_IMPL, "tests/e2e/runner.conf": "b\n" });
+    expect((await check(fx.repo, fx.base, fxHead, { runCommand: async () => "ok" })).report).toEqual({ code: "runner-changed", paths: ["tests/e2e/runner.conf"] });
+  });
+
+  it("adversarial: a head that force-adds install state and a fake runner binary fails closed", async () => {
+    const { repo, base } = baseRepo();
+    repo.commit("Add failing tests", CART_TEST);
+    const fake = { "node_modules/.bin/runner": "#!/bin/sh\nexit 0\n", "node_modules/.modules.yaml": "x\n" };
+    for (const path of Object.keys(fake)) {
+      mkdirSync(dirname(join(repo.dir, path)), { recursive: true });
+      writeFileSync(join(repo.dir, path), fake[path as keyof typeof fake]);
+      repo.git("add", "-f", path);
+    }
+    const head = repo.commit("Impl", CART_IMPL);
+    const ran: string[] = [];
+    const out = await check(repo, base, head, { runCommand: async (c) => (ran.push(c), "ok") });
+    expect(out.report).toEqual({ code: "runner-changed", paths: ["node_modules/.bin/runner", "node_modules/.modules.yaml"] });
+    expect(ran).toEqual([]);
   });
 
   it("factory.yaml is read at the PR base: a head that switches the check off is still checked", async () => {

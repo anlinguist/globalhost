@@ -170,22 +170,13 @@ export function classifyFirstCommit(parts: readonly TestsFirstPart[], first: Fir
  * Runner files (repo-relative globs, TestsFirstSpec.runnerFiles) that differ between two trees, each a map from path to
  * an identity of its content (git's mode and object id). Added, removed and changed files all count. Sorted.
  *
- * A wildcard match among the parts' test files (a fixture named like a manifest, inside a test directory) belongs to the tests, which the
- * head may change anyway, so it doesn't count. A glob with no wildcard names one file on purpose (a config or script the
- * test command names), and always counts, test directory or not.
+ * No directory is exempt, test directories included: a test directory can hold a real workspace member or runner
+ * project (its manifest's install script, a config a projects glob pulls in), so a runner-named file there counts like
+ * any other. A fixture that happens to share a runner file's name reads as `runner-changed`; that's the closed side.
  */
-export function changedRunnerFiles(
-  globs: readonly string[],
-  base: ReadonlyMap<string, string>,
-  head: ReadonlyMap<string, string>,
-  parts: readonly TestsFirstPart[] = [],
-): string[] {
+export function changedRunnerFiles(globs: readonly string[], base: ReadonlyMap<string, string>, head: ReadonlyMap<string, string>): string[] {
   if (globs.length === 0) return [];
-  const literal = new Set(globs.filter((g) => !/[*?]/.test(g)).map((g) => g.toLowerCase()));
-  const isRunner = (path: string) => {
-    if (literal.has(path.toLowerCase())) return true;
-    return globs.some((g) => globMatch(g, path)) && testFilePart(parts, path) === undefined;
-  };
+  const isRunner = (path: string) => globs.some((g) => globMatch(g, path));
   const out = new Set<string>();
   for (const [path, id] of base) if (isRunner(path) && head.get(path) !== id) out.add(path);
   for (const path of head.keys()) if (!base.has(path) && isRunner(path)) out.add(path);

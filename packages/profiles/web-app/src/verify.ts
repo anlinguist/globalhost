@@ -83,9 +83,11 @@ export const WEB_APP_TEST_GLOBS = [
 
 /**
  * Files anywhere in the repo that decide what the tests-first check's install and test commands run: package manifests
- * (scripts, dependencies, workspaces), lockfiles, package-manager config and hooks, and the usual test runners' config
- * (vite's included, since vitest reads it). Repo-wide, so a workspace sibling's install script or a nested runner
- * project counts too. Each glob also matches at the root (`**` is zero or more segments).
+ * (scripts, dependencies, workspaces), lockfiles, package-manager config and hooks, install state a package manager
+ * trusts instead of installing (a tracked `node_modules`, Plug'n'Play maps, `.yarn/`), the usual test runners' config
+ * (vite's included, since vitest reads it), and compiler config the runners load (babel, swc, tsconfig). Repo-wide, so
+ * a workspace sibling's install script or a nested runner project counts too, test directories included. Each glob
+ * also matches at the root (`**` is zero or more segments).
  */
 export const WEB_APP_RUNNER_GLOBS = [
   "**/package.json",
@@ -93,44 +95,86 @@ export const WEB_APP_RUNNER_GLOBS = [
   "**/npm-shrinkwrap.json",
   "**/pnpm-lock.yaml",
   "**/pnpm-workspace.yaml",
-  "**/.pnpmfile.cjs",
-  "**/.pnpmfile.mjs",
+  "**/.pnpmfile.*",
+  "**/pnpmfile.*",
   "**/yarn.lock",
-  "**/.yarnrc",
-  "**/.yarnrc.yml",
+  "**/.yarnrc*",
   "**/.yarn/**",
+  "**/.pnp.*",
   "**/bun.lock",
   "**/bun.lockb",
   "**/bunfig.toml",
   "**/.npmrc",
+  "**/node_modules/**",
   "**/vitest.config.*",
   "**/vitest.workspace.*",
   "**/vitest.projects.*",
+  "**/vitest.setup.*",
   "**/vite.config.*",
   "**/jest.config.*",
   "**/jest.preset.*",
+  "**/jest.setup.*",
   "**/.mocharc*",
   "**/ava.config.*",
   "**/karma.conf.*",
+  "**/playwright.config.*",
+  "**/babel.config.*",
+  "**/.babelrc*",
+  "**/.swcrc",
+  "**/tsconfig*.json",
 ] as const;
 
 /** A token of the test script that names a file: a relative path ending in a script or config extension. */
 const SCRIPT_FILE = /^(?:\.{1,2}\/)*[\w@.-]+(?:\/[\w@.-]+)*\.(?:[cm]?[jt]sx?|sh|bash|json|ya?ml|toml)$/;
+/** A path the script names without a known extension (`-r ./setup`, `--dir src/specs`): a file, a module or a directory. */
+const PLAIN_PATH = /^[\w@./-]+$/;
+/** Test-selection patterns (a quoted `src/**` glob): they pick test files, which are the tests' own. */
+const PATTERN_CHARS = /[*?[\]{}]/;
 
 /**
- * Files the test script's text names (`node scripts/test.mjs`, `--config ./vitest.ci.ts`, `bash ../tools/t.sh`),
- * repo-relative. A token's `=` value counts too (`--config=x.ts`). Names that resolve outside the repo are dropped: no
- * file there can be in the tree under test.
+ * Runner files the test script's text names, as repo-relative globs. A token's `=` value counts too (`--config=x.ts`).
+ * - a file with a script or config extension (`node scripts/test.mjs`, `--config ./vitest.ci.ts`): that file;
+ * - any other relative path (`-r ./setup`, `--dir ../tools/specs`): the path, the path with any extension, and
+ *   everything under it, since it may be a module or a directory;
+ * - a path it can't classify (`$ROOT/x`, `~/x`, `%DIR%/x`), or the repo root itself: `**`, every file, so any change
+ *   fails closed;
+ * - the part itself (`.`), test-selection patterns, flags and bare words (commands, package names) add nothing: the
+ *   part's runner config and `node_modules` are pinned already.
+ * Paths that resolve outside the repo are dropped: no file there is in the tree under test.
  */
 export function scriptFiles(partPath: string, script: string): string[] {
   const out = new Set<string>();
   for (const raw of script.split(/[\s;&|()<>"'`]+/)) {
     const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
-    if (!SCRIPT_FILE.test(token)) continue;
-    const resolved = repoPath(partPath === "." ? token : `${partPath}/${token}`);
-    if (resolved !== undefined) out.add(resolved);
+    if (token === "" || token.startsWith("-") || PATTERN_CHARS.test(token)) continue;
+    const pathLike = token.includes("/") || token.startsWith(".");
+    if (!pathLike && !SCRIPT_FILE.test(token)) continue;
+    if (!PLAIN_PATH.test(token)) {
+      out.add("**");
+      continue;
+    }
+    if (/^\.\/?$/.test(token)) continue;
+    const full = partPath === "." ? token : `${partPath}/${token}`;
+    const resolved = repoPath(full);
+    if (resolved === undefined) {
+      if (climbsToRoot(full)) out.add("**");
+      continue;
+    }
+    if (SCRIPT_FILE.test(token)) out.add(resolved);
+    else for (const g of [resolved, `${resolved}.*`, `${resolved}/**`]) out.add(g);
   }
   return [...out].sort();
+}
+
+/** True when a relative path resolves to exactly the repo root (not inside it, not outside it). */
+function climbsToRoot(path: string): boolean {
+  let depth = 0;
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    depth += seg === ".." ? -1 : 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
 }
 
 /** A relative path with `.` and `..` resolved lexically; undefined when it climbs out of the repo. */

@@ -339,7 +339,7 @@ export async function testsFirstStep(deps: TestsFirstDeps): Promise<TestsFirstOu
   // must be the merge base's, or a head could make a failing suite report success: fail closed before any PR code runs.
   try {
     const runnerGlobs = [...new Set(toRun.flatMap((p) => p.spec.runnerFiles))];
-    const changed = changedRunnerFiles(runnerGlobs, await treeIds(repoDir, history.mergeBase), await treeIds(repoDir, head), parts);
+    const changed = changedRunnerFiles(runnerGlobs, await treeIds(repoDir, history.mergeBase), await treeIds(repoDir, head));
     if (changed.length > 0) return finish({ code: "runner-changed", paths: changed });
   } catch (e) {
     if (e instanceof HistoryError) return finish({ code: "history-unreadable" });
