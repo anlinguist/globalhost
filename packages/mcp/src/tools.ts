@@ -558,6 +558,7 @@ async function inbox(gh: GitHubReader, out: Out, repo: string | undefined, struc
 // ---- item --------------------------------------------------------------------------------------------------
 
 const RECENT_COMMENTS = 10;
+const DefaultBranchSchema = z.object({ default_branch: z.string().min(1) });
 
 async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: number, structured: boolean): Promise<Record<string, unknown> | undefined> {
   const issue = await gh.get(`/repos/${repo}/issues/${number}`, IssueSchema);
@@ -682,12 +683,19 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     // What ship itself would say about the head's checks (ship.ts headChecks, core summarizeChecks): the ruleset's
     // required contexts and the repo's factory CI checks, report-only checks (tests-first, shadow guardrails) left out.
     // The app offers Ship only on `success`, and Ghost may call a check non-blocking only when it isn't listed here.
-    const sg = await headChecks(ctx, gh, repo, sha, pr.base.ref, checks).catch((err: unknown) => {
+    // Judged against the repo's default branch, as ship does; a PR into any other branch can't ship (ship refuses
+    // wrong_base), so its answer is `unknown` and the app offers no Ship.
+    const sg = await (async () => {
+      const defaultBranch = (await gh.get(`/repos/${repo}`, DefaultBranchSchema)).default_branch;
+      if (pr.base.ref !== defaultBranch) return { state: "unknown" as const, reason: "wrong_base" as const };
+      return headChecks(ctx, gh, repo, sha, defaultBranch, checks);
+    })().catch((err: unknown) => {
       if (err instanceof TokenExpiredError) throw err;
       return { state: "unknown" as const, reason: "unreadable" as const };
     });
     const gateNames = (names: readonly string[]) => names.slice(0, 20).join("\n");
-    if (sg.state === "unknown") out.line("Ship checks: couldn't be judged here, so whether ship would pass isn't known");
+    if (sg.state === "unknown" && sg.reason === "wrong_base") out.line("Ship checks: not judged: the PR doesn't target the default branch, so ship would refuse it");
+    else if (sg.state === "unknown") out.line("Ship checks: couldn't be judged here, so whether ship would pass isn't known");
     else if (sg.state === "success") out.line("Ship checks: all pass (what ship requires; report-only checks such as tests-first don't count)");
     else if (sg.state === "none") out.line("Ship checks: nothing has reported on the head yet, so ship would refuse");
     else {

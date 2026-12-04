@@ -296,6 +296,14 @@ describe("ship: the tool only returns a link to the ship page", () => {
       expect(((await r.json()) as { result: { structuredContent: { pr: { conflict: boolean } } } }).result.structuredContent.pr.conflict).toBe(false);
     });
 
+    it("judges against the default branch's rules, like ship: a PR into another branch is unknown, and ship refuses it", async () => {
+      s.pull = pull({ base: { ref: "release" } });
+      const { gate, text } = await gateOf();
+      expect(gate).toEqual({ state: "unknown", failing: null, pending: null });
+      expect(text).toContain("doesn't target the default branch");
+      expect((await askShip()).text).toContain("default branch");
+    });
+
     it("without SHIP_CI_CHECKS for the repo it's unknown, never success", async () => {
       await boot([await shipKey.publicJwk()], { SHIP_CI_CHECKS: "{}" });
       const { gate, text } = await gateOf();

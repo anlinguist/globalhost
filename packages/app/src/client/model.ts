@@ -322,8 +322,9 @@ export interface Situation {
   reviewChecked: boolean;
   /**
    * The head's checks as ship judges them (ItemPr.shipGate): `ok`, `pending`, `failing` or `unknown` (unreadable, none
-   * reported, or an older server). Undefined in the inbox, which doesn't read them: there a passed review reads as ready,
-   * and the item itself (its briefing, Details) says whether checks hold the ship.
+   * reported, or an older server). Undefined in the inbox, which doesn't read them: there a passed review reads "Review
+   * passed; open it to check." (never "Ready to ship"), and the item itself (its briefing, Details) says whether checks
+   * hold the ship.
    */
   checks?: "ok" | "pending" | "failing" | "unknown";
   /** The head conflicts with the base (the item's `conflict`); unknown (false) in the inbox. */

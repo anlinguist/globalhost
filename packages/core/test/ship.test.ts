@@ -369,6 +369,31 @@ describe("summarizeChecks", () => {
       expect(unpinned).toEqual({ state: "failure", failing: [TESTS_FIRST_CHECK], pending: [] });
     });
 
+    it("only the exact name is ignored: lookalikes (case, padding, homoglyphs, prefix, suffix) still count and still block", () => {
+      const lookalikes = [
+        "Globalhost/Tests-First",
+        "GLOBALHOST/TESTS-FIRST",
+        " globalhost/tests-first",
+        "globalhost/tests-first ",
+        "globalhost/tests-first\t",
+        "globalhost/tеsts-first", // Cyrillic е
+        "globalhost/tests‐first", // U+2010 hyphen
+        "globalhost／tests-first", // fullwidth solidus
+        "globalhost/tests-first​", // zero-width space
+        "ci/globalhost/tests-first",
+        "globalhost/tests-first-required",
+        "globalhost/tests",
+        "globalhost/guardrails ",
+        "Globalhost/Guardrails",
+      ];
+      for (const name of lookalikes) {
+        expect(SHIP_IGNORED_CHECKS, name).not.toContain(name);
+        expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, name, "completed", "failure")], statuses: [], required: [] }), name).toEqual({ state: "failure", failing: [name], pending: [] });
+        expect(summarizeChecks({ ...base, checkRuns: [ci], statuses: [{ context: name, state: "failure" }], required: [] }).state, name).toBe("failure");
+        expect(summarizeChecks({ ...base, checkRuns: [ci, run(2, name, "in_progress", null)], statuses: [], required: [] }).state, name).toBe("pending");
+      }
+    });
+
     it("a rule requiring guardrails doesn't make tests-first count, and the other way round", () => {
       const g = [{ context: GUARDRAILS_CHECK, appId: 4242 }];
       const s = summarizeChecks({ ...base, checkRuns: [ci, run(2, GUARDRAILS_CHECK, "completed", "success", "globalhost-ai", 4242)], statuses: [{ context: TESTS_FIRST_CHECK, state: "failure" }], required: g });
