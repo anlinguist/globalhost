@@ -163,8 +163,18 @@ describe("an issue past planning (numu-know #57 / #58)", () => {
     const seven = await call("item", { repo: REPO, number: 7, structured: true });
     expect(seven.structured).toMatchObject({ kind: "issue", factoryPr: 12 });
     expect(seven.text).toContain(`Factory PR: ${REPO}#12`);
+    expect(seven.structured).toMatchObject({ factoryPrChecked: true });
     // #8's only PR is from a fork.
-    expect((await call("item", { repo: REPO, number: 8, structured: true })).structured).toMatchObject({ factoryPr: null });
+    expect((await call("item", { repo: REPO, number: 8, structured: true })).structured).toMatchObject({ factoryPr: null, factoryPrChecked: true });
+  });
+
+  it("a failed PR lookup degrades: no PR, 'not checked', the rest of the item intact", async () => {
+    withIssue7(["factory:planned", "factory:in-review"]);
+    world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/pulls` && url.searchParams.has("head") ? jsonResp({ message: "boom" }, 502) : undefined));
+    const seven = await call("item", { repo: REPO, number: 7, structured: true });
+    expect(seven.isError).toBe(false);
+    expect(seven.text).toContain("Factory PR: not checked");
+    expect(seven.structured).toMatchObject({ kind: "issue", number: 7, factoryPr: null, factoryPrChecked: false, title: { text: "Add dark mode" } });
   });
 });
 

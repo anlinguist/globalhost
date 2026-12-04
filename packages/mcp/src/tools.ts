@@ -584,16 +584,25 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
   let runComments: Comment[] = comments;
   if (!isPr) {
     // An open issue's factory PR, if it has one: then it's past planning, and the PR is where it stands.
+    // A lookup that fails degrades to "not checked" (no link), never fails the whole item.
     let factoryPr: number | null = null;
+    let checked = issue.state === "open";
     if (issue.state === "open") {
       const owner = repo.split("/")[0]!;
       const ref = `factory/issue-${number}`;
-      const pulls = await gh.get(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=5`, z.array(PullSchema));
-      const p = pulls.find((x) => x.head.ref === ref && x.head.repo?.full_name === repo && x.user?.type === "Bot" && x.user.login === out.bot);
-      factoryPr = p ? p.number : null;
+      try {
+        const pulls = await gh.get(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=5`, z.array(PullSchema));
+        const p = pulls.find((x) => x.head.ref === ref && x.head.repo?.full_name === repo && x.user?.type === "Bot" && x.user.login === out.bot);
+        factoryPr = p ? p.number : null;
+      } catch (err) {
+        if (err instanceof TokenExpiredError) throw err;
+        checked = false;
+        out.line("Factory PR: not checked (the lookup failed)");
+      }
     }
     if (factoryPr !== null) out.line(`Factory PR: ${repo}#${factoryPr}`);
     s.factoryPr = factoryPr;
+    s.factoryPrChecked = checked;
   }
   if (isPr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);

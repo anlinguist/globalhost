@@ -134,6 +134,7 @@ export function inboxView(doc: MiniDocument, inbox: Inbox, h: InboxHandlers, sc?
 export const ACTION_LABEL: Record<ActionId, { issue: string; pr: string }> = {
   plan: { issue: "Ask for a plan", pr: "Ask for a plan" },
   build: { issue: "Approve plan and build", pr: "Approve plan and build" },
+  rebuild: { issue: "Build again", pr: "Build again" },
   steer: { issue: "Reply", pr: "Steer" },
   fix_review: { issue: "Fix the review", pr: "Fix the review" },
   ship: { issue: "Ship", pr: "Ship…" },

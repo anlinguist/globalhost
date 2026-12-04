@@ -37,6 +37,7 @@ const issue = (labels: string[], o: Partial<Situation> = {}): Situation => ({
   labels: new Set(labels),
   factoryPr: false,
   hasFactoryPr: false,
+  prChecked: false,
   draft: false,
   review: null,
   reviewChecked: true,
@@ -48,6 +49,7 @@ const pr = (labels: string[], review: Review | null, o: Partial<Situation> = {})
   labels: new Set(labels),
   factoryPr: true,
   hasFactoryPr: false,
+  prChecked: false,
   draft: false,
   review,
   reviewChecked: true,
@@ -64,12 +66,16 @@ const TABLE: Row[] = [
   ["planned + build (approved, queued)", issue(["factory:planned", "factory:build"]), "progress", "Building", null],
   ["planned + building", issue(["factory:planned", "factory:building"]), "progress", "Building", null],
   ["planned + in-review, PR not seen", issue(["factory:planned", "factory:in-review"]), "progress", "In review", null],
+  ["in-review, PR lookup failed (not checked)", issue(["factory:planned", "factory:in-review"], { prChecked: false }), "progress", "In review", null],
+  ["in-review, PR closed unmerged", issue(["factory:planned", "factory:in-review"], { prChecked: true }), "needs", "PR closed", "rebuild"],
   ["#57: planned + in-review with its factory PR open", issue(["factory:planned", "factory:in-review"], { hasFactoryPr: true }), "progress", "PR open", null],
   ["blocked + its PR open", issue(["factory:blocked", "factory:in-review"], { hasFactoryPr: true }), "progress", "PR open", null],
   ["factory:blocked", issue(["factory:blocked"]), "needs", "Question for you", "steer"],
   ["planned + blocked (a question on a plan)", issue(["factory:planned", "factory:blocked"]), "needs", "Question for you", "steer"],
-  ["factory:failed (issue)", issue(["factory:failed"]), "needs", "Run failed", null],
-  ["planned + failed", issue(["factory:planned", "factory:failed"]), "needs", "Run failed", null],
+  ["factory:failed (issue, planner run)", issue(["factory:failed"]), "needs", "Run failed", "plan"],
+  ["planned + failed (builder run)", issue(["factory:planned", "factory:failed"]), "needs", "Run failed", "rebuild"],
+  ["planned + failed + in-review, PR closed", issue(["factory:planned", "factory:failed", "factory:in-review"], { prChecked: true }), "needs", "Run failed", "rebuild"],
+  ["failed, but its PR is open", issue(["factory:planned", "factory:failed"], { hasFactoryPr: true, prChecked: true }), "progress", "PR open", null],
   ["needs:owner-approval on an issue", issue(["needs:owner-approval"]), "needs", "Needs approval", null],
   ["factory:demoted", issue(["factory:demoted"]), "needs", "Autonomy lowered", null],
   ["factory:metrics (any other factory label)", issue(["factory:metrics"]), "progress", "Open", null],
@@ -160,6 +166,22 @@ describe("numu-know #57 and its PR #58 (the owner's report)", () => {
     raw.items.find((i) => i.number === 57)!.labels = ["factory:planned"];
     const g = groupInbox(parseInbox(raw)!);
     expect(g.needs.find((c) => c.number === 57)?.chip.label).toBe("Approve plan");
+  });
+
+  it("if #58 is closed unmerged, #57 (still in review) offers Build again; not when the lookup failed", () => {
+    const raw = clone(SAMPLE_ITEM) as Record<string, unknown>;
+    Object.assign(raw, { number: 57, kind: "issue", author: "owner", pr: null, factoryPr: null, factoryPrChecked: true, labels: ["factory:planned", "factory:in-review"] });
+    const closed = parseItem(raw)!;
+    expect(itemActions(closed)).toEqual({ primary: "rebuild", others: ["steer", "discard"] });
+    const acted: string[] = [];
+    const root = itemView(doc, closed, { action: (id) => acted.push(id) }) as FakeElement;
+    const btn = root.all().find((e) => e.tag === "button" && e.className === "btn primary")!;
+    expect(btn.textContent).toBe("Build again");
+    btn.listeners[0]!();
+    expect(acted).toEqual(["rebuild"]);
+    // Unknown (lookup failed, or an older server): no rebuild offered.
+    expect(itemActions(parseItem({ ...raw, factoryPrChecked: false })!).primary).toBeNull();
+    expect(itemActions(parseItem({ ...raw, factoryPrChecked: undefined })!).primary).toBeNull();
   });
 
   it("the issue's view sends the owner to PR #58, with no plan approval", () => {

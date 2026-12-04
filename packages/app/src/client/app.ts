@@ -185,7 +185,8 @@ async function renderItem(repo: string, number: number): Promise<void> {
 
 // ---- actions --------------------------------------------------------------------------------------------------------
 
-const ACTION_TEXT: Record<"plan" | "build" | "fix_review" | "discard", (ref: string) => string> = {
+const ACTION_TEXT: Record<"plan" | "build" | "rebuild" | "fix_review" | "discard", (ref: string) => string> = {
+  rebuild: (ref) => `Adds factory:build to ${ref} again, so the builder makes a new attempt at its plan and opens a PR.`,
   plan: (ref) => `Adds factory:plan to ${ref}, so the planner writes a plan for you to approve.`,
   build: (ref) => `Adds factory:build to ${ref}, so the builder implements its plan and opens a PR.`,
   fix_review: (ref) => `Adds factory:fix-review to ${ref}. The builder makes one round on the findings of the factory's review of the current head, then the label comes off.`,
@@ -201,6 +202,8 @@ function runAction(id: ActionId, repo: string, number: number, isPr: boolean): v
     case "fix_review":
     case "discard":
       return confirmWrite(label, ACTION_TEXT[id](ref), id, { repo, number }, id === "discard" ? "Discard" : label, id === "discard");
+    case "rebuild":
+      return confirmWrite(label, ACTION_TEXT.rebuild(ref), "build", { repo, number }, label);
     case "steer":
       return steerSheet(repo, number, isPr);
     case "ship":

@@ -80,6 +80,8 @@ export interface Item {
   pr: ItemPr | null;
   /** An open issue's open factory PR, if it has one (null for a PR, or an older server). */
   factoryPr: number | null;
+  /** False when the server couldn't look the factory PR up (or is older): then `factoryPr: null` means unknown. */
+  factoryPrChecked: boolean;
   latestRun: { role: "planner" | "builder"; costUsd: number; at: string } | null;
   comments: Comment[];
   commentCount: number;
@@ -218,6 +220,7 @@ export function parseItem(v: unknown): Item | null {
       plan: nullable(o.plan, (t) => text(t, 12_000)),
       pr,
       factoryPr: o.kind === "issue" ? nullable(o.factoryPr, number) : null,
+      factoryPrChecked: o.kind === "issue" && o.factoryPrChecked === true,
       latestRun: run,
       comments: arr(o.comments, 100).map((x): Comment => {
         const c = obj(x);
@@ -275,6 +278,8 @@ export interface Situation {
   factoryPr: boolean;
   /** An issue whose factory PR is open: it's past planning, and the PR is where it stands. */
   hasFactoryPr: boolean;
+  /** Whether hasFactoryPr is known (the item view looked it up); false in the inbox. */
+  prChecked: boolean;
   draft: boolean;
   review: Review | null;
   reviewChecked: boolean;
@@ -339,7 +344,8 @@ export const STATE_RULES: readonly Rule[] = [
     primary: (s) => (!isPr(s) ? null : onHead(s)?.verdict === "changes" ? "fix_review" : shippable(s) ? "ship" : null),
   },
   { name: "pr-failed", when: (s) => isPr(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: "steer" },
-  { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: null },
+  // A failed run on an issue: build again if it has an approved plan, otherwise ask for the plan again.
+  { name: "issue-failed", when: (s) => isIssue(s) && has(s, "factory:failed"), group: "needs", chip: c("Run failed", "warn"), rank: 4, primary: (s) => (has(s, "factory:planned") ? "rebuild" : "plan") },
   { name: "changes", when: (s) => isPr(s) && onHead(s)?.verdict === "changes", group: "needs", chip: c("Changes asked", "act"), rank: 5, primary: "fix_review" },
   { name: "ready", when: (s) => isPr(s) && shippable(s), group: "needs", chip: c("Ready to ship", "act"), rank: 6, primary: "ship" },
   { name: "draft", when: (s) => isPr(s) && onHead(s)?.verdict === "pass", group: "progress", chip: c("Draft", "calm"), rank: 12, primary: null },
@@ -348,6 +354,8 @@ export const STATE_RULES: readonly Rule[] = [
   { name: "re-reviewing", when: (s) => isPr(s) && s.review !== null, group: "progress", chip: c("Re-reviewing", "calm"), rank: 15, primary: null },
   { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), rank: 16, primary: null },
   // Issues without a PR (yet). A plan stops awaiting approval once it's building or in review.
+  // Still labelled in review, but its factory PR is known to be gone (closed without merging): build it again.
+  { name: "issue-pr-closed", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && !s.hasFactoryPr, group: "needs", chip: c("PR closed", "warn"), rank: 4, primary: "rebuild" },
   { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), rank: 17, primary: null },
   { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), rank: 14, primary: null },
   { name: "plan-ready", when: (s) => has(s, "factory:planned"), group: "needs", chip: c("Approve plan", "act"), rank: 1, primary: "build" },
@@ -380,7 +388,7 @@ export function inboxSituation(i: InboxItem): Situation {
     const l = REASON_LABEL[r];
     if (l) labels.add(l);
   }
-  return { kind: i.kind, state: "open", labels, factoryPr: i.factoryPr, hasFactoryPr: false, draft: i.draft, review: i.review, reviewChecked: i.reviewChecked };
+  return { kind: i.kind, state: "open", labels, factoryPr: i.factoryPr, hasFactoryPr: false, prChecked: false, draft: i.draft, review: i.review, reviewChecked: i.reviewChecked };
 }
 
 export function itemSituation(item: Item): Situation {
@@ -391,6 +399,7 @@ export function itemSituation(item: Item): Situation {
     labels: new Set([...item.labels, ...(pr?.issueLabels ?? [])]),
     factoryPr: !!pr && pr.factoryBranch && item.author === "bot",
     hasFactoryPr: item.kind === "issue" && item.factoryPr !== null,
+    prChecked: item.kind === "issue" && item.factoryPrChecked,
     draft: pr?.draft ?? false,
     review: pr?.review ?? null,
     reviewChecked: true,
@@ -493,7 +502,8 @@ export function pickScope(list: Scope[], saved: string | null): Scope {
 
 // ---- the item's actions -------------------------------------------------------------------------------------------
 
-export type ActionId = "plan" | "build" | "steer" | "fix_review" | "ship" | "share" | "revoke" | "discard";
+/** `rebuild` is the `build` tool again, after a failed run or a closed PR. */
+export type ActionId = "plan" | "build" | "rebuild" | "steer" | "fix_review" | "ship" | "share" | "revoke" | "discard";
 
 /** The actions an item offers, the first being the primary one (or none, when nothing is the obvious next step). */
 export function itemActions(item: Item): { primary: ActionId | null; others: ActionId[] } {
