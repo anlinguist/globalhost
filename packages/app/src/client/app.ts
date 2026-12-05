@@ -372,12 +372,14 @@ function watchShip(repo: string, number: number): void {
   const tick = async (): Promise<void> => {
     const shown = briefSubject();
     if (mine !== shipWatch || !shown || shown.repo !== repo || shown.number !== number) return;
-    if (document.visibilityState === "visible") {
+    // Not while Ghost is answering: redrawing the buttons mid-turn would cut that turn's own ending short.
+    if (document.visibilityState === "visible" && !isBusy()) {
       const r = await callTool("item", { repo, number, structured: true });
       if (mine !== shipWatch) return;
       const model = r.ok && !r.isError ? parseItem(r.structured) : null;
-      if (model && model.repo === repo && model.number === number && (model.pr?.merged || model.state === "closed")) {
-        refreshBriefing(repo, number, briefContext(model).offered, model.pr?.merged ? "Shipped: it's merged." : "It was closed without shipping.");
+      // Closed counts only with the PR's details read (a merged PR is closed too).
+      if (model && model.repo === repo && model.number === number && !isBusy() && model.pr && (model.pr.merged || model.state === "closed")) {
+        refreshBriefing(repo, number, briefContext(model).offered, model.pr.merged ? "Shipped: it's merged." : "It was closed without shipping.");
         void refreshBadge(true);
         return;
       }
