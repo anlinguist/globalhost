@@ -419,11 +419,12 @@ const PAST_PLANNING: readonly string[] = ["factory:build", "factory:building", L
  * An open factory issue's stage, from its factory labels, so a reader needn't work it out: `factory:planned` stays on
  * after the owner approves (numu-know #69), so on its own it doesn't mean the plan is still waiting.
  */
-export function issueStage(labels: readonly string[]): string | null {
+export function issueStage(labels: readonly string[], prOpen: boolean | null = null): string | null {
   const has = (l: string) => labels.includes(l);
   if (has(LABELS.blocked)) return "blocked: the agent asked a question";
   if (has(LABELS.failed)) return "the last run failed or hit its cap";
-  if (has(LABELS.inReview)) return "built: its factory PR is open for review (see the PR)";
+  if (prOpen === true) return "built: its factory PR is open for review (see the PR)";
+  if (has(LABELS.inReview)) return prOpen === false ? "its factory PR was closed without merging; it can be built again" : "built: its factory PR should be open (not checked)";
   if (has("factory:building") || has("factory:build")) return "plan approved: the builder is working on it; nothing for the owner to do yet";
   if (has(LABELS.planned)) return "plan ready: waiting for the owner's approval (the build action)";
   if (has("factory:plan")) return "the planner is writing a plan";
@@ -591,8 +592,6 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
   const other = labels.filter((l) => !FACTORY_LABEL.test(l));
   out.line(`Labels: ${known.length ? known.map((l) => `\`${l}\``).join(", ") : "none"}${other.length ? `; ${other.length} other label(s) below` : ""}`);
   if (other.length) out.line(out.untrusted("labels", other.join("\n"), 1000));
-  const stage = !isPr && issue.state === "open" ? issueStage(known) : null;
-  if (stage) out.line(`Stage: ${stage}`);
   out.line("Title:");
   out.line(out.text(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300));
   Object.assign(s, {
@@ -626,6 +625,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       }
     }
     if (factoryPr !== null) out.line(`Factory PR: ${repo}#${factoryPr}`);
+    const stage = issue.state === "open" ? issueStage(known, checked ? factoryPr !== null : null) : null;
+    if (stage) out.line(`Stage: ${stage}`);
     s.factoryPr = factoryPr;
     s.factoryPrChecked = checked;
   }

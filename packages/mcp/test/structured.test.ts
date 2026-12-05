@@ -531,7 +531,9 @@ describe("issueStage", () => {
     expect(issueStage(["factory:planned", "factory:build"])).toMatch(/^plan approved/);
     expect(issueStage(["factory:build", "factory:planned"])).toMatch(/^plan approved/);
     expect(issueStage(["factory:planned", "factory:building"])).toMatch(/^plan approved/);
-    expect(issueStage(["factory:planned", "factory:in-review"])).toMatch(/^built/);
+    expect(issueStage(["factory:planned", "factory:in-review"], true)).toMatch(/^built: its factory PR is open/);
+    expect(issueStage(["factory:planned", "factory:in-review"], false)).toMatch(/closed without merging/);
+    expect(issueStage(["factory:planned", "factory:in-review"], null)).toMatch(/not checked/);
     expect(issueStage(["factory:planned", "factory:failed"])).toMatch(/failed/);
     expect(issueStage(["factory:planned", "factory:blocked"])).toMatch(/^blocked/);
     expect(issueStage(["factory:plan"])).toMatch(/planner/);
