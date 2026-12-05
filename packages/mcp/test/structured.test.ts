@@ -2,7 +2,7 @@
 // every string anyone but the owner wrote marked `trusted: false`, adversarially.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/config.js";
-import { autonomousMerge, shipGate, shipStatus, STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
+import { autonomousMerge, issueStage, shipGate, shipStatus, STRUCTURED_EXTRA_CALLS } from "../src/tools.js";
 import { githubRoutes, HEAD_SHA, INJECTION, ISSUES, PULLS, REPO } from "./fixtures/github.js";
 import { connect, GH_USER_TOKEN, jsonResp, makeEnv, makeWorld, mcp, registerOwnerPasskey, type World } from "./helpers.js";
 
@@ -524,3 +524,17 @@ describe("the structured extras stay within one budget", () => {
   });
 });
 
+
+describe("issueStage", () => {
+  it("doesn't call an approved plan waiting once the build has started (numu-know #69)", () => {
+    expect(issueStage(["factory:planned"])).toMatch(/^plan ready/);
+    expect(issueStage(["factory:planned", "factory:build"])).toMatch(/^plan approved/);
+    expect(issueStage(["factory:build", "factory:planned"])).toMatch(/^plan approved/);
+    expect(issueStage(["factory:planned", "factory:building"])).toMatch(/^plan approved/);
+    expect(issueStage(["factory:planned", "factory:in-review"])).toMatch(/^built/);
+    expect(issueStage(["factory:planned", "factory:failed"])).toMatch(/failed/);
+    expect(issueStage(["factory:planned", "factory:blocked"])).toMatch(/^blocked/);
+    expect(issueStage(["factory:plan"])).toMatch(/planner/);
+    expect(issueStage([])).toBeNull();
+  });
+});

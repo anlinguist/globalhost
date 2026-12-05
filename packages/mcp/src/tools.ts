@@ -416,6 +416,21 @@ const INBOX_REASONS: Record<(typeof INBOX_KINDS)[number]["label"], string> = {
 const PAST_PLANNING: readonly string[] = ["factory:build", "factory:building", LABELS.inReview];
 
 /**
+ * An open factory issue's stage, from its factory labels, so a reader needn't work it out: `factory:planned` stays on
+ * after the owner approves (numu-know #69), so on its own it doesn't mean the plan is still waiting.
+ */
+export function issueStage(labels: readonly string[]): string | null {
+  const has = (l: string) => labels.includes(l);
+  if (has(LABELS.blocked)) return "blocked: the agent asked a question";
+  if (has(LABELS.failed)) return "the last run failed or hit its cap";
+  if (has(LABELS.inReview)) return "built: its factory PR is open for review (see the PR)";
+  if (has("factory:building") || has("factory:build")) return "plan approved: the builder is working on it; nothing for the owner to do yet";
+  if (has(LABELS.planned)) return "plan ready: waiting for the owner's approval (the build action)";
+  if (has("factory:plan")) return "the planner is writing a plan";
+  return null;
+}
+
+/**
  * GitHub calls the structured inbox may add, across all products together: review reads (one per factory PR) and
  * recently-closed lists (one per repo). A Worker invocation has a fixed subrequest allowance (50 on the free plan),
  * and the text inbox already spends 2 per product plus the product listing; the extras must never be what breaks it.
@@ -576,6 +591,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
   const other = labels.filter((l) => !FACTORY_LABEL.test(l));
   out.line(`Labels: ${known.length ? known.map((l) => `\`${l}\``).join(", ") : "none"}${other.length ? `; ${other.length} other label(s) below` : ""}`);
   if (other.length) out.line(out.untrusted("labels", other.join("\n"), 1000));
+  const stage = !isPr && issue.state === "open" ? issueStage(known) : null;
+  if (stage) out.line(`Stage: ${stage}`);
   out.line("Title:");
   out.line(out.text(isPr ? "pull-request-title" : "issue-title", issue.user, issue.title, 300));
   Object.assign(s, {
