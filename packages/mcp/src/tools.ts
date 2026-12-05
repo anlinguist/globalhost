@@ -419,10 +419,13 @@ const PAST_PLANNING: readonly string[] = ["factory:build", "factory:building", L
  * An open factory issue's stage, from its factory labels, so a reader needn't work it out: `factory:planned` stays on
  * after the owner approves (numu-know #69), so on its own it doesn't mean the plan is still waiting.
  */
-export function issueStage(labels: readonly string[], prOpen: boolean | null = null): string | null {
+export function issueStage(labels: readonly string[], prOpen: boolean | "merged" | null = null): string | null {
   const has = (l: string) => labels.includes(l);
   if (has(LABELS.blocked)) return "blocked: the agent asked a question";
   if (has(LABELS.failed)) return "the last run failed or hit its cap";
+  // Merged with the issue still open: the release workflow comments on the issue with the deploy's outcome, and closes
+  // it only once the deploy is live. A failed deploy leaves it open, so this can't promise the deploy is under way.
+  if (prOpen === "merged" && has(LABELS.inReview)) return "shipped: its factory PR merged. The factory closes this issue once the deploy is live; until then its release comment, if posted, says how the deploy went";
   if (prOpen === true) return "built: its factory PR is open for review (see the PR)";
   if (has(LABELS.inReview)) return prOpen === false ? "its factory PR was closed without merging; it can be built again" : "built: its factory PR should be open (not checked)";
   if (has("factory:building") || has("factory:build")) return "plan approved: the builder is working on it; nothing for the owner to do yet";
@@ -610,14 +613,24 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     // An open issue's factory PR, if it has one: then it's past planning, and the PR is where it stands.
     // A lookup that fails degrades to "not checked" (no link), never fails the whole item.
     let factoryPr: number | null = null;
+    let prState: boolean | "merged" = false;
+    let mergedPr: number | null = null;
     let checked = issue.state === "open";
     if (issue.state === "open") {
       const owner = repo.split("/")[0]!;
       const ref = `factory/issue-${number}`;
       try {
-        const pulls = await gh.get(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=5`, z.array(PullSchema));
+        // Every state, newest first: a merged one means it shipped and is deploying (the issue closes once it's live).
+        const pulls = await gh.get(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=5`, z.array(PullSchema));
         const p = pulls.find((x) => x.head.ref === ref && x.head.repo?.full_name === repo && x.user?.type === "Bot" && x.user.login === out.bot);
-        factoryPr = p ? p.number : null;
+        if (p?.state === "open") {
+          factoryPr = p.number;
+          prState = true;
+        } else if (p?.merged_at) {
+          prState = "merged";
+          mergedPr = p.number;
+          out.line(`Factory PR: ${repo}#${p.number} (merged)`);
+        }
       } catch (err) {
         if (err instanceof TokenExpiredError) throw err;
         checked = false;
@@ -625,10 +638,12 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
       }
     }
     if (factoryPr !== null) out.line(`Factory PR: ${repo}#${factoryPr}`);
-    const stage = issue.state === "open" ? issueStage(known, checked ? factoryPr !== null : null) : null;
+    const stage = issue.state === "open" ? issueStage(known, checked ? prState : null) : null;
     if (stage) out.line(`Stage: ${stage}`);
     s.factoryPr = factoryPr;
     s.factoryPrChecked = checked;
+    // The newest factory PR merged (the issue stays open until the release workflow sees the deploy live).
+    s.factoryPrMerged = mergedPr;
   }
   if (isPr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);

@@ -46,6 +46,8 @@ function stateOf(structured: Record<string, unknown> | undefined): unknown {
     state: s.state,
     labels: labels(s.labels),
     factoryPr: s.factoryPr ?? null,
+    // Only when set, so keys of other items stay as they were.
+    ...(typeof s.factoryPrMerged === "number" ? { factoryPrMerged: s.factoryPrMerged } : {}),
     commentCount: s.commentCount ?? null,
     latestRun: run ? [run.role, run.at] : null,
     pr: pr
