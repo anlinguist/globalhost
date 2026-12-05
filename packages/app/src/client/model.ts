@@ -110,6 +110,8 @@ export interface Item {
   factoryPr: number | null;
   /** False when the server couldn't look the factory PR up (or is older): then `factoryPr: null` means unknown. */
   factoryPrChecked: boolean;
+  /** An open issue whose newest factory PR merged: shipped, the issue closes once the deploy is live. */
+  factoryPrMerged: number | null;
   latestRun: { role: "planner" | "builder"; costUsd: number; at: string } | null;
   comments: Comment[];
   commentCount: number;
@@ -258,6 +260,7 @@ export function parseItem(v: unknown): Item | null {
       pr,
       factoryPr: o.kind === "issue" ? nullable(o.factoryPr, number) : null,
       factoryPrChecked: o.kind === "issue" && o.factoryPrChecked === true,
+      factoryPrMerged: o.kind === "issue" ? nullable(o.factoryPrMerged, number) : null,
       latestRun: run,
       comments: arr(o.comments, 100).map((x): Comment => {
         const c = obj(x);
@@ -317,6 +320,8 @@ export interface Situation {
   hasFactoryPr: boolean;
   /** Whether hasFactoryPr is known (the item view looked it up); false in the inbox. */
   prChecked: boolean;
+  /** An open issue whose factory PR merged (the item view only): it shipped and waits on its deploy. */
+  prMerged?: boolean;
   draft: boolean;
   review: Review | null;
   reviewChecked: boolean;
@@ -420,6 +425,7 @@ export const STATE_RULES: readonly Rule[] = [
   { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), line: "Waiting for its review, nothing to do.", rank: 16, primary: null },
   // Issues without a PR (yet). A plan stops awaiting approval once it's building or in review.
   // Still labelled in review, but its factory PR is known to be gone (closed without merging): build it again.
+  { name: "issue-shipped", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && s.prMerged === true, group: "progress", chip: c("Shipped", "calm"), line: "Shipped. It closes once the deploy is live.", rank: 15, primary: null },
   { name: "issue-pr-closed", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && !s.hasFactoryPr, group: "needs", chip: c("PR closed", "warn"), line: "Its pull request was closed without shipping.", rank: 4, primary: "rebuild" },
   { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), line: "In review, nothing to do.", rank: 17, primary: null },
   { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), line: "Building, nothing to do.", rank: 14, primary: null },
@@ -465,6 +471,7 @@ export function itemSituation(item: Item): Situation {
     factoryPr: !!pr && pr.factoryBranch && item.author === "bot",
     hasFactoryPr: item.kind === "issue" && item.factoryPr !== null,
     prChecked: item.kind === "issue" && item.factoryPrChecked,
+    prMerged: item.kind === "issue" && item.factoryPrMerged !== null,
     draft: pr?.draft ?? false,
     review: pr?.review ?? null,
     reviewChecked: true,
