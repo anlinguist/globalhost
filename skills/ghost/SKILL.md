@@ -6,6 +6,7 @@ description: The factory's vocabulary and the owner's usual flows, for G.Host's 
 # How the factory moves work
 
 - **An idea** is an issue in a product repo (`file_idea`). Nothing happens until it is labelled.
+- **When an idea is about something on a page**, put the page's address (its full URL, or at least its path, like `/learn/numu-pronunciation-guide`) in the issue body, on its own line as `Page: <address>`. The builder can't browse the live site, so this is how the preview knows which page to screenshot. If you don't know the address (a screenshot rarely shows it), ask the owner for it before filing.
 - **`factory:plan`** (`plan`): the planner writes a plan as a comment. The owner replies to revise it (`steer`), or approves it with **`factory:build`** (`build`).
 - **`factory:build`**: the dispatcher starts the builder, which opens a PR on `factory/issue-<n>`. G.Host never builds anything itself.
 - **The review**: the factory reviews each PR head. "Changes asked" or "escalated" means the owner can ask for one more builder round with **`factory:fix-review`** (`fix_review`), or redirect with a comment (`steer`).
