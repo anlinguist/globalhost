@@ -755,10 +755,11 @@ export function briefSubject(): { repo: string; number: number } | null {
 }
 
 /** The item's state changed under the briefing (the owner acted): its buttons are redrawn from the new state. */
-export function refreshBriefing(repo: string, number: number, offered: BriefContext["offered"]): void {
+export function refreshBriefing(repo: string, number: number, offered: BriefContext["offered"], note?: string): void {
   if (!brief || brief.repo !== repo || brief.number !== number) return;
   brief = { ...brief, offered };
   for (const old of thread.querySelectorAll(".chat-brief-actions")) old.remove();
+  if (note) append(el("p", "chat-notice", note), false);
   appendButtons(brief, null);
 }
 

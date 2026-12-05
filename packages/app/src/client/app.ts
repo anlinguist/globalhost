@@ -358,6 +358,36 @@ async function refreshBriefButtons(repo: string, number: number): Promise<void> 
   if (model && model.repo === repo && model.number === number) refreshBriefing(repo, number, briefContext(model).offered);
 }
 
+/**
+ * After the owner opens the ship page from an item's briefing: while the briefing still shows that item and the app is
+ * in the foreground, the item is read again every few seconds until it's merged or closed, or SHIP_WATCH_MS passes.
+ * Then its buttons are redrawn from the new state, and a merge is said under the briefing. Reads only.
+ */
+const SHIP_WATCH_MS = 10 * 60 * 1000;
+const SHIP_POLL_MS = 15 * 1000;
+let shipWatch = 0;
+function watchShip(repo: string, number: number): void {
+  const mine = ++shipWatch;
+  const until = Date.now() + SHIP_WATCH_MS;
+  const tick = async (): Promise<void> => {
+    const shown = briefSubject();
+    if (mine !== shipWatch || !shown || shown.repo !== repo || shown.number !== number) return;
+    if (document.visibilityState === "visible") {
+      const r = await callTool("item", { repo, number, structured: true });
+      if (mine !== shipWatch) return;
+      const model = r.ok && !r.isError ? parseItem(r.structured) : null;
+      if (model && model.repo === repo && model.number === number && (model.pr?.merged || model.state === "closed")) {
+        refreshBriefing(repo, number, briefContext(model).offered, model.pr?.merged ? "Shipped: it's merged." : "It was closed without shipping.");
+        void refreshBadge(true);
+        return;
+      }
+    }
+    if (Date.now() < until) setTimeout(() => void tick(), SHIP_POLL_MS);
+    else void refreshBriefButtons(repo, number);
+  };
+  setTimeout(() => void tick(), SHIP_POLL_MS);
+}
+
 // ---- Chats: saved conversations --------------------------------------------------------------------------------------
 
 function relativeTime(ms: number, now = Date.now()): string {
@@ -650,6 +680,11 @@ function confirmOnShipPage(tool: "ship" | "share_preview", repo: string, number:
     a.href = link.url;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+    // The page opens in its own window; the sheet goes, and a ship's briefing watches for the merge (watchShip).
+    a.addEventListener("click", () => {
+      setTimeout(() => sheet.close(), 0);
+      if (kind === "ship") watchShip(repo, number);
+    });
     openSheet(sheetBody(summary.title, el("p", undefined, summary.line), sheetButtons(close, a)));
   });
 }
