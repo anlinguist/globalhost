@@ -896,7 +896,7 @@ export function autonomousMerge(runs: readonly GateRun[]): Decision | null {
 /** A refusal for a draft, from a ship action older than ADR-0025's 2026-12-04 amendment: today's ship marks it ready. */
 const STALE_DRAFT_REFUSAL = MERGE_POLICY_CODES.draft;
 /** Refusals after which the ship action removes `factory:ship`: with the label back on, the owner has shipped again since. */
-const LABEL_CLEARING_REFUSALS = [MERGE_POLICY_CODES["label-not-owner"], MERGE_POLICY_CODES["stale-head"], MERGE_POLICY_CODES["label-via-app-unverified"], MERGE_POLICY_CODES.behind];
+const LABEL_CLEARING_REFUSALS = [MERGE_POLICY_CODES["label-not-owner"], MERGE_POLICY_CODES["stale-head"], MERGE_POLICY_CODES["label-via-app-unverified"]];
 
 /**
  * The ship gate's state from the merge App's own `globalhost/merge-policy` runs on the head (packages/dispatch
