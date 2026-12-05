@@ -895,6 +895,8 @@ export function autonomousMerge(runs: readonly GateRun[]): Decision | null {
 
 /** A refusal for a draft, from a ship action older than ADR-0025's 2026-12-04 amendment: today's ship marks it ready. */
 const STALE_DRAFT_REFUSAL = MERGE_POLICY_CODES.draft;
+/** Refusals after which the ship action removes `factory:ship`: with the label back on, the owner has shipped again since. */
+const LABEL_CLEARING_REFUSALS = [MERGE_POLICY_CODES["label-not-owner"], MERGE_POLICY_CODES["stale-head"], MERGE_POLICY_CODES["label-via-app-unverified"]];
 
 /**
  * The ship gate's state from the merge App's own `globalhost/merge-policy` runs on the head (packages/dispatch
@@ -916,6 +918,10 @@ export function shipGate(runs: readonly GateRun[], shipLabel: boolean, draft = f
   // Never the ship's refusal now: an owner's ship of a draft goes on, and the ship action marks it ready itself.
   if (latest.status === "completed" && title === "Refused" && (latest.output?.summary ?? "").trim().startsWith(STALE_DRAFT_REFUSAL)) {
     return { gate: shipLabel ? "in-progress" : "waiting", why: null };
+  }
+  // A refusal that removed the label belongs to an earlier ship when the label is back: the new one hasn't reported yet.
+  if (latest.status === "completed" && title === "Refused" && shipLabel && LABEL_CLEARING_REFUSALS.some((r) => (latest.output?.summary ?? "").trim().startsWith(r))) {
+    return { gate: "in-progress", why: null };
   }
   if (latest.status === "completed" && (title === "Refused" || title === "Merge failed")) {
     const summary = (latest.output?.summary ?? "").trim();

@@ -335,6 +335,18 @@ describe("shipGate", () => {
     expect(shipGate([run(2, "failure", "Refused"), run(5, "success", "Owner ship on this head")], false)).toEqual({ gate: "passed", why: null });
   });
 
+  it("doesn't report an earlier ship's label-removing refusal as the new ship's (numu-know #58)", () => {
+    const r = (summary: string) => [{ id: 9, status: "completed", conclusion: "failure", output: { title: "Refused", summary } }];
+    const unverified = "factory:ship was applied through a GitHub App without a valid passkey attestation for this head. More.";
+    // The label is back: the owner shipped again, and the ship action hasn't reported on it yet.
+    expect(shipGate(r(unverified), true)).toEqual({ gate: "in-progress", why: null });
+    expect(shipStatus(shipGate(r(unverified), true).gate, true, false)).toBe("waiting");
+    // Without the label, that refusal stands.
+    expect(shipGate(r(unverified), false).gate).toBe("refused");
+    // A refusal that keeps the label (failing checks, say) is still the current ship's.
+    expect(shipGate(r("a check on the head didn't pass"), true).gate).toBe("refused");
+  });
+
   it("maps each of the ship step's outcomes", () => {
     expect(shipGate([], true)).toEqual({ gate: null, why: null });
     expect(shipGate([run(1, null, "Waiting", "in_progress")], true).gate).toBe("in-progress");
