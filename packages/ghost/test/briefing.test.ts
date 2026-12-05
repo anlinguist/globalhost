@@ -88,6 +88,23 @@ describe("briefing instruction", () => {
     }
   });
 
+  it("takes the owner's ship from the Ship line only, never the L3 shadow record, and never says to mark a draft ready (numu-know#58)", () => {
+    const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
+    expect(t).toContain('Where the owner\'s ship stands is only the item\'s "Ship:" line');
+    expect(t).toContain("never call its outcome a refusal of the ship");
+    expect(t).toContain("never tell the owner to mark it ready on GitHub");
+  });
+
+  it("re-briefs when the owner's ship status changes", () => {
+    const withShip = (status: string) => {
+      const item = prItem();
+      (item.pr as Record<string, unknown>).ship = { status, reason: null };
+      return briefKey(item, "", OFFERED);
+    };
+    expect(withShip("waiting")).not.toBe(withShip("refused"));
+    expect(withShip("waiting")).not.toBe(briefKey(prItem(), "", OFFERED));
+  });
+
   it("ties any claim that a check doesn't block to ship's own Ship checks line, and doesn't excuse tests-first by name", () => {
     const t = briefInstruction("owner/pub-app", 7, OFFERED, false);
     expect(t).toContain('decided only by the item\'s "Ship checks" line');

@@ -171,7 +171,7 @@ To roll back before step 7, delete the repo variable: the jobs go back to the ke
 
 ### Merge App (P2-04, ADR-0015 §10, ADR-0025)
 
-The ship action (`globalhost-ship.yml`, `packages/dispatch` `ship-step.ts`) merges through a second App, `globalhost-merge`, whose token comes only from the broker, for one job: a `mergeRepos` repo's `globalhost-ship.yml` `merge` job on the default branch, environment `globalhost-merge`, with `MERGE_PERMISSIONS` (contents write, pull requests write, checks write, issues read, commit statuses read, metadata read).
+The ship action (`globalhost-ship.yml`, `packages/dispatch` `ship-step.ts`) merges through a second App, `globalhost-merge`, whose token comes only from the broker, for one job: a `mergeRepos` repo's `globalhost-ship.yml` `merge` job on the default branch, environment `globalhost-merge`, with `MERGE_PERMISSIONS` (contents write, pull requests write, checks write, issues read, commit statuses read, metadata read, actions read).
 
 | Config | Effect |
 |---|---|
@@ -185,7 +185,7 @@ List only repos whose ruleset enforces the required check (public repos on the f
 
 Merging the code changes nothing live: no `mergeAppId`, no `mergeRepos`, no installed `globalhost-ship.yml`.
 
-1. **Create the GitHub App `globalhost-merge`** (Settings → Developer settings → GitHub Apps → New): webhook off; no callback; only this account can install it. Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, **Checks: Read and write**, **Issues: Read-only**, **Commit statuses: Read-only**, **Metadata: Read-only**. Nothing else: no Workflows, Administration, Secrets, Environments or Actions. Install it on the `mergeRepos` repos only. Generate a private key.
+1. **Create the GitHub App `globalhost-merge`** (Settings → Developer settings → GitHub Apps → New): webhook off; no callback; only this account can install it. Repository permissions: **Contents: Read and write**, **Pull requests: Read and write**, **Checks: Read and write**, **Issues: Read-only**, **Commit statuses: Read-only**, **Metadata: Read-only**, **Actions: Read-only** (to tell the ship workflow's own runs from checks, ADR-0025 amendment 2026-12-04). Nothing else: no Workflows, Administration, Secrets or Environments, and no Actions write. Install it on the `mergeRepos` repos only. Generate a private key.
 2. By PR, set `globalhost-factory:tokenBroker.mergeAppId` to its App ID, then `pulumi up`: expect only the secret and its policy.
 3. Add the key as the secret's first version (`gcloud secrets versions add github-merge-app-key --data-file=<pem> --project globalhost-factory`), then delete the local PEM.
 4. By PR, add the repo to `globalhost-factory:mergeRepos`, then `pulumi up`: expect the broker revision to mount the merge key and its allowlist to gain the `merge` job.

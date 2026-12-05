@@ -61,7 +61,7 @@ describe("merge App infra", () => {
       ref: "refs/heads/main",
       events: ["pull_request_target", "workflow_run", "workflow_dispatch"],
       environment: "globalhost-merge",
-      permissions: { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" },
+      permissions: { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read", actions: "read" },
     });
     // The dispatcher's or reviewer's run can never get a merge token.
     const run = {

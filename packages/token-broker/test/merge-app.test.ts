@@ -8,7 +8,7 @@ import { createBroker } from "../src/server.js";
 import { NOW, NUMU, OWNER_ID, PUBLISH, claims, close, listen, makeKey, sign, staticKeys } from "./helpers.js";
 
 const wf = (file: string) => `${NUMU.name}/.github/workflows/${file}@refs/heads/main`;
-const MERGE = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" } as const;
+const MERGE = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read", actions: "read" } as const;
 
 const input = (over: Partial<BrokerConfigInput> = {}): BrokerConfigInput => ({
   appId: "123456",

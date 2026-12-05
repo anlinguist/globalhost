@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RP_ID, POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
+import { DEFAULT_RP_ID, MAX_RUN_LOOKUPS, POLL_INTERVAL_MS, shipStep, type ShipDeps } from "../src/ship-step.js";
 import {
   BOT,
   BROKER,
@@ -46,6 +46,8 @@ function env(over: Record<string, string> = {}): Record<string, string> {
     ...over,
   };
 }
+
+const run_ = (s: Scenario, over: Record<string, string> = {}) => run(s, over);
 
 async function run(s: Scenario, over: Record<string, string> = {}, deps: Partial<ShipDeps> = {}) {
   const gh = fakeGitHub(s);
@@ -120,6 +122,106 @@ describe("ship: merging", () => {
     expect(r.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
     expect(r.checks).toEqual([["completed", "failure"]]);
     expect(r.merges).toEqual([]);
+  });
+
+  describe("its own job on the head (numu-know#58)", () => {
+    const RUN = "47447084207";
+    const jobUrl = (run: string, repo = REPO) => `https://github.com/${repo}/actions/runs/${run}/job/145439194010`;
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const ownJob = (url: string, over: Partial<{ status: string; conclusion: string | null; id: number }> = {}) => ({ id: 9, name: "merge", status: "in_progress", conclusion: null, app: { slug: "github-actions" }, details_url: url, ...over });
+
+    it("doesn't wait on this run's own merge job: the owner's ship merges", async () => {
+      const r = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: RUN, GITHUB_SERVER_URL: "https://github.com" });
+      expect(r.outcomes).toEqual([{ pr: 12, sha: HEAD, action: "merged", code: "ok" }]);
+      expect(r.merges).toHaveLength(1);
+    });
+
+    it("still waits on (or refuses for) a same-named job from another run, a look-alike URL, or without GITHUB_RUN_ID", async () => {
+      for (const url of [jobUrl("47447084208"), jobUrl("4744708420"), jobUrl(RUN, "someone/else"), `https://evil.example/${REPO}/actions/runs/${RUN}/job/1`]) {
+        const r = await run(scenario({ checkRuns: [ci, ownJob(url)] }), { GITHUB_RUN_ID: RUN });
+        expect(r.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+        expect(r.merges).toEqual([]);
+      }
+      const failed = await run(scenario({ checkRuns: [ci, ownJob(jobUrl("47447084208"), { status: "completed", conclusion: "failure", id: 3 }), ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: RUN });
+      expect(failed.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+      expect(failed.merges).toEqual([]);
+      const unset = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: "<unset>" });
+      expect(unset.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+      const malformed = await run(scenario({ checkRuns: [ci, ownJob(jobUrl(RUN))] }), { GITHUB_RUN_ID: `${RUN}x` });
+      expect(malformed.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+    });
+  });
+
+  describe("the ship workflow's earlier runs on the head (looked up with actions: read)", () => {
+    const RUN = "47447084207";
+    const OLD_RUN = "47400000001";
+    const SHIP_PATH = ".github/workflows/globalhost-ship.yml";
+    const WF = { GITHUB_RUN_ID: RUN, GITHUB_WORKFLOW_REF: `${REPO}/${SHIP_PATH}@refs/heads/main` };
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const jobIn = (run: string, over: Partial<{ status: string; conclusion: string | null; id: number; name: string }> = {}) => ({
+      id: 5, name: "merge", status: "completed", conclusion: "failure", app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${run}/job/77`, ...over,
+    });
+    const current = jobIn(RUN, { id: 9, status: "in_progress", conclusion: null });
+    const wfRun = (over: Record<string, unknown> = {}) => ({ id: Number(OLD_RUN), path: SHIP_PATH, event: "pull_request_target", head_branch: "factory/issue-7", repository: { full_name: REPO }, pull_requests: [{ base: { ref: "main" } }], ...over });
+    const lookups = (calls: Array<{ path: string }>) => calls.filter((c) => c.path.includes("/actions/runs/"));
+
+    it("ignores an earlier ship run's failed or cancelled merge job (pull_request_target, or workflow_run on main), and merges", async () => {
+      for (const [run, conclusion] of [[wfRun(), "failure"], [wfRun(), "cancelled"], [wfRun({ event: "workflow_run", head_branch: "main" }), "failure"]] as const) {
+        const r = await run_(scenario({ checkRuns: [ci, jobIn(OLD_RUN, { conclusion }), current], workflowRuns: { [OLD_RUN]: run } }), WF);
+        expect(r.outcomes).toEqual([{ pr: 12, sha: HEAD, action: "merged", code: "ok" }]);
+        // The own run is the fast path: never looked up.
+        expect(lookups(r.calls).map((c) => c.path)).toEqual([`/repos/${REPO}/actions/runs/${OLD_RUN}`]);
+      }
+    });
+
+    it("still counts a failing merge job from a run that isn't the trusted ship workflow", async () => {
+      const notTrusted = [
+        // A PR that edits globalhost-ship.yml runs its own copy on pull_request: never trusted.
+        wfRun({ event: "pull_request" }),
+        wfRun({ event: "push" }),
+        wfRun({ event: "workflow_dispatch" }),
+        wfRun({ event: "workflow_run", head_branch: "factory/issue-7" }),
+        // Another workflow with a job named merge.
+        wfRun({ path: ".github/workflows/globalhost-ci.yml" }),
+        wfRun({ path: ".github/workflows/globalhost-ship.yml@refs/heads/x" }),
+        wfRun({ repository: { full_name: "someone/else" } }),
+        wfRun({ id: 1 }),
+      ];
+      for (const run of notTrusted) {
+        const r = await run_(scenario({ checkRuns: [ci, jobIn(OLD_RUN), current], workflowRuns: { [OLD_RUN]: run } }), WF);
+        expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+        expect(r.merges).toEqual([]);
+      }
+    });
+
+    it("fails closed: a lookup error, a missing or foreign GITHUB_WORKFLOW_REF, or no GITHUB_RUN_ID counts the job", async () => {
+      for (const err of [403, 404, 500]) {
+        const r = await run_(scenario({ checkRuns: [ci, jobIn(OLD_RUN), current], workflowRuns: { [OLD_RUN]: err } }), WF);
+        expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+      }
+      for (const ref of ["<unset>", `someone/else/${SHIP_PATH}@refs/heads/main`, `${REPO}/${SHIP_PATH}@refs/heads/feature`, `${REPO}/${SHIP_PATH}@refs/pull/12/merge`, `${REPO}/x/../${SHIP_PATH}@refs/heads/main`]) {
+        const r = await run_(scenario({ checkRuns: [ci, jobIn(OLD_RUN), current], workflowRuns: { [OLD_RUN]: wfRun() } }), { ...WF, GITHUB_WORKFLOW_REF: ref });
+        expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+        expect(lookups(r.calls)).toEqual([]);
+      }
+      const noRun = await run_(scenario({ checkRuns: [ci, jobIn(OLD_RUN), current], workflowRuns: { [OLD_RUN]: wfRun() } }), { ...WF, GITHUB_RUN_ID: "<unset>" });
+      // Nothing left out: the newest merge (this run's, in progress) counts, so it waits; nothing merges.
+      expect(noRun.outcomes[0]).toMatchObject({ action: "wait", code: "checks-pending" });
+      expect(noRun.merges).toEqual([]);
+      expect(lookups(noRun.calls)).toEqual([]);
+    });
+
+    it("never looks up a run behind a look-alike URL, and caps lookups per step run (the rest count)", async () => {
+      const spoof = { ...jobIn(OLD_RUN), details_url: `https://evil.example/${REPO}/actions/runs/${OLD_RUN}/job/1` };
+      const r = await run_(scenario({ checkRuns: [ci, spoof, current], workflowRuns: { [OLD_RUN]: wfRun() } }), WF);
+      expect(r.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+      expect(lookups(r.calls)).toEqual([]);
+      const many = Array.from({ length: MAX_RUN_LOOKUPS + 5 }, (_, i) => jobIn(String(47500000000 + i), { id: 100 + i, name: `job${i}` }));
+      const runs = Object.fromEntries(many.map((_, i) => [String(47500000000 + i), wfRun({ id: 47500000000 + i })]));
+      const capped = await run_(scenario({ checkRuns: [ci, ...many, current], workflowRuns: runs }), WF);
+      expect(lookups(capped.calls)).toHaveLength(MAX_RUN_LOOKUPS);
+      expect(capped.outcomes[0]).toMatchObject({ action: "refuse", code: "checks-failed" });
+    });
   });
 
   it("treats a missing required check as pending", async () => {

@@ -49,9 +49,10 @@ export const SHIP_WORKFLOW = ".github/workflows/globalhost-ship.yml";
 export const SHIP_EVENTS = ["pull_request_target", "workflow_run", "workflow_dispatch"] as const;
 /**
  * packages/dispatch MERGE_PERMISSIONS: post the merge-policy check, update and merge the PR, remove a stale ship label
- * and say why; read the PR's history, the factory issue, checks and statuses. No workflows, administration or secrets.
+ * and say why; read the PR's history, the factory issue, checks and statuses, and (actions read) the workflow run behind
+ * a check run, so the ship workflow's own runs aren't counted as checks. No workflows, administration or secrets.
  */
-export const MERGE_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read" };
+export const MERGE_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "write", issues: "read", statuses: "read", metadata: "read", actions: "read" };
 
 /**
  * The broker's allowlist, derived from the jobs that hold `id-token: write` and need an App token today: each

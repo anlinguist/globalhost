@@ -209,6 +209,30 @@ describe("acting (L3 only)", () => {
     expect(r.outcomes).toContainEqual(expect.objectContaining({ pr: 12, action: "merged" }));
   });
 
+  it("doesn't wait on this ship run's own job, but does on a same-named job from another run (numu-know#58)", async () => {
+    const RUN = "47447084207";
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const job = (run: string) => ({ id: 9, name: "merge", status: "in_progress", conclusion: null, app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${run}/job/1` });
+    const own = await run(prScenario({ checkRuns: [ci, job(RUN)] }), { ...ACTING, GITHUB_RUN_ID: RUN });
+    expect(own.merges).toHaveLength(1);
+    const other = await run(prScenario({ checkRuns: [ci, job("47447084208")] }), { ...ACTING, GITHUB_RUN_ID: RUN });
+    noMerge(other);
+    const unset = await run(prScenario({ checkRuns: [ci, job(RUN)] }), ACTING);
+    noMerge(unset);
+  });
+
+  it("doesn't count an earlier ship run's failed merge job either, but does one from a pull_request run of an edited ship file", async () => {
+    const RUN = "47447084207";
+    const OLD = "47400000001";
+    const path = ".github/workflows/globalhost-ship.yml";
+    const wf = { ...ACTING, GITHUB_RUN_ID: RUN, GITHUB_WORKFLOW_REF: `${REPO}/${path}@refs/heads/main` };
+    const ci = { id: 1, name: "globalhost-ci", status: "completed", conclusion: "success", app: { slug: "github-actions" } };
+    const old = { id: 5, name: "merge", status: "completed", conclusion: "cancelled", app: { slug: "github-actions" }, details_url: `https://github.com/${REPO}/actions/runs/${OLD}/job/1` };
+    const info = (event: string) => ({ [OLD]: { id: Number(OLD), path, event, head_branch: "factory/issue-7", repository: { full_name: REPO }, pull_requests: [{ base: { ref: "main" } }] } });
+    expect((await run(prScenario({ checkRuns: [ci, old], workflowRuns: info("pull_request_target") }), wf)).merges).toHaveLength(1);
+    noMerge(await run(prScenario({ checkRuns: [ci, old], workflowRuns: info("pull_request") }), wf));
+  });
+
   it("a failed merge leaves the merge-policy check failing", async () => {
     const r = await run(prScenario({ mergeStatus: 409 }), ACTING);
     const patch = r.calls.find((c) => c.method === "PATCH" && c.path.includes("/check-runs/"));

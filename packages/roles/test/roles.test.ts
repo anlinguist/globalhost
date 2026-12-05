@@ -32,6 +32,13 @@ describe("ghost role (ADR-0024 §6)", () => {
     expect(def.system).toContain("don't tell the owner to reply here");
     expect(def.system).not.toMatch(/3 to 6 short sentences|reply here to change it/);
   });
+
+  it("reads the owner's ship from the item's Ship line, never the L3 shadow record, and never says to mark a PR ready", () => {
+    const def = ghostRoleDefinition();
+    expect(def.system).toContain("Where the owner's ship stands is the item's `Ship:` line");
+    expect(def.system).toContain("never present it as why a ship was refused or is waiting");
+    expect(def.system).toContain("Never tell the owner to mark a PR ready on GitHub.");
+  });
 });
 
 describe("role definitions", () => {
