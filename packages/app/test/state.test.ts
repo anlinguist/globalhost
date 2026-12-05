@@ -68,6 +68,7 @@ const TABLE: Row[] = [
   ["planned + in-review, PR not seen", issue(["factory:planned", "factory:in-review"]), "progress", "In review", null],
   ["in-review, PR lookup failed (not checked)", issue(["factory:planned", "factory:in-review"], { prChecked: false }), "progress", "In review", null],
   ["in-review, PR merged (deploying)", issue(["factory:planned", "factory:in-review"], { prChecked: true, prMerged: true }), "progress", "Shipped", null],
+  ["reopened after a live deploy (no in-review)", issue(["factory:planned"], { prChecked: true, prMerged: true }), "needs", "Approve plan", "build"],
   ["blocked after a merged PR", issue(["factory:planned", "factory:blocked"], { prChecked: true, prMerged: true }), "needs", "Question for you", "steer"],
   ["in-review, PR closed unmerged", issue(["factory:planned", "factory:in-review"], { prChecked: true }), "needs", "PR closed", "rebuild"],
   ["#57: planned + in-review with its factory PR open", issue(["factory:planned", "factory:in-review"], { hasFactoryPr: true }), "progress", "PR open", null],

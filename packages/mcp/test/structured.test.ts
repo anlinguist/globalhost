@@ -545,7 +545,8 @@ describe("issueStage", () => {
     expect(issueStage(["factory:planned", "factory:building"])).toMatch(/^plan approved/);
     expect(issueStage(["factory:planned", "factory:in-review"], true)).toMatch(/^built: its factory PR is open/);
     expect(issueStage(["factory:planned", "factory:in-review"], false)).toMatch(/closed without merging/);
-    expect(issueStage(["factory:planned"], "merged")).toMatch(/^shipped: its factory PR merged/);
+    // Reopened after a live deploy (release removed in-review): the usual label rules apply.
+    expect(issueStage(["factory:planned"], "merged")).toMatch(/^plan ready/);
     expect(issueStage(["factory:planned", "factory:in-review"], "merged")).toMatch(/^shipped/);
     expect(issueStage(["factory:planned", "factory:blocked"], "merged")).toMatch(/^blocked/);
     expect(issueStage(["factory:planned", "factory:failed"], "merged")).toMatch(/failed/);

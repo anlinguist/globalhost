@@ -128,6 +128,13 @@ describe("briefing instruction", () => {
     // Malformed: nothing (fail closed).
     expect(offeredFor(prItem({ shipGate: "green" }))).toEqual([]);
   });
+
+  it("an issue whose factory PR merged offers no rebuild while in review; reopened after its deploy, the label rules apply", () => {
+    const issue = (labels: string[], merged: number | null) => ({ kind: "issue", state: "open", author: "owner", labels, pr: null, factoryPr: null, factoryPrChecked: true, factoryPrMerged: merged });
+    expect(offeredFor(issue(["factory:planned", "factory:in-review"], null))).toEqual(["rebuild"]);
+    expect(offeredFor(issue(["factory:planned", "factory:in-review"], 58))).toEqual([]);
+    expect(offeredFor(issue(["factory:planned"], 58))).toEqual(["build"]);
+  });
 });
 
 describe("POST /api/ghost/brief → Harness.brief", () => {

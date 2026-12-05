@@ -425,7 +425,7 @@ export const STATE_RULES: readonly Rule[] = [
   { name: "pr", when: isPr, group: "progress", chip: c("Awaiting review", "calm"), line: "Waiting for its review, nothing to do.", rank: 16, primary: null },
   // Issues without a PR (yet). A plan stops awaiting approval once it's building or in review.
   // Still labelled in review, but its factory PR is known to be gone (closed without merging): build it again.
-  { name: "issue-shipped", when: (s) => isIssue(s) && s.prChecked && s.prMerged === true, group: "progress", chip: c("Shipped", "calm"), line: "Shipped. It closes once the deploy is live.", rank: 15, primary: null },
+  { name: "issue-shipped", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && s.prMerged === true, group: "progress", chip: c("Shipped", "calm"), line: "Shipped. It closes once the deploy is live.", rank: 15, primary: null },
   { name: "issue-pr-closed", when: (s) => isIssue(s) && has(s, "factory:in-review") && s.prChecked && !s.hasFactoryPr, group: "needs", chip: c("PR closed", "warn"), line: "Its pull request was closed without shipping.", rank: 4, primary: "rebuild" },
   { name: "issue-in-review", when: (s) => has(s, "factory:in-review"), group: "progress", chip: c("In review", "calm"), line: "In review, nothing to do.", rank: 17, primary: null },
   { name: "issue-building", when: (s) => has(s, "factory:building") || has(s, "factory:build"), group: "progress", chip: c("Building", "calm"), line: "Building, nothing to do.", rank: 14, primary: null },

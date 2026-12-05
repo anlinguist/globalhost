@@ -425,7 +425,7 @@ export function issueStage(labels: readonly string[], prOpen: boolean | "merged"
   if (has(LABELS.failed)) return "the last run failed or hit its cap";
   // Merged with the issue still open: the release workflow comments on the issue with the deploy's outcome, and closes
   // it only once the deploy is live. A failed deploy leaves it open, so this can't promise the deploy is under way.
-  if (prOpen === "merged") return "shipped: its factory PR merged. The factory closes this issue once the deploy is live; until then its release comment, if posted, says how the deploy went";
+  if (prOpen === "merged" && has(LABELS.inReview)) return "shipped: its factory PR merged. The factory closes this issue once the deploy is live; until then its release comment, if posted, says how the deploy went";
   if (prOpen === true) return "built: its factory PR is open for review (see the PR)";
   if (has(LABELS.inReview)) return prOpen === false ? "its factory PR was closed without merging; it can be built again" : "built: its factory PR should be open (not checked)";
   if (has("factory:building") || has("factory:build")) return "plan approved: the builder is working on it; nothing for the owner to do yet";

@@ -86,7 +86,7 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const factoryPr = !!pr && pr.factoryBranch === true && s.author === "bot";
   const prChecked = kind === "issue" && s.factoryPrChecked === true;
   // Its factory PR merged: shipped, waiting on the deploy; nothing to rebuild.
-  const prMerged = kind === "issue" && typeof s.factoryPrMerged === "number";
+  const prMerged = kind === "issue" && typeof s.factoryPrMerged === "number" && has("factory:in-review");
   const draft = pr?.draft === true;
   const review = pr ? reviewOf(pr.review) : null;
   if (review === undefined) return [];
