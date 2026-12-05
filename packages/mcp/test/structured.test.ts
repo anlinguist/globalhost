@@ -168,6 +168,18 @@ describe("an issue past planning (numu-know #57 / #58)", () => {
     expect((await call("item", { repo: REPO, number: 8, structured: true })).structured).toMatchObject({ factoryPr: null, factoryPrChecked: true });
   });
 
+  it("an open issue whose factory PR merged reads as shipped and deploying, not closed without merging", async () => {
+    withIssue7(["factory:planned", "factory:in-review"]);
+    world.routes.unshift((url) =>
+      url.pathname === `/repos/${REPO}/pulls` && url.searchParams.has("head") ? jsonResp([{ ...PULLS[0], state: "closed", merged_at: "2026-12-05T13:36:38Z" }]) : undefined,
+    );
+    const seven = await call("item", { repo: REPO, number: 7, structured: true });
+    expect(seven.text).toContain(`Factory PR: ${REPO}#12 (merged)`);
+    expect(seven.text).toMatch(/Stage: shipped: .*deploying/);
+    expect(seven.text).not.toContain("closed without merging");
+    expect(seven.structured).toMatchObject({ factoryPr: null, factoryPrChecked: true });
+  });
+
   it("a failed PR lookup degrades: no PR, 'not checked', the rest of the item intact", async () => {
     withIssue7(["factory:planned", "factory:in-review"]);
     world.routes.unshift((url) => (url.pathname === `/repos/${REPO}/pulls` && url.searchParams.has("head") ? jsonResp({ message: "boom" }, 502) : undefined));
@@ -533,6 +545,8 @@ describe("issueStage", () => {
     expect(issueStage(["factory:planned", "factory:building"])).toMatch(/^plan approved/);
     expect(issueStage(["factory:planned", "factory:in-review"], true)).toMatch(/^built: its factory PR is open/);
     expect(issueStage(["factory:planned", "factory:in-review"], false)).toMatch(/closed without merging/);
+    expect(issueStage(["factory:planned"], "merged")).toMatch(/^shipped: .*deploying/);
+    expect(issueStage(["factory:planned", "factory:in-review"], "merged")).toMatch(/^shipped/);
     expect(issueStage(["factory:planned", "factory:in-review"], null)).toMatch(/not checked/);
     expect(issueStage(["factory:planned", "factory:failed"])).toMatch(/failed/);
     expect(issueStage(["factory:planned", "factory:blocked"])).toMatch(/^blocked/);
