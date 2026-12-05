@@ -85,6 +85,8 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
   const isPr = kind === "pr";
   const factoryPr = !!pr && pr.factoryBranch === true && s.author === "bot";
   const prChecked = kind === "issue" && s.factoryPrChecked === true;
+  // Its factory PR merged: shipped, waiting on the deploy; nothing to rebuild.
+  const prMerged = kind === "issue" && typeof s.factoryPrMerged === "number";
   const draft = pr?.draft === true;
   const review = pr ? reviewOf(pr.review) : null;
   if (review === undefined) return [];
@@ -111,7 +113,7 @@ export function offeredFor(structured: Obj | undefined): BriefAction[] {
     // conflict and checks-failing (Steer), checks-running and checks-unknown lead with nothing; ready leads with Ship.
     if (isPr && shippable) return shipOk ? "ship" : null;
     if (isPr) return null;
-    if (has("factory:in-review") && prChecked) return "rebuild";
+    if (has("factory:in-review") && prChecked && !prMerged) return "rebuild";
     if (has("factory:in-review") || has("factory:building") || has("factory:build")) return null;
     if (has("factory:planned")) return "build";
     if ([...labels].some((l) => l.startsWith("factory:"))) return null;

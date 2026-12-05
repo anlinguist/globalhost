@@ -43,9 +43,9 @@ const gate =
   };
 
 /** An issue (no PR), with its labels; `factoryPr` and whether it was looked up. */
-function issueItem(labels: string[], o: { factoryPr?: number | null; checked?: boolean } = {}): Item {
+function issueItem(labels: string[], o: { factoryPr?: number | null; checked?: boolean; merged?: number } = {}): Item {
   const raw = clone(SAMPLE_ITEM) as Raw;
-  Object.assign(raw, { number: 57, kind: "issue", author: "owner", pr: null, labels, factoryPr: o.factoryPr ?? null, factoryPrChecked: o.checked ?? false, title: { text: "Spaced repetition", trusted: true, by: "owner" } });
+  Object.assign(raw, { number: 57, kind: "issue", author: "owner", pr: null, labels, factoryPr: o.factoryPr ?? null, factoryPrChecked: o.checked ?? false, ...(o.merged ? { factoryPrMerged: o.merged } : {}), title: { text: "Spaced repetition", trusted: true, by: "owner" } });
   const it = parseItem(raw);
   if (!it) throw new Error("fixture didn't parse");
   RAW.set(it, clone(raw));
@@ -89,6 +89,7 @@ const ROWS: Row[] = [
   ["issue with a question", issueItem(["factory:blocked"]), "blocked", []],
   ["issue failed, plan approved", issueItem(["factory:planned", "factory:failed"]), "issue-failed", ["rebuild"]],
   ["issue failed, no plan", issueItem(["factory:plan", "factory:failed"]), "issue-failed", ["plan"]],
+  ["#57 with #58 merged, deploying", issueItem(["factory:planned", "factory:in-review"], { checked: true, merged: 58 }), "issue-shipped", []],
   ["#57 with #58 closed unmerged", issueItem(["factory:planned", "factory:in-review"], { checked: true }), "issue-pr-closed", ["rebuild"]],
   ["issue in review (PR not looked up)", issueItem(["factory:planned", "factory:in-review"]), "issue-in-review", []],
   ["issue building", issueItem(["factory:building"]), "issue-building", []],

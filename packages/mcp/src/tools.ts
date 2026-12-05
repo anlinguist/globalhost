@@ -421,10 +421,11 @@ const PAST_PLANNING: readonly string[] = ["factory:build", "factory:building", L
  */
 export function issueStage(labels: readonly string[], prOpen: boolean | "merged" | null = null): string | null {
   const has = (l: string) => labels.includes(l);
-  // Merged with the issue still open: the release workflow closes it once the deploy is live, with a comment saying so.
-  if (prOpen === "merged") return "shipped: its factory PR merged and is deploying; the factory closes this issue when it's live";
   if (has(LABELS.blocked)) return "blocked: the agent asked a question";
   if (has(LABELS.failed)) return "the last run failed or hit its cap";
+  // Merged with the issue still open: the release workflow comments on the issue with the deploy's outcome, and closes
+  // it only once the deploy is live. A failed deploy leaves it open, so this can't promise the deploy is under way.
+  if (prOpen === "merged") return "shipped: its factory PR merged. The factory closes this issue once the deploy is live; until then its release comment, if posted, says how the deploy went";
   if (prOpen === true) return "built: its factory PR is open for review (see the PR)";
   if (has(LABELS.inReview)) return prOpen === false ? "its factory PR was closed without merging; it can be built again" : "built: its factory PR should be open (not checked)";
   if (has("factory:building") || has("factory:build")) return "plan approved: the builder is working on it; nothing for the owner to do yet";
@@ -613,6 +614,7 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     // A lookup that fails degrades to "not checked" (no link), never fails the whole item.
     let factoryPr: number | null = null;
     let prState: boolean | "merged" = false;
+    let mergedPr: number | null = null;
     let checked = issue.state === "open";
     if (issue.state === "open") {
       const owner = repo.split("/")[0]!;
@@ -626,6 +628,7 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
           prState = true;
         } else if (p?.merged_at) {
           prState = "merged";
+          mergedPr = p.number;
           out.line(`Factory PR: ${repo}#${p.number} (merged)`);
         }
       } catch (err) {
@@ -639,6 +642,8 @@ async function item(ctx: Ctx, gh: GitHubReader, out: Out, repo: string, number: 
     if (stage) out.line(`Stage: ${stage}`);
     s.factoryPr = factoryPr;
     s.factoryPrChecked = checked;
+    // The newest factory PR merged (the issue stays open until the release workflow sees the deploy live).
+    s.factoryPrMerged = mergedPr;
   }
   if (isPr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${number}`, PullSchema);

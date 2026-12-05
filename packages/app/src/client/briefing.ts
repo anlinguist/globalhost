@@ -126,6 +126,7 @@ const RULE_WORDS: Record<string, Words> = {
   "pr-building": WORKING,
   "re-reviewing": { blocked: "Nothing is blocked: the review is running again on the newest commit.", next: WORKING.next },
   pr: { blocked: "Nothing is blocked: it's waiting for its review.", next: WORKING.next },
+  "issue-shipped": { blocked: "Nothing: its pull request merged. The factory closes the issue once the deploy is live.", next: "Nothing to do. If the deploy fails, the issue's release comment says so." },
   "issue-pr-closed": { blocked: "Its pull request was closed without shipping.", next: "Build it again if you still want it." },
   "issue-in-review": { blocked: "Nothing is blocked: it's in review.", next: WORKING.next },
   "issue-building": WORKING,
