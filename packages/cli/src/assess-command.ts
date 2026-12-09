@@ -193,11 +193,11 @@ export async function assessCommand(argv: readonly string[], io: AssessIo): Prom
     } else io.out(`post      review ${join(outDir, "assessment.md")}, then post it with: globalhost assess ${repo} --post-from ${outDir}\n`);
     return 0;
   } catch (err) {
-    if (err instanceof UsageError || String((err as { code?: unknown }).code ?? "").startsWith("ERR_PARSE_ARGS")) {
-      io.err(`${printable((err as Error).message)}\n\n${ASSESS_USAGE}\n`);
+    if (err instanceof UsageError || String((err as { code?: unknown } | null)?.code ?? "").startsWith("ERR_PARSE_ARGS")) {
+      io.err(`${printable(err instanceof Error ? err.message : String(err))}\n\n${ASSESS_USAGE}\n`);
       return 2;
     }
-    io.err(`error: ${printable((err as Error).message)}\n`);
+    io.err(`error: ${printable(err instanceof Error ? err.message : String(err))}\n`);
     return 1;
   }
 }
