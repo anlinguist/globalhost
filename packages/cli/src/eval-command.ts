@@ -130,7 +130,7 @@ export async function evalCommand(argv: readonly string[], io: RunIo & { corpusD
     io.out(summary(report, outDir));
     return report.ok ? 0 : 1;
   } catch (err) {
-    if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
+    if (err instanceof UsageError || String((err as { code?: unknown }).code ?? "").startsWith("ERR_PARSE_ARGS")) {
       io.err(`${printable((err as Error).message)}\n\n${EVAL_USAGE}\n`);
       return 2;
     }

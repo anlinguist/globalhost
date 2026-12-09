@@ -209,7 +209,7 @@ export async function runCommand(argv: readonly string[], io: RunIo): Promise<nu
     io.out(summary(record, outDir));
     return record.status === "succeeded" ? 0 : 1;
   } catch (err) {
-    if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
+    if (err instanceof UsageError || String((err as { code?: unknown }).code ?? "").startsWith("ERR_PARSE_ARGS")) {
       io.err(`${printable((err as Error).message)}\n\n${RUN_USAGE}\n`);
       return 2;
     }
