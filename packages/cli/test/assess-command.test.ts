@@ -221,6 +221,15 @@ describe("globalhost assess (end to end with fakes)", () => {
     expect(api.sent.join("\n")).not.toContain("owner-token");
   });
 
+  it("reports a failed command whose error code is a number (a child's exit status)", async () => {
+    const { r } = world(ENV);
+    r.cloneAll = async () => {
+      throw Object.assign(new Error("Command failed: git clone"), { code: 128 });
+    };
+    expect(await assessCommand(["assess", "anlinguist/numu-know"], r)).toBe(1);
+    expect(r.stderr).toContain("error: Command failed: git clone");
+  });
+
   it("--post-from posts a reviewed dry run without running anything, still neutralized", async () => {
     const { r, api, calls } = world({ ...ENV, GITHUB_TOKEN: "owner-token" });
     mkdirSync(join(r.cwd, "reviewed"));

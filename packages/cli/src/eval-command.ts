@@ -130,15 +130,15 @@ export async function evalCommand(argv: readonly string[], io: RunIo & { corpusD
     io.out(summary(report, outDir));
     return report.ok ? 0 : 1;
   } catch (err) {
-    if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
-      io.err(`${printable((err as Error).message)}\n\n${EVAL_USAGE}\n`);
+    if (err instanceof UsageError || String((err as { code?: unknown } | null)?.code ?? "").startsWith("ERR_PARSE_ARGS")) {
+      io.err(`${printable(err instanceof Error ? err.message : String(err))}\n\n${EVAL_USAGE}\n`);
       return 2;
     }
     if (err instanceof CorpusError) {
       io.err(`${err.message.split("\n").map(printable).join("\n")}\n`);
       return 1;
     }
-    io.err(`error: ${printable((err as Error).message)}\n`);
+    io.err(`error: ${printable(err instanceof Error ? err.message : String(err))}\n`);
     return 1;
   }
 }

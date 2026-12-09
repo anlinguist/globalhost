@@ -209,11 +209,11 @@ export async function runCommand(argv: readonly string[], io: RunIo): Promise<nu
     io.out(summary(record, outDir));
     return record.status === "succeeded" ? 0 : 1;
   } catch (err) {
-    if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
-      io.err(`${printable((err as Error).message)}\n\n${RUN_USAGE}\n`);
+    if (err instanceof UsageError || String((err as { code?: unknown } | null)?.code ?? "").startsWith("ERR_PARSE_ARGS")) {
+      io.err(`${printable(err instanceof Error ? err.message : String(err))}\n\n${RUN_USAGE}\n`);
       return 2;
     }
-    io.err(`error: ${printable((err as Error).message)}\n`);
+    io.err(`error: ${printable(err instanceof Error ? err.message : String(err))}\n`);
     return 1;
   }
 }
