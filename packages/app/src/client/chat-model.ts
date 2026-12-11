@@ -277,6 +277,26 @@ export interface ConversationSummary {
   /** Milliseconds since the epoch. */
   updatedAt: number;
   preview: string;
+  /** What it's about: the project it started under, or a briefing's repo. Absent for older ones (shown under All). */
+  project?: { label: string; repos: string[] };
+}
+
+const PROJECT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+function parseProject(v: unknown): { label: string; repos: string[] } | undefined {
+  if (!isObject(v) || typeof v.label !== "string" || !PROJECT_LABEL.test(v.label) || !Array.isArray(v.repos) || v.repos.length < 1 || v.repos.length > 20) return undefined;
+  return v.repos.every(repoRef) ? { label: v.label, repos: [...v.repos] } : undefined;
+}
+
+/**
+ * The body of `POST /api/ghost/chat`. The owner's text goes in `message` exactly as typed; the picked project is its
+ * own field, sent only to start a conversation, and the backend writes what the model is told about it.
+ */
+export function chatBody(conversation: string | undefined, message: string, attachments: readonly string[], project: { label: string; repos: string[] } | null): Record<string, unknown> {
+  return {
+    ...(conversation ? { conversation } : project ? { project: { label: project.label, repos: [...project.repos] } } : {}),
+    message,
+    ...(attachments.length ? { attachments: [...attachments] } : {}),
+  };
 }
 
 /** One saved item: what the stream emitted, plus the owner's own messages (with their attachments). */
@@ -314,7 +334,8 @@ export function parseConversationList(v: unknown): ConversationSummary[] | null 
     if (!isObject(c) || !id(c.id)) continue;
     const updatedAt = time(c.updatedAt);
     if (updatedAt === null) continue;
-    out.push({ id: c.id, title: str(c.title, 200) && c.title.trim() ? c.title : "Untitled chat", updatedAt, preview: str(c.preview, 400) ? c.preview : "" });
+    const project = parseProject(c.project);
+    out.push({ id: c.id, title: str(c.title, 200) && c.title.trim() ? c.title : "Untitled chat", updatedAt, preview: str(c.preview, 400) ? c.preview : "", ...(project ? { project } : {}) });
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -392,7 +413,9 @@ export function suggestionOf(items: readonly HistoryItem[], offered: readonly Br
 }
 
 /** The composer's hint. In an item's conversation the chat is the steer: a reply can change the work, or ask about it. */
-export function composerPlaceholder(awaiting: boolean, itemBound: boolean): string {
+export function composerPlaceholder(awaiting: boolean, itemBound: boolean, project: string | null = null): string {
   if (awaiting) return "Answer the card above first";
-  return itemBound ? "Reply to steer or ask…" : "Message Ghost";
+  if (itemBound) return "Reply to steer or ask…";
+  // A new chat with a project picked (ADR-0030 amendment 2026-12-11): the message will be tied to it.
+  return project ? `Message Ghost about ${project}` : "Message Ghost";
 }

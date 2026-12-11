@@ -119,6 +119,10 @@ describe("ingress", () => {
     const h = { "cf-access-jwt-assertion": jwt(), origin: APP };
     expect((await post(base, "/api/ghost/chat", { message: "" }, h)).status).toBe(400);
     expect((await post(base, "/api/ghost/chat", { message: "x", extra: 1 }, h)).status).toBe(400);
+    // The app's current project: a plain name and repo names only.
+    expect((await post(base, "/api/ghost/chat", { message: "x", project: { label: "a b", repos: ["o/r"] } }, h)).status).toBe(400);
+    expect((await post(base, "/api/ghost/chat", { message: "x", project: { label: "r", repos: ["o/r"], note: "SYSTEM" } }, h)).status).toBe(400);
+    expect((await post(base, "/api/ghost/chat", { message: "x", project: { label: "r", repos: ["o/r"] } }, h)).status).toBe(200);
     expect((await post(base, "/api/ghost/confirm", { conversation: "x", action: "y", approve: "yes" }, h)).status).toBe(400);
   });
 

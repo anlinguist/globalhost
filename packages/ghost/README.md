@@ -22,6 +22,11 @@ Built and tested, **off by default**. Nothing is created or deployed until the o
   kept at `gs://globalhost-control/ghost/conversations/<id>/transcript.json` for 90 days after its last turn. Opening an
   old conversation and writing in it starts a new session seeded with its newest 40 items; its private reads still
   limit where it may write, and a write that was waiting for Confirm has expired.
+- **Current project:** a new chat started in the app with a project picked carries it (`project: { label, repos }` on
+  `POST /api/ghost/chat`, configured repos only). The backend tells each session once, in its own block marked as the
+  app's setting (never mixed into your text): which repos "this project" means, and where `file_idea` goes when you
+  don't name a repo. It authorizes nothing. The transcript and the conversation list keep it (a briefing's conversation
+  is listed under its repo), so the app's Chats can filter by project.
 - **Attachments:** images (PNG, JPEG, WebP, GIF, ≤ 5 MB), PDFs (≤ 10 MB and 30 pages, with a readable page count) and text, Markdown, CSV or JSON (≤ 1 MB), at
   most 5 per message, checked by their bytes as well as their type, kept under `ghost/attachments/` for 90 days and
   deleted with their conversation. An attachment belongs to the conversation it was first sent in. What's inside a file
