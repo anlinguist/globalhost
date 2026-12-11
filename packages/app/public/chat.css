@@ -264,6 +264,7 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .plan-failed .plan-status-line { color: var(--warn); }
 .plan-status-reason { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .plan-reason .from { margin-right: 6px; }
+.plan-note-label { color: var(--muted); }
 .plan-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: breathe 2.4s ease-in-out infinite; }
 .plan-status-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .plan-status-actions .btn { min-height: 46px; padding-inline: 12px; }

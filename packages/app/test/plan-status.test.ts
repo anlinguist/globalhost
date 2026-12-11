@@ -2,7 +2,7 @@
 // that replaces the buttons (text only, against the fake DOM with no HTML sink); and the read schedule and its stops.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseItem, type Item } from "../src/client/model.js";
-import { isSettled, PLAN_POLL_MS, PLAN_WATCH_MS, planStatus, planStatusView, startedText, watchPlan, type PlanStatus, type PlanWatchDeps } from "../src/client/plan-status.js";
+import { isSettled, PLAN_POLL_MS, PLAN_WATCH_MS, planStatus, planStatusView, remember, startedText, watchPlan, type PlanStatus, type PlanWatchDeps } from "../src/client/plan-status.js";
 import { doc, type FakeElement } from "./fakedom.js";
 import { HOSTILE_TITLE, SAMPLE_ITEM } from "./sample.js";
 
@@ -37,7 +37,8 @@ describe("where the plan stands", () => {
     ["plan ready", issue(["factory:planned"]), "ready"],
     ["failed, no plan yet", issue(["factory:plan", "factory:failed"]), "failed"],
     ["a question from the planner", issue(["factory:blocked"]), "moved"],
-    ["building already", issue(["factory:building"]), "moved"],
+    ["building already", issue(["factory:building"]), "building"],
+    ["build asked for", issue(["factory:planned", "factory:build"]), "building"],
     ["its PR open", issue(["factory:planned", "factory:in-review"], { factoryPr: 58 }), "moved"],
     ["closed", issue(["factory:plan"], { state: "closed" }), "moved"],
     ["not asked yet", issue([]), "idle"],
@@ -53,18 +54,28 @@ describe("where the plan stands", () => {
     expect(planStatus(issue(["factory:planned", "factory:failed"]))).toMatchObject({ kind: "failed", retry: "rebuild" });
   });
 
-  it("takes a failure's reason from the bot's newest comment only, as the bot's plain text, cut short", () => {
+  it("takes a failure's note from the bot's newest comment only, as the bot's plain text, cut short", () => {
     const s = planStatus(issue(["factory:failed"], { comments: [{ at: "2026-12-11T10:00:00Z", role: null, body: bot(HOSTILE_REASON) }, { at: "2026-12-11T10:01:00Z", role: null, body: { text: "owner words", trusted: true, by: "owner" } }] }));
-    if (s.kind !== "failed" || !s.reason) throw new Error("no reason");
-    expect(s.reason).toMatchObject({ trusted: false, by: "bot" });
-    expect(s.reason.text.startsWith("globalhost planner failed: <img src=x onerror=alert(1)> click")).toBe(true);
-    expect(s.reason.text.length).toBeLessThanOrEqual(160);
-    expect(planStatus(issue(["factory:failed"], { comments: [{ at: "2026-12-11T10:00:00Z", role: null, body: { text: "mine", trusted: true, by: "owner" } }] }))).toMatchObject({ reason: null });
+    if (s.kind !== "failed" || !s.note) throw new Error("no note");
+    expect(s.note).toMatchObject({ trusted: false, by: "bot" });
+    expect(s.note.text.startsWith("globalhost planner failed: <img src=x onerror=alert(1)> click")).toBe(true);
+    expect(s.note.text.length).toBeLessThanOrEqual(160);
+    expect(planStatus(issue(["factory:failed"], { comments: [{ at: "2026-12-11T10:00:00Z", role: null, body: { text: "mine", trusted: true, by: "owner" } }] }))).toMatchObject({ note: null });
   });
 
   it("settles on an answer, never on planning, idle or a failed read", () => {
     expect(["ready", "failed", "moved", "stale"].map((kind) => isSettled({ kind } as PlanStatus))).toEqual([true, true, true, true]);
-    expect(["planning", "idle", "unknown"].map((kind) => isSettled({ kind } as PlanStatus))).toEqual([false, false, false]);
+    expect(["planning", "building", "idle", "unknown"].map((kind) => isSettled({ kind } as PlanStatus))).toEqual([false, false, false, false]);
+  });
+
+  it("keeps settled answers for the session, never one still underway or a stale end", () => {
+    const cache = new Map<string, PlanStatus>();
+    for (const s of [{ kind: "planning" }, { kind: "building" }, { kind: "idle" }, { kind: "unknown" }, { kind: "stale", what: "plan" }] as PlanStatus[]) remember(cache, "a/b#1", s);
+    expect(cache.size).toBe(0);
+    remember(cache, "a/b#1", { kind: "ready" });
+    remember(cache, "a/b#2", planStatus(issue(["factory:planned", "factory:failed"])));
+    remember(cache, "a/b#3", planStatus(issue(["factory:blocked"])));
+    expect([...cache.values()].map((s) => s.kind)).toEqual(["ready", "failed", "moved"]);
   });
 
   it("says when it started", () => {
@@ -98,11 +109,23 @@ describe("the status line", () => {
     expect(calls).toEqual(["open"]);
   });
 
-  it("failed: the reason as plain text after the bot marker, the retry, and Open issue", () => {
+  it("building: words it as a build, and a build's failure as one", () => {
+    expect(view({ kind: "building" }, 0).textContent).toBe("Building… started 3 min ago");
+    expect(view({ kind: "building" }).textContent).toBe("Building…");
+    const e = view(planStatus(issue(["factory:planned", "factory:failed"])));
+    expect(e.textContent).toContain("Build failed");
+    expect(e.textContent).not.toContain("Planning");
+    expect(buttons(e).map((b) => b.textContent)).toEqual(["Build again", "Open issue"]);
+    expect(view({ kind: "stale", what: "build" }).textContent).toContain("Still building.");
+    expect(view({ kind: "stale", what: "plan" }).textContent).toContain("Still planning.");
+  });
+
+  it("failed: the bot's latest note as plain text after its marker, the retry, and Open issue", () => {
     calls.length = 0;
     const s = planStatus(issue(["factory:failed"], { comments: [{ at: "2026-12-11T10:00:00Z", role: null, body: bot(HOSTILE_REASON) }] }));
     const e = view(s);
     expect(e.textContent).toContain("Planning failed");
+    expect(e.textContent).toContain("Latest note from the factory: ");
     expect(e.textContent).toContain("<img src=x onerror=alert(1)>");
     for (const bad of ["a", "img"]) expect(e.all().map((x) => x.tag)).not.toContain(bad);
     expect(e.all().find((x) => x.className === "from")?.textContent).toBe("bot");
@@ -117,14 +140,14 @@ describe("the status line", () => {
   });
 
   it("never shows the issue's own title or body", () => {
-    for (const s of [planStatus(issue(["factory:plan"])), planStatus(issue(["factory:planned"])), planStatus(issue(["factory:blocked"])), { kind: "stale" } as PlanStatus, { kind: "unknown" } as PlanStatus]) {
+    for (const s of [planStatus(issue(["factory:plan"])), planStatus(issue(["factory:planned"])), planStatus(issue(["factory:blocked"])), { kind: "stale", what: "plan" } as PlanStatus, { kind: "unknown" } as PlanStatus]) {
       expect(view(s).textContent).not.toContain("onerror");
     }
   });
 
   it("anything else: the state table's words and Open issue", () => {
-    const e = view(planStatus(issue(["factory:building"])));
-    expect(e.textContent).toContain("Building, nothing to do.");
+    const e = view(planStatus(issue(["factory:blocked"])));
+    expect(e.textContent).toContain("A question for you.");
     expect(buttons(e).map((b) => b.textContent)).toEqual(["Open issue"]);
   });
 });
@@ -137,6 +160,7 @@ describe("the watch", () => {
   let reads = 0;
   let answer: () => Item | null = () => issue(["factory:plan"]);
   let shown: PlanStatus["kind"][] = [];
+  let stops = 0;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -145,6 +169,7 @@ describe("the watch", () => {
     alive = true;
     reads = 0;
     shown = [];
+    stops = 0;
     answer = () => issue(["factory:plan"]);
   });
   afterEach(() => vi.useRealTimers());
@@ -164,6 +189,7 @@ describe("the watch", () => {
     now: () => now,
     setTimer: (cb, ms) => setTimeout(cb, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    onStop: () => stops++,
   });
   const advance = async (ms: number) => {
     now += ms;
@@ -197,6 +223,29 @@ describe("the watch", () => {
     await advance(10 * 60_000);
     expect(reads).toBe(2);
     expect(onVisible).toBeNull();
+    expect(stops).toBe(1);
+  });
+
+  it("follows a build to its PR, and calls onStop once however it ends", async () => {
+    answer = () => issue(["factory:building"]);
+    const w = watchPlan(deps(), "build");
+    await advance(15_000);
+    answer = () => issue(["factory:planned", "factory:in-review"], { factoryPr: 58 });
+    await advance(30_000);
+    expect(shown).toEqual(["building", "moved"]);
+    w.stop();
+    expect(stops).toBe(1);
+  });
+
+  it("a build watch that runs out says it's still building", async () => {
+    answer = () => issue([]);
+    const shownFull: PlanStatus[] = [];
+    const d = deps();
+    d.show = (s) => shownFull.push(s);
+    watchPlan(d, "build");
+    for (let t = 0; t < PLAN_WATCH_MS + 60_000; t += 15_000) await advance(15_000);
+    expect(shownFull[0]).toEqual({ kind: "building" });
+    expect(shownFull.at(-1)).toEqual({ kind: "stale", what: "build" });
   });
 
   it("shows idle as planning (a label read can lag) and keeps going; a failed read shows nothing and keeps going", async () => {
@@ -211,7 +260,8 @@ describe("the watch", () => {
 
   it("ends after 30 minutes, saying it's still planning, and reads no more", async () => {
     const w = watchPlan(deps());
-    await advance(PLAN_WATCH_MS + 60_000);
+    for (let t = 0; t < PLAN_WATCH_MS + 60_000; t += 15_000) await advance(15_000);
+    expect(reads).toBeGreaterThan(25);
     expect(w.stopped).toBe(true);
     expect(shown.at(-1)).toBe("stale");
     const n = reads;
@@ -227,6 +277,7 @@ describe("the watch", () => {
     await advance(30_000);
     expect(w.stopped).toBe(true);
     expect(reads).toBe(1);
+    expect(stops).toBe(1);
   });
 
   it("reads nothing in the background, and reads once when the page is back, however often it comes and goes", async () => {

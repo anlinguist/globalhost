@@ -14,26 +14,39 @@ export type PlanStatus =
   /** Nothing planned yet (no factory label): the buttons stay. */
   | { kind: "idle" }
   | { kind: "planning" }
+  /** Building (after an approved plan, or a Build again from here): followed the same way, to its PR. */
+  | { kind: "building" }
   | { kind: "ready" }
-  /** The run failed: `retry` is the state's own next step (plan again, or build again on an approved plan). */
-  | { kind: "failed"; retry: ActionId | null; reason: Text | null }
+  /**
+   * The run failed: `retry` is the state's own next step (plan again, or build again on an approved plan: then it was the
+   * build that failed). `note` is the bot's newest comment: the model doesn't say which comment reports the failure.
+   */
+  | { kind: "failed"; retry: ActionId | null; note: Text | null }
   /** Past planning, or somewhere else (a question, building, a PR, closed): the state table's own line. */
   | { kind: "moved"; line: string }
   /** The item couldn't be read, or its state is unknown. */
   | { kind: "unknown" }
-  /** Still planning when the watch ended (PLAN_WATCH_MS): the inbox takes it from here. */
-  | { kind: "stale" };
+  /** Still planning or building when the watch ended (PLAN_WATCH_MS): the inbox takes it from here. */
+  | { kind: "stale"; what: "plan" | "build" };
 
 /** Answers: the watch stops on these. `unknown` doesn't (a read can fail once), nor does `idle` while watching. */
 export const isSettled = (s: PlanStatus): boolean => s.kind === "ready" || s.kind === "failed" || s.kind === "moved" || s.kind === "stale";
 
+/**
+ * Keeps an issue's answer for the session, so reopening a saved chat doesn't read a settled idea again. `stale` isn't an
+ * answer (the run may still finish), so it isn't kept.
+ */
+export function remember(cache: Map<string, PlanStatus>, key: string, s: PlanStatus): void {
+  if (isSettled(s) && s.kind !== "stale") cache.set(key, s);
+}
+
 const REASON_MAX = 160;
 
 /**
- * A failure's reason, if the item has one: the first line of the bot's newest comment, without markdown marks or link
- * targets, cut short. Still the bot's text (untrusted): shown as plain text after its marker, never as markup.
+ * The bot's latest note on a failed item: the first line of its newest comment, without markdown marks or link targets,
+ * cut short. Still the bot's text (untrusted): shown as plain text after its marker, never as markup.
  */
-function reasonOf(item: Item): Text | null {
+function noteOf(item: Item): Text | null {
   const c = [...item.comments].reverse().find((x) => !x.body.trusted && x.body.by === "bot");
   if (!c) return null;
   const line = c.body.text
@@ -54,7 +67,9 @@ export function planStatus(item: Item | null): PlanStatus {
     case "plan-ready":
       return { kind: "ready" };
     case "issue-failed":
-      return { kind: "failed", retry: d.primary, reason: reasonOf(item) };
+      return { kind: "failed", retry: d.primary, note: noteOf(item) };
+    case "issue-building":
+      return { kind: "building" };
     // Not started, or a factory label that says nothing about the plan (the planner swaps its labels when it posts).
     case "new-issue":
     case "factory-issue":
@@ -107,10 +122,12 @@ export function planStatusView(doc: MiniDocument, s: PlanStatus, startedAt: numb
   const openIssue = () => actions.push(btn(doc, "Open issue", "btn quiet", h.open));
   switch (s.kind) {
     case "idle":
-    case "planning": {
+    case "planning":
+    case "building": {
       const dot = make(doc, "span", "plan-dot");
       dot.setAttribute("aria-hidden", "true");
-      line.append(dot, make(doc, "span", undefined, startedAt === null ? "Planning…" : `Planning… ${startedText(startedAt, now)}`));
+      const what = s.kind === "building" ? "Building…" : "Planning…";
+      line.append(dot, make(doc, "span", undefined, startedAt === null ? what : `${what} ${startedText(startedAt, now)}`));
       break;
     }
     case "ready":
@@ -118,10 +135,10 @@ export function planStatusView(doc: MiniDocument, s: PlanStatus, startedAt: numb
       actions.push(btn(doc, "Open plan", "btn primary", h.open));
       break;
     case "failed": {
-      line.append("Planning failed");
-      if (s.reason) {
+      line.append(s.retry === "rebuild" ? "Build failed" : "Planning failed");
+      if (s.note) {
         const why = make(doc, "p", "plan-status-reason muted");
-        why.append(textInline(doc, s.reason, "plan-reason"));
+        why.append(make(doc, "span", "plan-note-label", "Latest note from the factory: "), textInline(doc, s.note, "plan-reason"));
         box.append(why);
       }
       const retry = s.retry;
@@ -138,7 +155,7 @@ export function planStatusView(doc: MiniDocument, s: PlanStatus, startedAt: numb
       openIssue();
       break;
     case "stale":
-      line.append("Still planning. The inbox will show it when it's ready.");
+      line.append(s.what === "build" ? "Still building. The inbox will show it when it's ready." : "Still planning. The inbox will show it when it's ready.");
       openIssue();
       break;
   }
@@ -170,6 +187,8 @@ export interface PlanWatchDeps {
   now(): number;
   setTimer(cb: () => void, ms: number): unknown;
   clearTimer(t: unknown): void;
+  /** Called once, however the watch ends. */
+  onStop?(): void;
 }
 
 export interface PlanWatch {
@@ -183,13 +202,15 @@ export interface PlanWatch {
  * settled status, when the card leaves the screen, or after PLAN_WATCH_MS (showing `stale` if it was still planning).
  * `idle` while watching shows as planning: the plan was just asked for, and a label read can lag.
  */
-export function watchPlan(d: PlanWatchDeps): PlanWatch {
+export function watchPlan(d: PlanWatchDeps, what: "plan" | "build" = "plan"): PlanWatch {
   const start = d.now();
   let reads = 0;
   let timer: unknown = null;
   let parked = false;
   let busy = false;
   let stopped = false;
+  /** The last in-progress answer was building (for the stale line's wording). */
+  let building = what === "build";
   const unsubscribe = d.onVisible(() => {
     if (!parked || stopped) return;
     parked = false;
@@ -202,6 +223,7 @@ export function watchPlan(d: PlanWatchDeps): PlanWatch {
     if (timer !== null) d.clearTimer(timer);
     timer = null;
     unsubscribe();
+    d.onStop?.();
   };
   const schedule = (ms: number): void => {
     if (stopped || timer !== null || busy) return;
@@ -214,7 +236,7 @@ export function watchPlan(d: PlanWatchDeps): PlanWatch {
     if (stopped) return;
     if (!d.alive()) return stop();
     if (d.now() - start >= PLAN_WATCH_MS) {
-      d.show({ kind: "stale" });
+      d.show({ kind: "stale", what: building ? "build" : "plan" });
       return stop();
     }
     if (!d.visible()) {
@@ -227,7 +249,8 @@ export function watchPlan(d: PlanWatchDeps): PlanWatch {
     reads++;
     if (stopped || !d.alive()) return stop();
     const s = planStatus(item);
-    if (item) d.show(s.kind === "idle" ? { kind: "planning" } : s);
+    if (s.kind === "building" || s.kind === "planning") building = s.kind === "building";
+    if (item) d.show(s.kind === "idle" ? { kind: building ? "building" : "planning" } : s);
     if (item && isSettled(s)) return stop();
     schedule(PLAN_POLL_MS[Math.min(reads, PLAN_POLL_MS.length - 1)]!);
   };

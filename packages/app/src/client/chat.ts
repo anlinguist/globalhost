@@ -42,7 +42,7 @@ import {
 } from "./chat-model.js";
 import { Composer, KIND_LABEL, type Attached } from "./composer.js";
 import type { ActionId, Item } from "./model.js";
-import { isSettled, planStatus, planStatusView, watchPlan, type PlanStatus, type PlanWatch } from "./plan-status.js";
+import { isSettled, planStatus, planStatusView, remember, watchPlan, type PlanStatus, type PlanWatch } from "./plan-status.js";
 import { Sheet } from "./sheet.js";
 import { attachmentUrl, getConversation, ghostSession, post } from "./ghost-api.js";
 import { icon } from "./icons.js";
@@ -432,32 +432,39 @@ export function onPlanIdea(h: PlanHooks): void {
 
 type Issue = { repo: string; number: number };
 const issueKey = (i: Issue) => `${i.repo}#${i.number}`;
-/** When this page asked for each plan (for "started 3 min ago"); unknown for one asked elsewhere. */
-const planStarted = new Map<string, number>();
+type Phase = "plan" | "build";
+/** When this page asked for each plan or build (for "started 3 min ago"); unknown for one asked elsewhere. */
+const planStarted = new Map<string, { at: number; what: Phase }>();
 /** One watch per issue: a newer card for it takes over. Each ends by itself when its card leaves the screen. */
 const planWatches = new Map<string, PlanWatch>();
+/** Settled answers, for the session: a saved chat reopened doesn't read those ideas again (plan-status.ts remember). */
+const planSettled = new Map<string, PlanStatus>();
 
 function showPlanStatus(box: HTMLElement, issue: Issue, s: PlanStatus): void {
-  const view = planStatusView(mdoc, s, planStarted.get(issueKey(issue)) ?? null, Date.now(), {
+  const key = issueKey(issue);
+  remember(planSettled, key, s);
+  const started = planStarted.get(key);
+  const phase: Phase = s.kind === "building" ? "build" : "plan";
+  const view = planStatusView(mdoc, s, started && started.what === phase ? started.at : null, Date.now(), {
     open: () => openDetails?.(issue.repo, issue.number),
-    retry: (id) => planHooks?.run(id, issue.repo, issue.number, () => followPlan(box, issue)),
+    retry: (id) => planHooks?.run(id, issue.repo, issue.number, () => followPlan(box, issue, id === "rebuild" ? "build" : "plan")),
   });
   box.className = "chat-filed-status";
   box.replaceChildren(asNode(view));
   if (stick) toBottom(false);
 }
 
-/** The plan was just asked for (or is underway): show it, and read the item until it settles. */
-function followPlan(box: HTMLElement, issue: Issue, startedHere = true): void {
+/** The plan (or a build) was just asked for, or is underway: show it, and read the item until it settles. */
+function followPlan(box: HTMLElement, issue: Issue, what: Phase, startedHere = true): void {
   const key = issueKey(issue);
-  if (startedHere) planStarted.set(key, Date.now());
+  if (startedHere) planStarted.set(key, { at: Date.now(), what });
+  planSettled.delete(key);
   planWatches.get(key)?.stop();
-  showPlanStatus(box, issue, { kind: "planning" });
+  showPlanStatus(box, issue, { kind: what === "build" ? "building" : "planning" });
   const hooks = planHooks;
   if (!hooks) return;
-  planWatches.set(
-    key,
-    watchPlan({
+  const watch: PlanWatch = watchPlan(
+    {
       read: () => hooks.read(issue.repo, issue.number),
       show: (s) => showPlanStatus(box, issue, s),
       alive: () => box.isConnected,
@@ -472,8 +479,13 @@ function followPlan(box: HTMLElement, issue: Issue, startedHere = true): void {
       now: () => Date.now(),
       setTimer: (cb, ms) => window.setTimeout(cb, ms),
       clearTimer: (t) => window.clearTimeout(t as number),
-    }),
+      onStop: () => {
+        if (planWatches.get(key) === watch) planWatches.delete(key);
+      },
+    },
+    what,
   );
+  planWatches.set(key, watch);
 }
 
 /**
@@ -487,15 +499,18 @@ function filedCard(issue: Issue, live: boolean): HTMLElement {
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", `${issue.repo}#${issue.number}`);
   box.append(
-    button("Plan it", () => planHooks?.run("plan", issue.repo, issue.number, () => followPlan(box, issue))),
+    button("Plan it", () => planHooks?.run("plan", issue.repo, issue.number, () => followPlan(box, issue, "plan"))),
     button("Open issue", () => openDetails?.(issue.repo, issue.number), "btn quiet"),
   );
-  if (!live && planHooks) {
+  // Settled earlier in this session: shown as it was, without another read.
+  const known = live ? undefined : planSettled.get(issueKey(issue));
+  if (known) showPlanStatus(box, issue, known);
+  else if (!live && planHooks) {
     void planHooks.read(issue.repo, issue.number).then((item) => {
       // Gone, or the owner already asked for the plan from this card meanwhile.
       if (!box.isConnected || box.className !== "chat-filed") return;
       const s = planStatus(item);
-      if (s.kind === "planning") followPlan(box, issue, false);
+      if (s.kind === "planning" || s.kind === "building") followPlan(box, issue, s.kind === "building" ? "build" : "plan", false);
       else if (isSettled(s)) showPlanStatus(box, issue, s);
     });
   }

@@ -288,7 +288,12 @@ describe("the screen's source", () => {
     expect(card).toMatch(/if \(!live && planHooks\)/);
     expect(card).toMatch(/if \(!box\.isConnected \|\| box\.className !== "chat-filed"\) return;/);
     // The status follows only the app's own confirmed write (onOk), never a read alone.
-    expect(card).toMatch(/planHooks\?\.run\("plan", issue\.repo, issue\.number, \(\) => followPlan\(box, issue\)\)/);
+    expect(card).toMatch(/planHooks\?\.run\("plan", issue\.repo, issue\.number, \(\) => followPlan\(box, issue, "plan"\)\)/);
+    // A settled answer from earlier in the session is shown without another read; a watch leaves the map when it ends.
+    expect(card.indexOf("planSettled.get(issueKey(issue))")).toBeLessThan(card.indexOf("planHooks.read("));
+    expect(card).toMatch(/if \(known\) showPlanStatus\(box, issue, known\);\s*else if \(!live && planHooks\)/);
+    expect(follow).toMatch(/onStop: \(\) => \{\s*if \(planWatches\.get\(key\) === watch\) planWatches\.delete\(key\);/);
+    expect(follow).toMatch(/planSettled\.delete\(key\);/);
     const app = await readFile(new URL("../src/client/app.ts", import.meta.url), "utf8");
     expect(app).toMatch(/if \(r\.ok && !r\.isError\) onOk\?\.\(\);/);
   });
