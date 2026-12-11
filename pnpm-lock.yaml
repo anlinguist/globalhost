@@ -195,6 +195,9 @@ importers:
       '@globalhost/eval-reviewer':
         specifier: workspace:*
         version: link:../../evals/reviewer
+      '@globalhost/profile-service':
+        specifier: workspace:*
+        version: link:../profiles/service
       '@globalhost/profile-web-app':
         specifier: workspace:*
         version: link:../profiles/web-app
@@ -293,6 +296,18 @@ importers:
       '@globalhost/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/profiles/service:
+    dependencies:
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@globalhost/profile-toolchains':
+        specifier: workspace:*
+        version: link:../toolchains
+      '@globalhost/profile-web-app':
+        specifier: workspace:*
+        version: link:../web-app
 
   packages/profiles/toolchains:
     dependencies:

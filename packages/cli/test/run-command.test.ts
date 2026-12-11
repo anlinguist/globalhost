@@ -78,11 +78,11 @@ describe("globalhost roles sync", () => {
     } as unknown as RunIo["api"];
     const r = Object.assign(io(), { api });
     expect(await runCommand(["roles", "sync"], r)).toBe(0);
-    expect(skills).toHaveLength(1);
-    expect(skills[0]!.displayName).toMatch(/^globalhost-web-app [0-9a-f]{12}$/);
+    expect(skills.map((s) => s.displayName.replace(/ [0-9a-f]{12}$/, ""))).toEqual(["globalhost-web-app", "globalhost-service"]);
     expect(skills[0]!.files).toContain("web-app/SKILL.md");
+    expect(skills[1]!.files).toContain("service/SKILL.md");
     expect(agents.map((a) => a.name)).toEqual(["globalhost-planner", "globalhost-builder", "globalhost-assessor", "globalhost-reviewer"]);
-    for (const a of agents) expect(a.skills).toEqual([{ skillId: "skill_1", version: "v1" }]);
+    for (const a of agents) expect(a.skills).toEqual([{ skillId: "skill_1", version: "v1" }, { skillId: "skill_1", version: "v1" }]);
   });
 });
 

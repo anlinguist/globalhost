@@ -21,7 +21,7 @@ export {
 } from "./detect.js";
 export { VISUAL_BASELINE_GLOBS, visualBaseline } from "./guardrails.js";
 export { SESSION_OUTPUTS, webAppGuidance } from "./guidance.js";
-export { installCommand, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, scriptFiles, verifySteps, WEB_APP_RUNNER_GLOBS, WEB_APP_TEST_GLOBS, webAppTestsFirst } from "./verify.js";
+export { EXEC_COMMANDS, INSTALL_COMMANDS, installCommand, runScript, SCREENSHOT_DIR, smokeEnv, VERIFY_STEP_IDS, scriptFiles, verifySteps, WEB_APP_RUNNER_GLOBS, WEB_APP_TEST_GLOBS, webAppTestsFirst } from "./verify.js";
 
 /** Agent runs on web-app parts reach package registries only (ADR-0011 `limited` networking). */
 export const webAppEnvironment: EnvironmentSpec = { name: "globalhost-web-app", allowedHosts: [] };
@@ -35,6 +35,9 @@ export async function webAppToolchain(repo: RepoSnapshot, part: { name: string; 
   const { packageManager } = await detectWebApp(repo, part.path);
   return packageManager === "bun" ? joinToolchains(node, await detectBun(repo, part.path)) : joinToolchains(node);
 }
+
+/** Env files at any depth in a part; agents never write them (shared with the service profile). */
+export const ENV_FILE_GLOBS: readonly string[] = Object.freeze(["**/.env/**", "**/.env.*/**", "**/.env-*/**", "**/.env_*/**", "**/.env?/**", "**/.envrc/**", "**/.envrc.*/**", "**/.envrc?/**"]);
 
 const previewNotYet = (): Promise<never> => Promise.reject(new Error("web-app previews are not implemented yet (P1-11)"));
 
@@ -69,7 +72,7 @@ export const webApp: Profile<WebAppConfig, WebAppDetection> = {
     // `.env.example`, which the owner adds. Globs have no negation, so `.env.ts` is refused too: a name that odd can
     // wait for the owner. `?` catches editor backups (`.env~`); globs can't spell `~`. A trailing `/**` also matches the
     // name itself, so each covers a file or a directory.
-    immutable: ["**/.env/**", "**/.env.*/**", "**/.env-*/**", "**/.env_*/**", "**/.env?/**", "**/.envrc/**", "**/.envrc.*/**", "**/.envrc?/**"],
+    immutable: [...ENV_FILE_GLOBS],
     checks: [dependencyChange, visualBaseline],
   },
 };

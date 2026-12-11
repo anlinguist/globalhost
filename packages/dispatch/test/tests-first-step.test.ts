@@ -456,6 +456,11 @@ describe("commandEnv", () => {
     expect(env).toEqual({ CI: "true", PATH: "/product-node/bin:/usr/bin", HOME: "/home/runner", NEXT_PUBLIC_X: "1" });
   });
 
+  it("doesn't let a profile's extra env replace PATH, HOME or CI", () => {
+    const env = commandEnv({ PATH: "/usr/bin", HOME: "/home/runner" }, { PATH: "/evil", HOME: "/evil", CI: "false", APP_FAKE: "1" });
+    expect(env).toEqual({ CI: "true", PATH: "/usr/bin", HOME: "/home/runner", APP_FAKE: "1" });
+  });
+
   it("puts the profile's bin directories first on PATH", () => {
     expect(commandEnv({ PATH: "/usr/bin" }, {}, ["/w/node_modules/.bin"]).PATH).toBe("/w/node_modules/.bin:/usr/bin");
   });
