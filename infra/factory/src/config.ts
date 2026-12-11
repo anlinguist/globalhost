@@ -448,7 +448,7 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
       if (`${p.product}-${part}-preview`.length > 37) throw new Error(`previews: ${p.product}-${part}-preview is longer than 37 characters`);
     }
   }
-  if (config.previews.length > 0 && config.previewActorIds.length === 0) {
+  if ((config.previews.length > 0 || config.workerPreviews.length > 0) && config.previewActorIds.length === 0) {
     throw new Error("previews need previewActorIds (the owner and the factory bot)");
   }
   if (config.previewSharing !== "off") {

@@ -67,14 +67,14 @@ export function wranglerRunner(bin: string, path: string, home: string): WorkerD
   };
 }
 
-export async function pinnedWrangler(env: Env): Promise<WorkerDeployDeps["wrangler"]> {
+export async function pinnedWrangler(env: Env, step = "worker-release-deploy"): Promise<WorkerDeployDeps["wrangler"]> {
   const actionPath = env.GITHUB_ACTION_PATH ?? "";
-  if (actionPath === "") throw new Error("worker-release-deploy: GITHUB_ACTION_PATH isn't set");
+  if (actionPath === "") throw new Error(`${step}: GITHUB_ACTION_PATH isn't set`);
   const factoryRoot = resolve(actionPath, "../..");
   try {
     await exec("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--filter", WRANGLER_PIN_PACKAGE], { cwd: factoryRoot, timeout: WRANGLER_TIMEOUT_MS });
   } catch {
-    throw new Error("worker-release-deploy: installing the pinned Wrangler failed");
+    throw new Error(`${step}: installing the pinned Wrangler failed`);
   }
   const bin = join(factoryRoot, "packages", "wrangler-pin", "node_modules", "wrangler", "bin", "wrangler.js");
   const home = mkdtempSync(join(tmpdir(), "globalhost-wrangler-home-"));
