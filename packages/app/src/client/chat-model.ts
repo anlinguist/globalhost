@@ -192,7 +192,42 @@ export function toolLine(name: string, state: "running" | "done" | "failed"): st
   const noun = TOOL_NOUN[name];
   if (name === "ship" || name === "share_preview") return state === "running" ? `Asking for ${noun}` : state === "done" ? `Asked for ${noun}` : `Couldn't get ${noun}`;
   if (noun) return state === "running" ? `Checking ${noun}` : state === "done" ? `Checked ${noun}` : `Couldn't check ${noun}`;
-  return state === "running" ? `Running ${name}` : state === "done" ? `Ran ${name}` : `${name}: refused or failed`;
+  return state === "running" ? `Running ${name}` : state === "done" ? `Ran ${name}` : `${name} didn't run or failed`;
+}
+
+/** How a run of one tool reads in a group's line ("read 6 files", "searched code 3×"); n is how many calls. */
+const GROUP_PHRASE: Record<string, (n: number) => string> = {
+  read_file: (n) => `read ${n} ${n === 1 ? "file" : "files"}`,
+  list_files: (n) => `listed ${n} ${n === 1 ? "folder" : "folders"}`,
+  search_code: (n) => `searched code ${n}×`,
+  item: (n) => `read ${n} ${n === 1 ? "item" : "items"}`,
+  inbox: (n) => (n === 1 ? "checked the inbox" : `checked the inbox ${n}×`),
+  products: (n) => (n === 1 ? "checked your products" : `checked your products ${n}×`),
+  status: (n) => (n === 1 ? "checked the factory's status" : `checked the factory's status ${n}×`),
+  memory_read: (n) => `read ${n} product ${n === 1 ? "summary" : "summaries"}`,
+};
+
+/**
+ * The one line a run of consecutive tool calls collapses to (ADR-0030 amendment 2026-12-11): what was done, by kind,
+ * in the order first seen ("Read 12 files · searched code 3×"), or "Ran 15 tools" past three kinds; failures counted
+ * on their own so they stay visible while the group is closed.
+ */
+export function toolGroupLine(calls: ReadonlyArray<{ name: string; state: "running" | "done" | "failed" }>): { text: string; failed: number; running: number } {
+  const counts = new Map<string, number>();
+  for (const c of calls) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
+  const parts = [...counts].map(([name, n]) => (GROUP_PHRASE[name] ?? ((k: number) => (k === 1 ? `ran ${name}` : `ran ${name} ${k}×`)))(n));
+  const said = parts.length > 3 ? `ran ${calls.length} tools` : parts.join(" · ");
+  return { text: said.charAt(0).toUpperCase() + said.slice(1), failed: calls.filter((c) => c.state === "failed").length, running: calls.filter((c) => c.state === "running").length };
+}
+
+/**
+ * The issue a successful `file_idea` opened, read from the factory's own answer ("Opened issue owner/repo#12 (…)"),
+ * checked against the MCP server's repo and number patterns; anything else is null (no buttons).
+ */
+export function filedIssueOf(text: string): { repo: string; number: number } | null {
+  const m = /^Opened issue ([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,9})[ .(]/.exec(text);
+  if (!m || m[1]!.split("/")[1]!.startsWith(".") || m[1]!.includes("..")) return null;
+  return { repo: m[1]!, number: Number(m[2]) };
 }
 
 /** Characters that don't show, or reorder or fake what shows: controls, format (incl. bidi and zero-width), separators. */

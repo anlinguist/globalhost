@@ -33,6 +33,8 @@ import {
   suggestionOf,
   shotUrl,
   takeFrames,
+  filedIssueOf,
+  toolGroupLine,
   toolLine,
   type AttachmentMeta,
   type ChatEvent,
@@ -247,19 +249,59 @@ function showError(code: string): void {
   append(box);
 }
 
-/** A tool's quiet line: closed by default, opens to its result. */
+/** A tool's quiet line: closed by default, opens to its result. Consecutive ones share a group (toolGroupLine). */
 function toolBox(call: string, name: string): { box: HTMLDetailsElement; label: HTMLElement } {
   const have = toolLines.get(call);
   if (have) return have;
   const box = el("details", "chat-tool running");
+  box.dataset.tool = name;
+  box.dataset.state = "running";
   const summary = el("summary");
   const label = el("span", "chat-tool-label", toolLine(name, "running"));
   summary.append(label);
   box.append(summary);
   const made = { box, label };
   toolLines.set(call, made);
-  append(box);
+  // Right after another tool line (nothing of Ghost's or the owner's between), it joins that line's group.
+  let prev = thread.lastElementChild;
+  if (prev === working) prev = prev.previousElementSibling;
+  if (prev instanceof HTMLDetailsElement && prev.classList.contains("chat-tools")) {
+    prev.querySelector(".chat-tools-list")!.append(box);
+    refreshGroup(prev);
+    if (stick) toBottom(true);
+  } else if (prev instanceof HTMLDetailsElement && prev.classList.contains("chat-tool")) {
+    const group = el("details", "chat-tool chat-tools");
+    const head = el("summary");
+    head.append(el("span", "chat-tool-label"));
+    const list = el("div", "chat-tools-list");
+    group.append(head, list);
+    prev.replaceWith(group);
+    list.append(prev, box);
+    refreshGroup(group);
+    if (stick) toBottom(true);
+  } else append(box);
   return made;
+}
+
+/** Redraws a group's one line from its calls: what ran, and how many failed (visible while it's closed). */
+function refreshGroup(group: Element): void {
+  const rows = [...group.querySelectorAll<HTMLElement>(".chat-tools-list > .chat-tool")];
+  const line = toolGroupLine(rows.map((r) => ({ name: r.dataset.tool ?? "tool", state: (r.dataset.state as "running" | "done" | "failed" | undefined) ?? "done" })));
+  const label = group.querySelector(":scope > summary > .chat-tool-label");
+  if (!label) return;
+  label.replaceChildren(document.createTextNode(line.text));
+  if (line.failed) label.append(el("span", "chat-tools-failed", ` · ${line.failed} failed`));
+  group.classList.toggle("busy", line.running > 0);
+}
+
+/** Marks a tool's line done or failed, and its group's line with it. */
+function settleTool(box: HTMLDetailsElement, label: HTMLElement, name: string, failed: boolean): void {
+  box.classList.remove("running");
+  box.classList.toggle("failed", failed);
+  box.dataset.state = failed ? "failed" : "done";
+  label.textContent = toolLine(name, failed ? "failed" : "done");
+  const group = box.parentElement?.closest(".chat-tools");
+  if (group) refreshGroup(group);
 }
 
 function warningNote(text: string): HTMLElement {
@@ -373,10 +415,43 @@ function memoryCard(e: Extract<ChatEvent, { type: "memory" }>, live = true): HTM
   return card;
 }
 
+let planIdea: ((repo: string, number: number) => void) | null = null;
+
+/** What "Plan it" under a filed idea runs: the app's own plan action, with its confirm sheet (app.ts). */
+export function onPlanIdea(f: (repo: string, number: number) => void): void {
+  planIdea = f;
+}
+
+/**
+ * Under a filed idea: plan it (the owner confirms on the app's own sheet), or open the issue's Details sheet (which links
+ * to GitHub). No link is made here: the chat's only anchor stays the ship-page button.
+ */
+function filedCard(issue: { repo: string; number: number }): HTMLElement {
+  const box = el("div", "chat-filed");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", `${issue.repo}#${issue.number}`);
+  box.append(button("Plan it", () => planIdea?.(issue.repo, issue.number)), button("Open issue", () => openDetails?.(issue.repo, issue.number), "btn quiet"));
+  return box;
+}
+
+const conversationListeners: Array<(id: string | undefined) => void> = [];
+
+/** Called when the conversation showing changes: it got its id, another opened, or a new chat started. */
+export function onConversation(listener: (id: string | undefined) => void): void {
+  conversationListeners.push(listener);
+}
+
+function tellConversation(): void {
+  for (const l of conversationListeners) l(conversation);
+}
+
 function handle(e: ChatEvent, live = true): void {
   switch (e.type) {
     case "conversation":
-      conversation = e.id;
+      if (conversation !== e.id) {
+        conversation = e.id;
+        tellConversation();
+      }
       return;
     case "text":
       // The markdown subset, never links: what the model writes may echo other people's words (ADR-0024 §6). Links come
@@ -387,15 +462,16 @@ function handle(e: ChatEvent, live = true): void {
       return;
     case "tool_result": {
       const { box, label } = toolBox(e.call, e.name);
-      box.classList.remove("running");
-      box.classList.toggle("failed", e.isError);
-      label.textContent = toolLine(e.name, e.isError ? "failed" : "done");
-      // Inside its labelled box: a tool's output holds other people's words.
-      box.append(asNode(toolResult(mdoc, e.name, e.text)));
+      settleTool(box, label, e.name, e.isError);
+      // Inside its labelled box: a tool's output holds other people's words. A refusal's reason is its text.
+      box.append(asNode(toolResult(mdoc, e.name, e.text, e.isError)));
       const kind = e.isError ? null : confirmKindOf(e.name);
       const link = kind ? findConfirmLink(e.text, kind) : null;
       // A saved ship link may be stale: only a live answer gets the button.
       if (kind && link && live) append(handoffCard(kind, link.url));
+      // An idea just filed: offer to plan it, through the app's own confirmed write (never on Ghost's say-so).
+      const filed = live && !e.isError && e.name === "file_idea" ? filedIssueOf(e.text) : null;
+      if (filed) append(filedCard(filed), false);
       return;
     }
     case "confirm":
@@ -528,7 +604,7 @@ export function setHome(draw: () => Node): void {
 /** Redraws the empty chat (the project or its data changed). Nothing happens once a conversation has started. */
 export function refreshHome(): void {
   const shown = thread.querySelector(".chat-empty");
-  if (shown && conversation === undefined && !brief) shown.replaceWith(emptyState());
+  if (shown && !shown.classList.contains("chat-missing") && conversation === undefined && !brief) shown.replaceWith(emptyState());
 }
 
 /** The project a new conversation is tied to; null for "All products". */
@@ -801,6 +877,7 @@ export function newChat(): void {
   thread.replaceChildren(emptyState());
   refreshComposer();
   composer.input.focus({ preventScroll: true });
+  tellConversation();
 }
 
 /** Opens a saved conversation to read or continue. Resolves false if it couldn't be loaded (the screen says why). */
@@ -821,7 +898,29 @@ export async function openConversation(id: string): Promise<"ok" | "gone" | "bus
   turnStart = true;
   refreshComposer();
   toBottom(false);
+  tellConversation();
   return "ok";
+}
+
+/**
+ * Opens the conversation a link names (`#/chat/<id>`, already checked against the id pattern). One that isn't saved
+ * shows a plain "not found" with a way to start a new chat; nothing from the link is drawn.
+ */
+export async function openLinked(id: string): Promise<"ok" | "gone" | "busy" | "failed"> {
+  const r = await openConversation(id);
+  if (r === "gone" || r === "failed") {
+    clear();
+    const box = el("div", "chat-empty chat-missing");
+    box.append(
+      mark(40),
+      el("h2", "chat-empty-title", r === "gone" ? "Chat not found" : "Couldn't open this chat"),
+      el("p", "chat-empty-note", r === "gone" ? "It may have been deleted, or the link is wrong." : "Check your connection and try again."),
+      button("Start a new chat", () => newChat(), "btn quiet"),
+    );
+    thread.replaceChildren(box);
+    refreshComposer();
+  }
+  return r;
 }
 
 // ---- the screen ------------------------------------------------------------------------------------------------------

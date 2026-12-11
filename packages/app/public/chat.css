@@ -76,20 +76,23 @@ html.chat-mode main.screen {
 
 /* ---- tool activity: one quiet line, opens to the labelled result ---- */
 .chat-tool { font-size: 0.88em; color: var(--muted); }
-.chat-tool summary {
+.chat-tool > summary {
   display: inline-flex; align-items: center; gap: 7px; min-height: 32px; cursor: pointer; list-style: none;
   border-radius: 6px;
 }
-.chat-tool summary::-webkit-details-marker { display: none; }
-.chat-tool summary::before {
+.chat-tool > summary::-webkit-details-marker { display: none; }
+.chat-tool > summary::before {
   content: ""; width: 6px; height: 6px; margin: 0 2px 0 1px; border: solid var(--faint); border-width: 0 1.6px 1.6px 0;
   transform: rotate(-45deg); transition: transform 0.15s ease;
 }
-.chat-tool[open] summary::before { transform: rotate(45deg); }
-.chat-tool.running summary { cursor: default; pointer-events: none; }
-.chat-tool.running summary::before { visibility: hidden; }
-.chat-tool.running .chat-tool-label { animation: breathe 1.4s ease-in-out infinite; }
-.chat-tool.failed .chat-tool-label { color: var(--warn); }
+.chat-tool[open] > summary::before { transform: rotate(45deg); }
+.chat-tool.running > summary { cursor: default; pointer-events: none; }
+.chat-tool.running > summary::before { visibility: hidden; }
+.chat-tool.running > summary .chat-tool-label, .chat-tools.busy > summary .chat-tool-label { animation: breathe 1.4s ease-in-out infinite; }
+.chat-tool.failed > summary .chat-tool-label, .chat-tools-failed { color: var(--warn); }
+/* A run of tool calls: one line, open to each call's own line (indented, no rule). */
+.chat-tools-list { display: grid; padding-left: 14px; }
+.chat-tools-list > .chat-tool { font-size: 1em; }
 .chat-result {
   margin: 4px 0 2px; padding: 10px 12px; border-radius: 12px; background: var(--press); color: var(--text);
   max-height: 55vh; overflow: auto; overflow-wrap: anywhere;
@@ -251,6 +254,9 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .chat-subject-more { flex: none; color: var(--accent-text); font-weight: 600; }
 .chat-subject-chip .icon { flex: none; color: var(--accent-text); }
 .chat-brief-actions { display: grid; gap: 10px; margin-top: 2px; }
+/* Under an idea Ghost filed: plan it, or open it on GitHub. */
+.chat-filed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.chat-filed .btn { min-height: 46px; padding-inline: 12px; }
 .chat-brief-actions > .btn.primary, .chat-suggested .btn { width: 100%; min-height: 50px; font-size: 17px; }
 .chat-suggested { display: grid; gap: 7px; }
 .chat-suggested-label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; font-weight: 600; color: var(--accent-text); }
@@ -285,6 +291,6 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .viewer-nav { position: sticky; bottom: 0; padding: 10px 0 2px; background: var(--ground); }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-dots span, .chat-tool.running .chat-tool-label { animation: none; opacity: 1; }
+  .chat-dots span, .chat-tool .chat-tool-label { animation: none; opacity: 1; }
   .chat-tool summary::before, .chat-send, .att-bar { transition: none; }
 }
