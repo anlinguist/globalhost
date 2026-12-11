@@ -9,7 +9,6 @@
 //   - A write appears as a card with exactly what will happen, the action and every argument; nothing happens until
 //     Confirm. A ship or share then opens the ship page, where the passkey confirms it, as everywhere else in the app.
 //   - A preference Ghost wants to remember appears as a before/after list to keep or discard.
-//   - Suggested prompts only fill the composer. Nothing is sent without the owner pressing Send.
 //   - Conversations are saved by the backend: the Chats sheet (app.ts) lists them; one opens here to read or continue.
 //     A saved card is history, without buttons: a pending action doesn't survive in the backend, so a saved
 //     confirmation shows as expired (guest emails in it come back masked), and a saved ship link never becomes a button.
@@ -30,7 +29,6 @@ import {
   nearBottom,
   pendingConfirmOf,
   serialRunner,
-  SUGGESTIONS,
   suggestionOf,
   shotUrl,
   takeFrames,
@@ -512,14 +510,6 @@ function emptyState(): HTMLElement {
     el("h2", "chat-empty-title", "Ask about your products"),
     el("p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."),
   );
-  const list = el("ul", "chat-suggest");
-  list.setAttribute("aria-label", "Suggestions");
-  for (const s of SUGGESTIONS) {
-    const li = el("li");
-    li.append(button(s, () => fillComposer(s), "chat-suggestion"));
-    list.append(li);
-  }
-  box.append(list);
   return box;
 }
 

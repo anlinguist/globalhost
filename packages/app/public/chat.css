@@ -108,7 +108,7 @@ html.chat-mode main.screen {
 .chat-card-lead { font-size: 17px; font-weight: 600; letter-spacing: -0.005em; }
 .chat-confirm { box-shadow: 0 0 0 1.5px var(--primary); }
 .chat-confirm.answered { box-shadow: 0 0 0 0.5px var(--line); }
-.chat-warning { margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--warn) 12%, var(--surface)); color: var(--text); font-size: 15px; line-height: 1.45; }
+.chat-warning { margin: 0; color: var(--text); font-size: 15px; line-height: 1.45; }
 .chat-warning strong { color: var(--warn); font-weight: 650; }
 .chat-args { display: grid; grid-template-columns: auto 1fr; margin: 0; font-size: 15px; }
 .chat-args dt, .chat-args dd { margin: 0; padding: 8px 0; border-top: 0.5px solid var(--line); }
@@ -143,13 +143,6 @@ html.chat-mode main.screen {
   margin: 10px 0 0; font-family: var(--display); font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.015em;
 }
 .chat-empty-note { margin: 0; max-width: 36ch; font-size: 15px; line-height: 1.45; color: var(--muted); }
-.chat-suggest { list-style: none; width: 100%; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
-.chat-suggestion {
-  display: flex; align-items: center; width: 100%; min-height: 48px; padding: 11px 16px; margin: 0;
-  border: 0.5px solid var(--line); border-radius: 16px; background: var(--surface); cursor: pointer; text-align: left;
-  font-size: 16px; color: var(--text);
-}
-.chat-suggestion:active { background: var(--sunk); }
 
 /* ---- the composer, docked above the keyboard and the home indicator ---- */
 .chat-dock { position: relative; flex: none; padding: 6px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--ground); }
@@ -184,7 +177,7 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .composer-add { background: none; color: var(--text); }
 .composer-add:active { background: var(--press); }
 .chat-send { background: var(--primary); color: var(--on-primary); transition: background-color 0.15s ease, color 0.15s ease; }
-.chat-send:disabled { background: var(--calm-bg); color: var(--faint); cursor: default; }
+.chat-send:disabled { background: var(--sunk); color: var(--faint); cursor: default; }
 .chat-send.stop { background: var(--text); color: var(--ground); }
 
 /* Attachments, inside the field above the text. */
@@ -201,7 +194,7 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .att-image .att-progress { background: rgb(255 255 255 / 0.55); }
 .att.uploading .att-thumb { opacity: 0.6; }
 .att.ready .att-progress, .att.failed .att-progress { display: none; }
-.att.failed { box-shadow: 0 0 0 1.5px var(--danger); border-radius: 14px; }
+.att.failed { box-shadow: 0 0 0 1.5px var(--warn); border-radius: 14px; }
 .att.failed .att-thumb { opacity: 0.45; }
 .att.failed .att-meta { color: var(--warn); }
 .att-retry {

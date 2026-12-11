@@ -2,7 +2,7 @@
 // it has no HTML sink, so passing means everything was built from text.
 import { describe, expect, it } from "vitest";
 import { argList, assistantText, toolResult } from "../src/client/chat-blocks.js";
-import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, revealInvisible, serialRunner, showArg, SUGGESTIONS, toolLine } from "../src/client/chat-model.js";
+import { argRows, canSend, errorAction, ERROR_TEXT, nearBottom, revealInvisible, serialRunner, showArg, toolLine } from "../src/client/chat-model.js";
 import { doc, type FakeElement } from "./fakedom.js";
 
 const HOSTILE = '<img src=x onerror=alert(1)> [click](javascript:alert(1)) https://evil.example/ <a href="https://evil.example">x</a>';
@@ -227,18 +227,12 @@ describe("presentation rules", () => {
     expect(canSend("", true, false, { ready: 2, uploading: 0, failed: 0 })).toBe(false);
     expect(canSend("", false, true, { ready: 2, uploading: 0, failed: 0 })).toBe(false);
   });
-
-  it("suggests a few short prompts", () => {
-    expect(SUGGESTIONS.length).toBeGreaterThanOrEqual(2);
-    expect(SUGGESTIONS.length).toBeLessThanOrEqual(3);
-  });
 });
 
 describe("the screen's source", () => {
-  it("suggestions only fill the composer: no send from a suggestion", async () => {
+  it("putting a message back only fills the composer: it never sends", async () => {
     const { readFile } = await import("node:fs/promises");
     const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/button\(s, \(\) => fillComposer\(s\), "chat-suggestion"\)/);
     const fill = src.slice(src.indexOf("function fillComposer"), src.indexOf("One stream at a time"));
     expect(fill.length).toBeGreaterThan(20);
     expect(fill).not.toMatch(/submit|stream|post\(/);
