@@ -7,7 +7,7 @@ export const LANGUAGES = ["python", "node", "none"] as const;
 export type Language = (typeof LANGUAGES)[number];
 
 /** HTTP server frameworks, per language. A direct dependency on one is what makes a part a service. */
-export const PYTHON_SERVERS = ["fastapi", "starlette", "flask", "django", "aiohttp", "litestar", "sanic", "quart", "uvicorn", "gunicorn", "hypercorn", "granian"] as const;
+export const PYTHON_SERVERS = ["fastapi", "starlette", "flask", "django", "aiohttp", "litestar", "sanic", "quart", "uvicorn", "gunicorn", "hypercorn", "granian", "mcp", "fastmcp"] as const;
 export const NODE_SERVERS = ["@nestjs/core", "express", "fastify", "hono", "koa", "@hapi/hapi", "restify", "polka"] as const;
 export type ServerFramework = (typeof PYTHON_SERVERS)[number] | (typeof NODE_SERVERS)[number] | "none";
 
@@ -28,6 +28,8 @@ export interface ServiceDetection extends Detection<ServiceConfig> {
   testScript?: string;
   typescript: boolean;
 }
+
+const NODE_LOCKFILES = ["pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb"];
 
 const MAX_CONFIDENCE = 0.97;
 const round = (n: number): number => Math.round(n * 100) / 100;
@@ -75,6 +77,8 @@ const DEP_TABLES: ReadonlyArray<readonly [string, RegExp]> = [
   ["project", /^dependencies$/],
   ["project.optional-dependencies", /^.+$/],
   ["dependency-groups", /^.+$/],
+  // The older uv layout, still read by uv as the dev group.
+  ["tool.uv", /^dev-dependencies$/],
 ];
 
 /**
@@ -166,6 +170,8 @@ async function detectNodeService(repo: RepoSnapshot, path: string): Promise<Serv
   const at = (f: string) => join(path, f);
   // Package manager, scripts, TypeScript and any web framework come from web-app's detection of the same directory.
   const web = await detectWebApp(repo, path);
+  // web-app assumes npm without a lockfile; a service install is from a lockfile or the owner's command, never a guess.
+  const lockfile = selfAndParents(path).some((d) => NODE_LOCKFILES.some((f) => repo.files.includes(join(d, f))));
   const evidence: string[] = [];
   let deps = new Set<string>();
   let start = false;
@@ -194,6 +200,7 @@ async function detectNodeService(repo: RepoSnapshot, path: string): Promise<Serv
       evidence.push(`${at("Dockerfile")} present`);
     }
   } else evidence.push("no HTTP server framework dependency found");
+  if (!lockfile) evidence.push("no Node lockfile; set config.install and the other commands");
   // A frontend framework means web-app's part (a custom server for one is still a web app).
   if (web.framework !== "none") {
     confidence -= 0.5;
@@ -205,7 +212,7 @@ async function detectNodeService(repo: RepoSnapshot, path: string): Promise<Serv
     suggestedConfig: serviceConfigSchema.parse({}),
     language: "node",
     framework,
-    packageManager: web.packageManager,
+    packageManager: lockfile ? web.packageManager : "none",
     pythonTools: noTools(),
     scripts: web.scripts,
     ...(web.testScript === undefined ? {} : { testScript: web.testScript }),

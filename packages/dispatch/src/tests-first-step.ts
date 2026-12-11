@@ -211,7 +211,7 @@ export function runShell(command: string, opts: RunCommandOptions): Promise<Comm
 
 /**
  * The commands' environment: no GitHub, runner or factory variables, only what a test run needs. `binDirs` (absolute)
- * go first on PATH.
+ * go first on PATH. The profile's `extra` goes first, so it can't replace PATH or the other variables set here.
  */
 export function commandEnv(env: Env, extra: Record<string, string> = {}, binDirs: readonly string[] = []): Record<string, string> {
   const out: Record<string, string> = { CI: "true" };
@@ -221,7 +221,7 @@ export function commandEnv(env: Env, extra: Record<string, string> = {}, binDirs
     const value = env[key];
     if (value) out[key] = value;
   }
-  return { ...out, ...extra };
+  return { ...extra, ...out };
 }
 
 const minutes = (name: string, raw: string | undefined, fallback: number, max: number): number => {

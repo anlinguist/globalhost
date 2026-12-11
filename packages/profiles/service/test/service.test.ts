@@ -5,6 +5,7 @@ import { detectWebApp } from "@globalhost/profile-web-app";
 import { describe, expect, it } from "vitest";
 import {
   declaresPythonDep,
+  NO_LOCKFILE,
   detectService,
   service,
   serviceConfigSchema,
@@ -138,6 +139,29 @@ describe("detect: Python uv service", () => {
     expect(declaresPythonDep('[dependency-groups]\nlint = [\n  "ruff",\n]\n', "ruff")).toBe(true);
   });
 
+  it("reads pytest from the older [tool.uv] dev-dependencies, so tests run", async () => {
+    const py = '[project]\ndependencies = ["fastapi"]\n\n[tool.uv]\ndev-dependencies = [\n  "pytest>=8",\n]\n';
+    const d = await detectService(repo({ "pyproject.toml": py, "uv.lock": "" }), ".");
+    expect(d.pythonTools.pytest).toBe(true);
+    expect(verifySteps(part(d)).map((s) => s.id)).toEqual(["install", "test"]);
+    expect(serviceTestsFirst(part(d))?.test).toBe("uv run --locked pytest");
+    expect(declaresPythonDep('[tool.uv]\nother = ["pytest"]\n', "pytest")).toBe(false);
+  });
+
+  it("counts an MCP server SDK (mcp, fastmcp) as a server framework", async () => {
+    for (const dep of ["mcp[cli]>=1.2", "fastmcp"]) {
+      const d = await detectService(repo({ "pyproject.toml": `[project]\ndependencies = ["${dep}"]\n`, "uv.lock": "" }), ".");
+      expect(d.confidence).toBeGreaterThanOrEqual(0.8);
+    }
+  });
+
+  it("without uv.lock, install fails closed with a reason and tests-first is skipped", async () => {
+    const d = await detectService(repo({ "pyproject.toml": RABBIT_PYPROJECT }), ".");
+    expect(verifySteps(part(d))[0]!.run).toBe(NO_LOCKFILE);
+    expect(serviceTestsFirst(part(d))).toBeUndefined();
+    expect(serviceTestsFirst(part(d, { install: "uv sync" }))?.install).toBe("uv sync");
+  });
+
   it("ignores an oversized pyproject.toml", async () => {
     const d = await detectService(repo({ "pyproject.toml": `[project]\ndependencies = ["fastapi"]\n${" ".repeat(MAX_MANIFEST_CHARS)}`, "uv.lock": "" }), ".");
     expect(d.language).toBe("none");
@@ -157,6 +181,15 @@ describe("detect: Node service", () => {
       ["build", "npm run build"],
       ["test", "npm run test"],
     ]);
+  });
+
+  it("Express without a lockfile doesn't guess npm ci: install fails closed, guidance says the owner sets commands", async () => {
+    const d = await detectService(repo({ "package.json": { scripts: { test: "jest" }, dependencies: { express: "4" } } }), ".");
+    expect(d.packageManager).toBe("none");
+    expect(verifySteps(part(d)).map((s) => [s.id, s.run])).toEqual([["install", NO_LOCKFILE]]);
+    expect(serviceTestsFirst(part(d))).toBeUndefined();
+    expect(serviceGuidance(part(d))).toContain("with no lockfile (the owner sets the commands in factory.yaml");
+    expect(serviceGuidance(part(d))).not.toContain("npm ci");
   });
 
   it("Express with bun in a subdirectory, plus Bun in the toolchain", async () => {
@@ -295,5 +328,17 @@ describe("profile object", () => {
     expect(serviceConfigSchema.safeParse({ port: 8080 }).success).toBe(false);
     expect(serviceConfigSchema.safeParse({ test: "pytest\nrm -rf /" }).success).toBe(false);
     expect(serviceConfigSchema.safeParse({ env: { "bad-name": "1" } }).success).toBe(false);
+  });
+
+  it.each(["PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "UV_INDEX_URL", "UV_NO_SYNC", "NPM_CONFIG_REGISTRY", "npm_config_registry", "HOME"])(
+    "rejects env %s, which changes how commands or tools load",
+    (name) => {
+      const r = serviceConfigSchema.safeParse({ env: { [name]: "x" } });
+      expect(r.success).toBe(false);
+    },
+  );
+
+  it("accepts ordinary env names that only look similar", () => {
+    expect(serviceConfigSchema.safeParse({ env: { RABBIT_FAKE_GARMIN: "1", MY_PATH_PREFIX: "/x", APP_UV: "1" } }).success).toBe(true);
   });
 });

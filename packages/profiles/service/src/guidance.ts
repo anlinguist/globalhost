@@ -19,7 +19,7 @@ export function serviceGuidance(part: PartCtx<ServiceConfig, ServiceDetection>):
   const { config, detection } = part;
   const where = part.path === "." ? "the repo root" : `\`${part.path}/\``;
   const framework = detection.framework === "none" ? "" : ` (${detection.framework})`;
-  const using = detection.packageManager === "none" ? "with no lockfile (the owner sets the commands in factory.yaml)" : `using ${detection.packageManager}`;
+  const using = detection.packageManager === "none" ? "with no lockfile (the owner sets the commands in factory.yaml; until then install fails, and that is expected)" : `using ${detection.packageManager}`;
   const lines = [
     `## Part \`${part.name}\` (service)`,
     "",

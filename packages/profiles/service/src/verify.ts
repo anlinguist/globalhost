@@ -18,9 +18,14 @@ const uvRun = (cmd: string) => `uv run --locked ${cmd}`;
 export function serviceInstall(part: Part): string {
   const { config, detection } = part;
   if (config.install !== undefined) return config.install;
-  if (detection.language === "python") return UV_INSTALL;
-  return detection.packageManager === "uv" || detection.packageManager === "none" ? INSTALL_COMMANDS.npm : INSTALL_COMMANDS[detection.packageManager];
+  const pm = detection.packageManager;
+  if (pm === "none") return NO_LOCKFILE;
+  if (detection.language === "python" || pm === "uv") return UV_INSTALL;
+  return INSTALL_COMMANDS[pm];
 }
+
+/** The install without a lockfile or an owner's command: fails, saying why, rather than guessing. */
+export const NO_LOCKFILE = "echo 'no lockfile: the owner sets config.install in factory.yaml' >&2; exit 1";
 
 /** The test command: the owner's override, else pytest through uv, else the Node `test` script. */
 export function serviceTest(part: Part): string | undefined {
@@ -96,6 +101,7 @@ export const PYTHON_RUNNER_GLOBS = [
 export function serviceTestsFirst(part: Part): TestsFirstSpec | undefined {
   const { config, detection } = part;
   const install = serviceInstall(part);
+  if (install === NO_LOCKFILE) return undefined;
   const build = verifySteps(part).find((s) => s.id === "build")?.run;
   const env = Object.keys(config.env).length > 0 ? { env: { ...config.env } } : {};
   const pinned = (cmds: string[]) => [...WEB_APP_RUNNER_GLOBS, ...PYTHON_RUNNER_GLOBS, ...cmds.flatMap((c) => scriptFiles(part.path, c))];

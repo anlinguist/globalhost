@@ -8,7 +8,7 @@ import { detectService, type ServiceDetection } from "./detect.js";
 import { serviceGuidance } from "./guidance.js";
 import { serviceTestsFirst, verifySteps } from "./verify.js";
 
-export { serviceConfigSchema, type ServiceConfig } from "./config.js";
+export { DENIED_ENV, serviceConfigSchema, type ServiceConfig } from "./config.js";
 export {
   declaresPythonDep,
   detectService,
@@ -22,7 +22,7 @@ export {
   type ServiceDetection,
 } from "./detect.js";
 export { serviceGuidance } from "./guidance.js";
-export { PYTHON_RUNNER_GLOBS, PYTHON_TEST_GLOBS, serviceInstall, serviceTest, serviceTestsFirst, UV_INSTALL, VERIFY_STEP_IDS, verifySteps } from "./verify.js";
+export { NO_LOCKFILE, PYTHON_RUNNER_GLOBS, PYTHON_TEST_GLOBS, serviceInstall, serviceTest, serviceTestsFirst, UV_INSTALL, VERIFY_STEP_IDS, verifySteps } from "./verify.js";
 
 /**
  * Package registries only, as for web-app (ADR-0011 `limited` networking): `allow_package_managers` already covers
