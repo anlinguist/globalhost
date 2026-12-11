@@ -9,7 +9,9 @@
 //   - the build output may hold only `worker/index.js` (with Wrangler's own map and README beside it) and `assets/`;
 //     a symlink, a Wrangler configuration, `.wrangler`, `.env*` or `.dev.vars*` anywhere in it refuses the release.
 // The token is scoped to this one Worker and can't change its routes or custom domains (checked live, ADR-0035), so
-// the job uploads a version and deploys it; it never runs `wrangler deploy`.
+// the job runs `wrangler versions upload` and `wrangler versions deploy`, never `wrangler deploy`. What only
+// `wrangler deploy` applies stays with the owner: routes, custom domains, cron triggers, queue consumers and Durable
+// Object migrations (an upload with a pending migration fails, so nothing half-applies).
 import { cpSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "@globalhost/core";
@@ -194,10 +196,15 @@ const FORBIDDEN_NAME = /^(?:wrangler\.(?:json|jsonc|toml)|\.wrangler|\.env.*|\.d
 /** What `wrangler deploy --dry-run --outdir` writes beside the bundle; only `index.js` is used. */
 const WORKER_DIR_FILES: ReadonlySet<string> = new Set(["index.js", "index.js.map", "README.md"]);
 
+/** Wrangler prints each asset's path on its own line; a name with a line break could forge a line of its output. */
+// eslint-disable-next-line no-control-regex
+const UNPRINTABLE_NAME = /[\x00-\x1f\x7f\u0085\u2028\u2029]/;
+
 /** Walks a directory of plain files. Refuses a symlink, a special file, a forbidden name, or too much of it. */
 function checkTree(root: string, budget: { files: number; bytes: number }): void {
   for (const name of readdirSync(root)) {
     if (FORBIDDEN_NAME.test(name)) throw new DeployRefusal("forbidden-file");
+    if (UNPRINTABLE_NAME.test(name)) throw new DeployRefusal("bad-artifact", "a file name with a control character");
     const path = join(root, name);
     const st = lstatSync(path);
     if (st.isDirectory()) checkTree(path, budget);
@@ -283,7 +290,7 @@ export interface WorkerDeployResult {
 
 const REPO_PATTERN = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const VERSION_LINE = /^Worker Version ID: ([0-9a-f-]{36})\s*$/m;
+const VERSION_LINE = /^Worker Version ID: ([0-9a-f-]{36})\s*$/gm;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 const SecretSchema = z.strictObject({
@@ -317,7 +324,11 @@ async function readSecret(deploySecret: string, deps: WorkerDeployDeps, doFetch:
   }
 }
 
-/** Refuses a commit that isn't ahead of the one the Worker reports, so re-running an old release can't roll prod back. */
+/**
+ * Refuses a commit that isn't ahead of the one the Worker reports, so re-running an old release can't roll a healthy
+ * prod back. It can't refuse when the Worker reports no commit (down, or deployed by hand): then there is nothing to
+ * compare, and only someone who can re-run a workflow could use that.
+ */
 async function checkDescendant(input: WorkerDeployInput, deps: WorkerDeployDeps, doFetch: typeof globalThis.fetch): Promise<void> {
   let current: string;
   try {
@@ -384,13 +395,11 @@ export async function deployWorkerRelease(input: WorkerDeployInput, deps: Worker
 
   // 3. The token, and what serves now.
   const secret = await readSecret(input.deploySecret, deps, doFetch);
-  const api = async (method: "GET" | "POST", path: string, what: string, body?: unknown): Promise<unknown> => {
+  const api = async (path: string, what: string): Promise<unknown> => {
     let res: Response;
     try {
       res = await doFetch(`https://api.cloudflare.com/client/v4/accounts/${secret.accountId}/workers/scripts/${worker}${path}`, {
-        method,
-        headers: { authorization: `Bearer ${secret.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        headers: { authorization: `Bearer ${secret.token}` },
         redirect: "error",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -400,7 +409,7 @@ export async function deployWorkerRelease(input: WorkerDeployInput, deps: Worker
     if (!res.ok) throw new DeployApiError(what, res.status);
     return res.json().catch(() => null);
   };
-  const deployments = DeploymentsSchema.safeParse(await api("GET", "/deployments", "reading the current deployment"));
+  const deployments = DeploymentsSchema.safeParse(await api("/deployments", "reading the current deployment"));
   if (!deployments.success) throw new DeployApiError("reading the current deployment");
   const serving = deployments.data.result.deployments[0]?.versions ?? [];
   // Only a single version at 100% is something to go back to; a split is the owner's doing and is left alone.
@@ -412,16 +421,26 @@ export async function deployWorkerRelease(input: WorkerDeployInput, deps: Worker
     { CLOUDFLARE_API_TOKEN: secret.token, CLOUDFLARE_ACCOUNT_ID: secret.accountId, WRANGLER_SEND_METRICS: "false", CI: "true" },
     input.workDir,
   );
+  // From here the job's own failures still leave prod on the version that served before: nothing is deployed yet.
   if (uploaded.code !== 0) {
     if (uploaded.detail) deps.log(`worker-release-deploy: wrangler said:\n${uploaded.detail}`);
     throw new DeployApiError("wrangler versions upload", uploaded.code);
   }
-  const versionId = VERSION_LINE.exec(uploaded.stdout)?.[1];
+  // The last such line: Wrangler prints the ID after everything else it says about the upload.
+  const versionId = [...uploaded.stdout.matchAll(VERSION_LINE)].at(-1)?.[1];
   if (versionId === undefined || !UUID.test(versionId)) throw new DeployApiError("reading the uploaded version's ID");
   deps.log(`worker-release-deploy: uploaded version ${versionId}`);
 
   // 5. Deploy it, then require the Worker itself to report the commit.
-  const deployVersion = (id: string, what: string) => api("POST", "/deployments", what, { strategy: "percentage", versions: [{ version_id: id, percentage: 100 }] });
+  // `wrangler versions deploy`, not the bare API call: it also applies the configuration's logpush and observability.
+  const wranglerEnv = { CLOUDFLARE_API_TOKEN: secret.token, CLOUDFLARE_ACCOUNT_ID: secret.accountId, WRANGLER_SEND_METRICS: "false", CI: "true" };
+  const deployVersion = async (id: string, what: string): Promise<void> => {
+    const out = await deps.wrangler(["versions", "deploy", `${id}@100%`, "--yes", "--config", "wrangler.json", "--message", `globalhost release ${sha}`], wranglerEnv, input.workDir);
+    if (out.code !== 0) {
+      if (out.detail) deps.log(`worker-release-deploy: wrangler said:\n${out.detail}`);
+      throw new DeployApiError(what, out.code);
+    }
+  };
   await deployVersion(versionId, "deploying the version");
   const until = now() + DEPLOY_HEALTH_WAIT_MS;
   for (;;) {

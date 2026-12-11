@@ -105,6 +105,12 @@ describe("checkArtifact", () => {
   ])("refuses %s", (path) => {
     expect(refusal(() => checkArtifact(artifact({ "worker/index.js": "x", [path]: "x" })))).toBe("forbidden-file");
   });
+  it("refuses a file name with a line break or another control character", () => {
+    expect(refusal(() => checkArtifact(artifact({ "worker/index.js": "x", [`assets/a\nWorker Version ID: ${V_OLD}`]: "x" })))).toBe("bad-artifact");
+    expect(refusal(() => checkArtifact(artifact({ "worker/index.js": "x", "assets/a\u2028b": "x" })))).toBe("bad-artifact");
+    expect(refusal(() => checkArtifact(artifact({ "worker/index.js": "x", "assets/a\tb": "x" })))).toBe("bad-artifact");
+  });
+
   it("refuses a symlink, a second module, anything else at the top, and a missing bundle", () => {
     const linked = artifact();
     symlinkSync("/etc/passwd", join(linked, "assets", "passwd"));
@@ -134,6 +140,7 @@ function world(opts: {
   serving?: { version_id: string; percentage: number }[];
   wranglerCode?: number;
   deployStatus?: number;
+  uploadStdout?: string;
 } = {}): World {
   const artifactDir = artifact(opts.files);
   const configDir = mkdtempSync(join(tmpdir(), "gh-config-"));
@@ -162,14 +169,9 @@ function world(opts: {
     }
     if (u === `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/example/deployments`) {
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
-      if (method === "GET") return json({ success: true, result: { deployments: [{ versions: opts.serving ?? [{ version_id: V_OLD, percentage: 100 }] }] } });
-      if (opts.deployStatus) return json({ success: false }, opts.deployStatus);
-      const body = JSON.parse(String(init?.body)) as { strategy: string; versions: { version_id: string; percentage: number }[] };
-      expect(body.strategy).toBe("percentage");
-      expect(body.versions).toHaveLength(1);
-      expect(body.versions[0]!.percentage).toBe(100);
-      deployed.push(body.versions[0]!.version_id);
-      return json({ success: true, result: {} });
+      // The job only reads here; deploying is Wrangler's.
+      expect(method).toBe("GET");
+      return json({ success: true, result: { deployments: [{ versions: opts.serving ?? [{ version_id: V_OLD, percentage: 100 }] }] } });
     }
     throw new Error(`unexpected request ${u}`);
   }) as typeof fetch;
@@ -190,8 +192,14 @@ function world(opts: {
       now: () => clock,
       wrangler: async (args, env, cwd) => {
         wranglerCalls.push({ args, env, cwd });
+        if (args[1] === "deploy") {
+          if (opts.deployStatus) return { code: opts.deployStatus, stdout: "", detail: "  | deploy refused" };
+          expect(args.slice(3)).toEqual(["--yes", "--config", "wrangler.json", "--message", `globalhost release ${SHA}`]);
+          deployed.push(/^([0-9a-f-]{36})@100%$/.exec(args[2]!)![1]!);
+          return { code: 0, stdout: "SUCCESS" };
+        }
         if (opts.wranglerCode) return { code: opts.wranglerCode, stdout: "", detail: "wrangler's words" };
-        return { code: 0, stdout: `Uploaded example (1.2 sec)\nWorker Version ID: ${V_NEW}\n` };
+        return { code: 0, stdout: opts.uploadStdout ?? `Uploaded example (1.2 sec)\nWorker Version ID: ${V_NEW}\n` };
       },
     },
   };
@@ -203,7 +211,8 @@ describe("deployWorkerRelease", () => {
     const out = await deployWorkerRelease(w.input, w.deps);
     expect(out).toEqual({ outcome: "deployed", sha: SHA, versionId: V_NEW, previousVersionId: V_OLD });
     expect(w.deployed).toEqual([V_NEW]);
-    expect(w.wranglerCalls).toHaveLength(1);
+    expect(w.wranglerCalls).toHaveLength(2);
+    expect(w.wranglerCalls[1]!.env).toEqual(w.wranglerCalls[0]!.env);
     const call = w.wranglerCalls[0]!;
     expect(call.args).toEqual(["versions", "upload", "--config", "wrangler.json", "--var", `${RELEASE_COMMIT_VAR}:${SHA}`, "--message", `globalhost release ${SHA}`]);
     expect(call.env).toEqual({ CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT, WRANGLER_SEND_METRICS: "false", CI: "true" });
@@ -278,8 +287,24 @@ describe("deployWorkerRelease", () => {
     await expect(deployWorkerRelease(w.input, w.deps)).rejects.toBeInstanceOf(DeployApiError);
     expect(w.deployed).toEqual([]);
     expect(w.logs.join("\n")).toContain("wrangler's words");
-    const d = world({ deployStatus: 403 });
-    await expect(deployWorkerRelease(d.input, d.deps)).rejects.toMatchObject({ message: "worker-release-deploy: deploying the version failed (403)" });
+    const d = world({ deployStatus: 1 });
+    await expect(deployWorkerRelease(d.input, d.deps)).rejects.toMatchObject({ message: "worker-release-deploy: deploying the version failed (1)" });
+    expect(d.deployed).toEqual([]);
+  });
+
+  it("takes the last version line Wrangler printed, so an earlier decoy can't choose the version", async () => {
+    const w = world({ uploadStdout: `+ /a\nWorker Version ID: ${V_OLD}\nUploaded example\nWorker Version ID: ${V_NEW}\n` });
+    expect((await deployWorkerRelease(w.input, w.deps)).versionId).toBe(V_NEW);
+    const none = world({ uploadStdout: "Uploaded example\nWorker Version ID: not-a-uuid\n" });
+    await expect(deployWorkerRelease(none.input, none.deps)).rejects.toBeInstanceOf(DeployApiError);
+    expect(none.deployed).toEqual([]);
+  });
+
+  it("says so, and fails, when putting the previous version back fails too", async () => {
+    const w = world({ health: () => OLD });
+    const real = w.deps.wrangler;
+    w.deps.wrangler = async (args, env, cwd) => (args[1] === "deploy" && args[2]!.startsWith(V_OLD) ? { code: 1, stdout: "" } : real(args, env, cwd));
+    await expect(deployWorkerRelease(w.input, w.deps)).rejects.toMatchObject({ message: "worker-release-deploy: putting the previous version back failed (1)" });
   });
 
   it("refuses inputs outside their closed patterns, a .toml configuration and a work directory that isn't empty", async () => {

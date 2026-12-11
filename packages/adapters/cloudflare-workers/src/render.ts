@@ -81,7 +81,8 @@ export function renderReleaseWorkflow(input: RenderInput): string {
 #   deploy   runs no product code. As ${product}-worker-release it reads the Worker's deploy token from Secret Manager,
 #            rebuilds the Wrangler configuration from this commit's ${config.wranglerConfig.slice(cut + 1)}, uploads a version of
 #            ${config.worker} with the pinned Wrangler and deploys it. The token is scoped to that one Worker and can't
-#            change its routes or custom domains. If the Worker doesn't report this commit, the previous version goes back.
+#            change its routes or custom domains. If the Worker doesn't report this commit, the version that served
+#            before is deployed again (when exactly one did) and the job fails.
 #   observe  waits for the Worker's /api/health to report the merged commit, then reports on the PR.
 # Repo variables (identifiers, not secrets): GLOBALHOST_WORKER_RELEASE_WIF_PROVIDER, GLOBALHOST_WORKER_RELEASE_SA,
 # GLOBALHOST_APP_SLUG. Restrict the \`${RELEASE_ENVIRONMENT}\` environment to the default branch.
@@ -138,7 +139,12 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
       - name: Bundle the Worker
         # The product's own Wrangler (a devDependency), with nothing to log in to: a dry run that writes one module.
         working-directory: ${partPath}
-        run: npx --no-install wrangler deploy --dry-run --config "${config.wranglerConfig}" --outdir "$RUNNER_TEMP/release/worker"${assetsLine}
+        run: |
+          npx --no-install wrangler deploy --dry-run --config "${config.wranglerConfig}" --outdir "$RUNNER_TEMP/release/worker"
+          # Wrangler names the bundle after the entry file; the deploy job takes exactly one module, worker/index.js.
+          cd "$RUNNER_TEMP/release/worker"
+          rm -f -- *.map README.md
+          for f in *.js; do [ "$f" = index.js ] || mv -- "$f" index.js; done${assetsLine}
       - uses: ${PINNED_ACTIONS.uploadArtifact}
         with:
           name: release
@@ -165,7 +171,7 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
       - uses: ${PINNED_ACTIONS.checkout}
         with:
           persist-credentials: false
-          sparse-checkout: ${configPath}
+          sparse-checkout: /${configPath}
           sparse-checkout-cone-mode: false
           path: source
       - uses: ${PINNED_ACTIONS.downloadArtifact}
@@ -181,11 +187,11 @@ ${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
           step: worker-release-deploy
         env:
           GITHUB_TOKEN: \${{ github.token }}
-          GLOBALHOST_WORKER: ${config.worker}
-          GLOBALHOST_WORKER_HEALTH_URL: ${config.healthUrl}
+          GLOBALHOST_WORKER: "${config.worker}"
+          GLOBALHOST_WORKER_HEALTH_URL: "${config.healthUrl}"
           GLOBALHOST_WORKER_CONFIG: \${{ github.workspace }}/source/${configPath}
           GLOBALHOST_WORKER_ARTIFACT: \${{ runner.temp }}/release
-          GLOBALHOST_WORKER_DEPLOY_SECRET: ${config.deploySecret}
+          GLOBALHOST_WORKER_DEPLOY_SECRET: "${config.deploySecret}"
 
   observe:
     needs: [verify, deploy]

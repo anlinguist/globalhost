@@ -23,7 +23,7 @@ describe("renderReleaseWorkflow", () => {
     expect(build).not.toContain("secrets.");
     const deploy = text.slice(text.indexOf("\n  deploy:\n"), text.indexOf("\n  observe:\n"));
     expect(deploy).toContain("environment: release");
-    expect(deploy).toContain("sparse-checkout: wrangler.jsonc");
+    expect(deploy).toContain("sparse-checkout: /wrangler.jsonc\n");
     expect(deploy).not.toMatch(/\n\s+run:/);
     expect(deploy).not.toContain("npm ");
     // No Cloudflare credential is a GitHub secret anywhere in the file.
@@ -35,7 +35,7 @@ describe("renderReleaseWorkflow", () => {
     const text = renderReleaseWorkflow({ ...SAMPLE, partPath: "./apps/web/", config: { ...SAMPLE.config, assets: undefined, wranglerConfig: "worker/wrangler.json", build: { scripts: ["build", "build:worker"] } } });
     expect(text).toContain("working-directory: apps/web\n");
     expect(text).toContain("          npm run build\n          npm run build:worker\n");
-    expect(text).toContain("sparse-checkout: apps/web/worker/wrangler.json\n");
+    expect(text).toContain("sparse-checkout: /apps/web/worker/wrangler.json\n");
     expect(text).toContain("GLOBALHOST_WORKER_CONFIG: ${{ github.workspace }}/source/apps/web/worker/wrangler.json\n");
     expect(text).not.toContain("Static assets");
   });

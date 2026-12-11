@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { workerReleaseDeployStep, type WorkerReleaseDeployDeps } from "../src/index.js";
+import { wranglerRunner, workerReleaseDeployStep, type WorkerReleaseDeployDeps } from "../src/index.js";
 
 const SHA = "a".repeat(40);
 const V_NEW = "11111111-1111-4111-8111-111111111111";
@@ -26,9 +26,7 @@ function setup(envPatch: Record<string, string | undefined> = {}, defaultBranch 
       return json({ payload: { data: Buffer.from(JSON.stringify({ accountId: "0123456789abcdef0123456789abcdef", token: "cfat_secretsecretsecretsecret1234" })).toString("base64") } });
     }
     if (u.endsWith("/workers/scripts/example/deployments")) {
-      if ((init?.method ?? "GET") === "GET") return json({ success: true, result: { deployments: [] } });
-      deployed.push(V_NEW);
-      return json({ success: true, result: {} });
+      return json({ success: true, result: { deployments: [] } });
     }
     throw new Error(`unexpected request ${u}`);
   }) as typeof fetch;
@@ -54,6 +52,7 @@ function setup(envPatch: Record<string, string | undefined> = {}, defaultBranch 
     sleep: async () => undefined,
     wrangler: async (args) => {
       wranglerCalls.push([...args]);
+      if (args[1] === "deploy") deployed.push(V_NEW);
       return { code: 0, stdout: `Worker Version ID: ${V_NEW}\n` };
     },
   };
@@ -64,7 +63,7 @@ describe("worker-release-deploy step", () => {
   it("deploys a push to the default branch", async () => {
     const s = setup();
     expect(await workerReleaseDeployStep(s.deps)).toEqual({ outcome: "deployed", sha: SHA, versionId: V_NEW });
-    expect(s.wranglerCalls).toHaveLength(1);
+    expect(s.wranglerCalls.map((a) => a.slice(0, 2).join(" "))).toEqual(["versions upload", "versions deploy"]);
     expect(s.logs.join("\n")).not.toContain("cfat_");
   });
 
@@ -86,5 +85,45 @@ describe("worker-release-deploy step", () => {
       await expect(workerReleaseDeployStep(s.deps)).rejects.toMatchObject({ name: "DeployRefusal", code: "bad-input" });
       expect(s.wranglerCalls).toEqual([]);
     }
+  });
+});
+
+describe("the Wrangler runner", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-wrangler-runner-"));
+  const bin = join(dir, "fake-wrangler.js");
+  writeFileSync(
+    bin,
+    `if (process.argv[2] === "fail") { console.log("::add-mask::x\\n+ /asset\\ntoken " + process.env.CLOUDFLARE_API_TOKEN); console.error("::error::boom \\u001b[31m" + process.env.CLOUDFLARE_ACCOUNT_ID); process.exit(3); }
+console.log(JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }));`,
+  );
+  const child = { CLOUDFLARE_API_TOKEN: "cfat_secretsecretsecretsecret1234", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", CI: "true" };
+
+  it("gives Wrangler PATH, HOME and the caller's variables, and nothing else from this process", async () => {
+    process.env.GLOBALHOST_TEST_LEAK = "leak";
+    process.env.GITHUB_TOKEN_TEST_LEAK = "ghs_leak";
+    try {
+      const out = await wranglerRunner(bin, process.env.PATH ?? "", dir)(["versions", "upload"], child, dir);
+      expect(out.code).toBe(0);
+      const seen = JSON.parse(out.stdout) as { env: Record<string, string>; args: string[] };
+      expect(seen.args).toEqual(["versions", "upload"]);
+      const allowed = new Set(["PATH", "HOME", ...Object.keys(child)]);
+      // macOS adds __CF_USER_TEXT_ENCODING to every process; nothing else may appear.
+      expect(Object.keys(seen.env).filter((k) => !allowed.has(k) && k !== "__CF_USER_TEXT_ENCODING")).toEqual([]);
+      expect(seen.env.HOME).toBe(dir);
+    } finally {
+      delete process.env.GLOBALHOST_TEST_LEAK;
+      delete process.env.GITHUB_TOKEN_TEST_LEAK;
+    }
+  });
+
+  it("returns a failure's output with the credentials removed and no line that starts a workflow command", async () => {
+    const out = await wranglerRunner(bin, process.env.PATH ?? "", dir)(["fail"], child, dir);
+    expect(out.code).toBe(3);
+    expect(out.stdout).toBe("");
+    expect(out.detail).not.toContain(child.CLOUDFLARE_API_TOKEN);
+    expect(out.detail).not.toContain(child.CLOUDFLARE_ACCOUNT_ID);
+    expect(out.detail).toContain("token [removed]");
+    expect(out.detail).not.toContain("\u001b");
+    for (const line of out.detail!.split("\n")) expect(line.startsWith("  | ")).toBe(true);
   });
 });

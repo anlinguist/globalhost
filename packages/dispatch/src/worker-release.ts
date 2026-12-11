@@ -41,6 +41,32 @@ const WRANGLER_TIMEOUT_MS = 10 * 60_000;
  * Installs the pinned Wrangler beside this action's factory checkout and returns a runner for it. The child gets PATH,
  * a throwaway HOME and what the caller passes: nothing else from this job's environment.
  */
+/**
+ * Runs one Wrangler binary with PATH, HOME and the caller's variables, and nothing else from this process. On a
+ * failure it returns the end of Wrangler's output for the run log: the caller's values are removed first, and every
+ * line is prefixed, so no line of it can be read as a workflow command.
+ */
+export function wranglerRunner(bin: string, path: string, home: string): WorkerDeployDeps["wrangler"] {
+  return async (args, childEnv, cwd) => {
+    try {
+      const { stdout } = await exec(process.execPath, [bin, ...args], { cwd, env: { PATH: path, HOME: home, ...childEnv }, timeout: WRANGLER_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+      return { code: 0, stdout };
+    } catch (e) {
+      const { code, stdout, stderr } = e as { code?: unknown; stdout?: unknown; stderr?: unknown };
+      let detail = `${typeof stdout === "string" ? stdout : ""}\n${typeof stderr === "string" ? stderr : ""}`;
+      for (const value of Object.values(childEnv)) if (value.length >= 6) detail = detail.split(value).join("[removed]");
+      detail = detail
+        .replace(/[^\x20-\x7e\n]/g, "?")
+        .trim()
+        .slice(-3000)
+        .split("\n")
+        .map((line) => `  | ${line}`)
+        .join("\n");
+      return { code: typeof code === "number" && code !== 0 ? code : 1, stdout: "", detail };
+    }
+  };
+}
+
 export async function pinnedWrangler(env: Env): Promise<WorkerDeployDeps["wrangler"]> {
   const actionPath = env.GITHUB_ACTION_PATH ?? "";
   if (actionPath === "") throw new Error("worker-release-deploy: GITHUB_ACTION_PATH isn't set");
@@ -52,23 +78,7 @@ export async function pinnedWrangler(env: Env): Promise<WorkerDeployDeps["wrangl
   }
   const bin = join(factoryRoot, "packages", "wrangler-pin", "node_modules", "wrangler", "bin", "wrangler.js");
   const home = mkdtempSync(join(tmpdir(), "globalhost-wrangler-home-"));
-  return async (args, childEnv, cwd) => {
-    try {
-      const { stdout } = await exec(process.execPath, [bin, ...args], {
-        cwd,
-        env: { PATH: env.PATH ?? "", HOME: home, ...childEnv },
-        timeout: WRANGLER_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      return { code: 0, stdout };
-    } catch (e) {
-      const { code, stdout, stderr } = e as { code?: unknown; stdout?: unknown; stderr?: unknown };
-      // Wrangler's own words, for the run log: the last lines, with every value this child was given removed.
-      let detail = `${typeof stdout === "string" ? stdout : ""}\n${typeof stderr === "string" ? stderr : ""}`.slice(-3000);
-      for (const value of Object.values(childEnv)) if (value.length >= 6) detail = detail.split(value).join("[removed]");
-      return { code: typeof code === "number" && code !== 0 ? code : 1, stdout: "", detail: detail.replace(/[^\x20-\x7e\n]/g, "?").trim() };
-    }
-  };
+  return wranglerRunner(bin, env.PATH ?? "", home);
 }
 
 export async function workerReleaseDeployStep(deps: WorkerReleaseDeployDeps): Promise<WorkerDeployResult> {

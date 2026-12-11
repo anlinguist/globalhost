@@ -32,7 +32,8 @@ On a push to the default branch: `verify` (the commit is an owner's PR merge), `
 
 - **build** has no identity and no secrets. It runs `npm ci`, the configured npm scripts, and the product's own
   Wrangler as a dry run (`wrangler deploy --dry-run --outdir`), which writes one bundled module. Wrangler must be a
-  devDependency of the product. The bundle and the assets directory are uploaded as the artifact.
+  devDependency of the product. The bundle (renamed `index.js`) and the assets directory are uploaded as the artifact.
+  A Worker that needs a second module (wasm, text) can't be released this way yet: the deploy job takes exactly one.
 - **deploy** runs in the `release` environment as `<product>-worker-release` and runs no product code. It checks out
   only the Wrangler configuration, reads the deploy token from Secret Manager, and then:
   1. refuses a build output that holds anything but `worker/index.js` and `assets/`, or a symlink, a Wrangler
@@ -42,9 +43,14 @@ On a push to the default branch: `verify` (the commit is an owner's PR merge), `
      outside the list refuses the release. Add a key to the list when a product needs it and it names no file or command;
   3. refuses a commit that GitHub's compare API doesn't report as ahead of the one the Worker reports;
   4. uploads a version with the factory's pinned Wrangler (`packages/wrangler-pin`, installed without install
-     scripts), passing the commit as the `GLOBALHOST_RELEASE_COMMIT` variable, and deploys it at 100%;
-  5. waits up to 3 minutes for `healthUrl` to report the commit. If it doesn't, the version that served before is
-     deployed again and the job fails.
+     scripts), passing the commit as the `GLOBALHOST_RELEASE_COMMIT` variable (`wrangler versions upload`), and
+     deploys it at 100% (`wrangler versions deploy`);
+  5. waits up to 3 minutes for `healthUrl` to report the commit. If it doesn't, the job fails, and the version that
+     served before is deployed again when exactly one did. After a split deployment, or a first release, there is
+     nothing to go back to and the new version stays. A job cancelled during the wait doesn't roll back either.
+
+The descendant check in step 3 can't refuse when the Worker reports no commit at all (it is down, or was deployed by
+hand), so it stops an old run from rolling back a healthy prod, not a broken one.
 - **observe** reports on the PR and closes the issue only when the Worker reports the commit.
 
 The Worker must serve the health contract (ADR-0022 §10): `GET /api/health` → `200 {"commit":"<sha>"}` from that
@@ -58,8 +64,12 @@ An account API token with "Individual Workers Editor" on the one Worker, created
 stored in Secret Manager by the owner's Pulumi (`workerReleases`, `infra/factory/README.md`); only the deploy job's
 identity reads it.
 Checked live (ADR-0035 decision 3): it can upload and deploy versions of that Worker and change its settings and
-secrets; it is refused on every other Worker, on custom domains, KV and API tokens. So a release can't change routes or
-custom domains: the owner applies those with their own `wrangler deploy`, once, and again whenever they change.
+secrets; it is refused on every other Worker, on custom domains, KV and API tokens.
+
+So a release applies the Worker's code, assets, bindings, variables, and its logpush and observability settings.
+What only `wrangler deploy` applies stays with the owner, by hand, once and again whenever it changes: routes, custom
+domains, cron triggers and queue consumers. A merged change to those in the Wrangler configuration does nothing until
+then. A new Durable Object migration makes the upload fail until the owner has applied it the same way.
 
 ## Owner setup
 
