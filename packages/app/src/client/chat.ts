@@ -801,6 +801,7 @@ function drawItems(items: readonly HistoryItem[]): void {
  */
 export function openBriefing(ctx: BriefContext): "ok" | "busy" {
   if (busy) return "busy";
+  opening++;
   clear();
   brief = ctx;
   briefCached = false;
@@ -873,6 +874,7 @@ function clear(): void {
 /** Starts a fresh conversation. The one showing stays saved in Chats. Not while Ghost is answering. */
 export function newChat(): void {
   if (busy) return;
+  opening++;
   clear();
   thread.replaceChildren(emptyState());
   refreshComposer();
@@ -880,10 +882,15 @@ export function newChat(): void {
   tellConversation();
 }
 
-/** Opens a saved conversation to read or continue. Resolves false if it couldn't be loaded (the screen says why). */
-export async function openConversation(id: string): Promise<"ok" | "gone" | "busy" | "failed"> {
+/** Bumped by every open, new chat and briefing: an open whose read comes back after a newer one is dropped. */
+let opening = 0;
+
+/** Opens a saved conversation to read or continue. "stale": a newer open, new chat or briefing came first. */
+export async function openConversation(id: string): Promise<"ok" | "gone" | "busy" | "failed" | "stale"> {
   if (busy) return "busy";
+  const mine = ++opening;
   const c = await getConversation(id);
+  if (mine !== opening) return "stale";
   if (busy) return "busy";
   if (c === "gone") return "gone";
   if (typeof c === "string") return "failed";
@@ -904,19 +911,16 @@ export async function openConversation(id: string): Promise<"ok" | "gone" | "bus
 
 /**
  * Opens the conversation a link names (`#/chat/<id>`, already checked against the id pattern). One that isn't saved
- * shows a plain "not found" with a way to start a new chat; nothing from the link is drawn.
+ * shows a plain "not found" with a way to start a new chat; one that couldn't be read leaves the chat showing as it
+ * was, with a note. Nothing from the link is drawn.
  */
-export async function openLinked(id: string): Promise<"ok" | "gone" | "busy" | "failed"> {
+export async function openLinked(id: string): Promise<"ok" | "gone" | "busy" | "failed" | "stale"> {
   const r = await openConversation(id);
-  if (r === "gone" || r === "failed") {
+  if (r === "failed") append(el("p", "chat-notice", "Couldn't open that chat. Check your connection and try again."), false);
+  if (r === "gone") {
     clear();
     const box = el("div", "chat-empty chat-missing");
-    box.append(
-      mark(40),
-      el("h2", "chat-empty-title", r === "gone" ? "Chat not found" : "Couldn't open this chat"),
-      el("p", "chat-empty-note", r === "gone" ? "It may have been deleted, or the link is wrong." : "Check your connection and try again."),
-      button("Start a new chat", () => newChat(), "btn quiet"),
-    );
+    box.append(mark(40), el("h2", "chat-empty-title", "Chat not found"), el("p", "chat-empty-note", "It may have been deleted, or the link is wrong."), button("Start a new chat", () => newChat(), "btn quiet"));
     thread.replaceChildren(box);
     refreshComposer();
   }

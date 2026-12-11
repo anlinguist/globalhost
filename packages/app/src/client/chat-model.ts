@@ -189,7 +189,7 @@ const TOOL_NOUN: Record<string, string> = {
 
 /** The one quiet line a tool call gets: "Checking the inbox" while it runs, "Checked the inbox" after. */
 export function toolLine(name: string, state: "running" | "done" | "failed"): string {
-  const noun = TOOL_NOUN[name];
+  const noun = Object.hasOwn(TOOL_NOUN, name) ? TOOL_NOUN[name] : undefined;
   if (name === "ship" || name === "share_preview") return state === "running" ? `Asking for ${noun}` : state === "done" ? `Asked for ${noun}` : `Couldn't get ${noun}`;
   if (noun) return state === "running" ? `Checking ${noun}` : state === "done" ? `Checked ${noun}` : `Couldn't check ${noun}`;
   return state === "running" ? `Running ${name}` : state === "done" ? `Ran ${name}` : `${name} didn't run or failed`;
@@ -215,7 +215,7 @@ const GROUP_PHRASE: Record<string, (n: number) => string> = {
 export function toolGroupLine(calls: ReadonlyArray<{ name: string; state: "running" | "done" | "failed" }>): { text: string; failed: number; running: number } {
   const counts = new Map<string, number>();
   for (const c of calls) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
-  const parts = [...counts].map(([name, n]) => (GROUP_PHRASE[name] ?? ((k: number) => (k === 1 ? `ran ${name}` : `ran ${name} ${k}×`)))(n));
+  const parts = [...counts].map(([name, n]) => ((Object.hasOwn(GROUP_PHRASE, name) ? GROUP_PHRASE[name] : undefined) ?? ((k: number) => (k === 1 ? `ran ${name}` : `ran ${name} ${k}×`)))(n));
   const said = parts.length > 3 ? `ran ${calls.length} tools` : parts.join(" · ");
   return { text: said.charAt(0).toUpperCase() + said.slice(1), failed: calls.filter((c) => c.state === "failed").length, running: calls.filter((c) => c.state === "running").length };
 }

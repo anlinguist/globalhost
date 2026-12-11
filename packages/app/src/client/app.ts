@@ -390,7 +390,10 @@ function syncChat(): void {
   if (isBusy()) return keep();
   if (act === "new") return newChat();
   void openLinked(act.open).then((r) => {
-    if (r === "busy") keep();
+    // Busy or unreadable: the URL goes back to the chat still showing. Not found: the entry becomes a new chat's, so
+    // what the owner types there follows from #/chat. Stale: a newer navigation already set both.
+    if (r === "busy" || r === "failed") keep();
+    else if (r === "gone") history.replaceState(null, "", "#/chat");
   });
 }
 
@@ -570,6 +573,7 @@ function historyRow(c: ConversationSummary, list: HTMLElement, project: string |
     const behind = currentConversation();
     void openConversation(c.id).then((r) => {
       if (r === "ok") return toChatFromSheet(behind);
+      if (r === "stale") return;
       open.disabled = false;
       say(list, r === "busy" ? "Ghost is still answering. Open it when the reply is done." : r === "gone" ? "That chat is no longer saved." : "Couldn't open that chat. Try again.");
     });

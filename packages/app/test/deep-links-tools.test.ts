@@ -56,6 +56,12 @@ describe("a run of tool calls", () => {
     expect(toolGroupLine(calls([["item", 2], ["custom_thing", 2]])).text).toBe("Read 2 items · ran custom_thing 2×");
   });
 
+  it("a model-invented name like __proto__ is just a name", () => {
+    expect(toolGroupLine(calls([["__proto__", 2], ["constructor", 1]])).text).toBe("Ran __proto__ 2× · ran constructor");
+    expect(toolLine("__proto__", "failed")).toBe("__proto__ didn't run or failed");
+    expect(toolLine("toString", "done")).toBe("Ran toString");
+  });
+
   it("says how many ran past three kinds", () => {
     expect(toolGroupLine(calls([["read_file", 5], ["search_code", 4], ["list_files", 3], ["inbox", 3]])).text).toBe("Ran 15 tools");
   });
