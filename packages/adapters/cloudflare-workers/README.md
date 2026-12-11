@@ -58,6 +58,31 @@ variable. The check trusts the Worker's code to report it honestly, as it does a
 
 One deploy switches all traffic, so there is no staged rollout and `autonomy: L3` is refused (ADR-0033).
 
+## The preview workflows
+
+`renderPreviewWorkflows` renders two files for a part previewed as a Worker Preview (ADR-0035 decision 5), sampled in
+`templates/cloudflare-workers/`. Like the release renderer it is called by hand; no CLI command installs them yet.
+
+- **`globalhost-preview-build.yml`**, on `pull_request`: the same build steps as the release workflow's build job, on
+  the pull request's code, with a read-only token and nothing else.
+- **`globalhost-preview.yml`**, from the default branch only (`workflow_run` after that build, `pull_request_target`
+  on close). It never checks out or runs the pull request's code.
+  - `resolve`: the build succeeded for a same-repo PR, caused by the owner or the factory bot; the PR number comes
+    from GitHub's API; the default branch's `factory.yaml` doesn't disable previews for the part.
+  - `deploy` (`globalhost dispatch worker-preview-deploy`, environment `preview-deploy`): checks the build output as
+    the release job does, writes its own Wrangler configuration and runs the pinned Wrangler's `preview --name pr-<n>`
+    against the preview-only Worker `<worker>-preview`.
+  - `comment`: the preview's address, `https://<product>-<part>-pr-<n>.globalhost.ai`.
+  - `teardown` (`worker-preview-delete`): deletes the preview when the PR closes.
+
+What a preview is given is the `previews` block of the **default branch's** Wrangler configuration, and only keys
+that declare bindings and runtime settings. Production's routes, variables, bindings and secrets are not carried
+over, and a pull request can't change the block for its own preview. The job's token is scoped to the preview-only
+Worker; it is refused on the production Worker (checked live).
+
+Not built yet: screenshots, the nightly sweep of previews whose teardown failed, and removing a closed PR's share
+records. A product can't have both this workflow and the Cloud Run preview workflow: they share a file name.
+
 ## The token
 
 An account API token with "Individual Workers Editor" on the one Worker, created by the owner in the dashboard and

@@ -62,7 +62,7 @@ describe("previewConfig", () => {
   });
 
   it("gives a preview an empty block when the configuration has none", () => {
-    const { previews: _none, ...rest } = PROD;
+    const rest = Object.fromEntries(Object.entries(PROD).filter(([key]) => key !== "previews"));
     expect(previewConfig(rest, "example", true).previews).toEqual({});
   });
 
@@ -160,13 +160,14 @@ describe("deployWorkerPreview", () => {
   });
 
   it("refuses a build output that could steer Wrangler, before reading the secret", async () => {
-    for (const files of [
+    const outputs: Array<Record<string, string>> = [
       { "worker/index.js": "x", "wrangler.toml": "name='example'" },
       { "worker/index.js": "x", "assets/.env": "CLOUDFLARE_API_TOKEN=x" },
       { "worker/index.js": "x", "assets/.wrangler/deploy/config.json": "{}" },
       { "worker/index.js": "x", "worker/extra.js": "x" },
       { "assets/index.html": "x" },
-    ]) {
+    ];
+    for (const files of outputs) {
       const w = world({ files });
       expect(["bad-artifact", "forbidden-file"]).toContain(await refusalOf(deployWorkerPreview(w.input, w.deps)));
       expect(w.urls).toEqual([]);
@@ -206,7 +207,8 @@ describe("deleteWorkerPreview", () => {
   });
 
   it("refuses bad inputs", async () => {
-    for (const patch of [{ pr: "58 --worker-name example" }, { pr: "" }, { worker: "a".repeat(45) }, { worker: "--config" }, { deploySecret: "x" }]) {
+    const patches: Array<Record<string, string>> = [{ pr: "58 --worker-name example" }, { pr: "" }, { worker: "a".repeat(45) }, { worker: "--config" }, { deploySecret: "x" }];
+    for (const patch of patches) {
       const w = world();
       expect(await refusalOf(del(w, patch))).toBe("bad-input");
       expect(w.calls).toEqual([]);

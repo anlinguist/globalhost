@@ -101,8 +101,7 @@ nothing (404). WebSocket upgrades are refused (501): a 101 response can't be fil
 for the preview application must not reach a visitor.
 
 The hourly cleanup doesn't probe a Worker part's share records (there is no guard health path to ask), so such a
-record lasts until it expires or is revoked, not until its PR closes. The preview workflow's teardown will remove
-them.
+record lasts until it expires or is revoked, not until its PR closes.
 
 ## Guest hosts (ADR-0026)
 
