@@ -43,6 +43,14 @@ Cloudflare now has Worker Previews (`wrangler preview --name <name>`, Wrangler 4
 
 6. **A `worker` profile** (detect a Wrangler configuration, verify steps, preview kinds `url` and `screenshots`), and core stops requiring `environments` for a hosted preview whose profile declares `preview.needsEnvironments: false`. Core still names no platform. No profile allows the adapter until then, so no real `factory.yaml` can use it before stage 4.
 
+   Checked live on 2026-12-11 with an empty Worker `globalhost-site-preview` (the Worker stays; the previews, the Access application and the service token made for the check are deleted):
+   - `wrangler preview --name pr-<n>` needs a `previews` block in the configuration and gives the preview only what that block declares. The preview answers at `pr-<n>-<worker>.<account>.workers.dev` and each of its deployments at `<id>-<worker>.<account>.workers.dev`. Both are public until gated. The Worker needs `preview_urls` on, or a preview gets no address at all;
+   - an Access application with a `preview_worker` destination (`worker_id` is the script's tag) and one service-token policy gates both addresses: a direct request gets 403, a wrong secret 401, the service token 200. The pinned Pulumi provider has the destination type;
+   - the service token's headers don't reach the preview's code. Access replaces them with its JWT and a session cookie. A preview could replay that session against other previews of the same Worker until it expires, so the application's session is short and there is one application and token per Worker;
+   - a Worker fetching the preview's `workers.dev` address from the same account gets error 1042, and gets through with the `global_fetch_strictly_public` compatibility flag. The preview router needs that flag;
+   - `wrangler preview delete --name pr-<n>` removes the preview and its addresses.
+   Not checked yet: that a token with "Individual Workers Editor" on the preview Worker alone can create and delete its previews. Stage 3's workflows are not built until it is.
+
 7. **Stages**, each its own PR:
    1. the adapter, the observer branch and the health endpoint on `packages/site` (built; nothing deploys);
    2. the release workflow, its deploy step and the Pulumi identity, token and secret (built; the live check is done, decision 3);
