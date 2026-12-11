@@ -16,6 +16,7 @@ import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
 import { createRunReleases } from "./run-releases.js";
 import { createVmReleases } from "./vm-releases.js";
+import { createWorkerReleases } from "./worker-releases.js";
 import { createReviewer } from "./reviews.js";
 
 export const RUNS_BUCKET = "globalhost-runs";
@@ -71,6 +72,8 @@ export interface FactoryInputs {
   previewSeatKeepEmails?: pulumi.Input<string[]>;
   /** Secret config `previewSeatToken`: Access: Users Read + Zero Trust: Seats Write, created by the owner. */
   previewSeatToken?: pulumi.Input<string>;
+  /** Secret config `workerDeployTokens` (ADR-0035): product → a token scoped to that product's one Worker, created by the owner. */
+  workerDeployTokens?: pulumi.Input<Record<string, string>>;
   /** Secret config `ghostPrivate` (ADR-0024): G.Host's products and Anthropic federation IDs. */
   ghostPrivate?: pulumi.Output<GhostPrivateConfig>;
 }
@@ -109,6 +112,7 @@ export function createFactory({
   cloudflare,
   previewSeatKeepEmails,
   previewSeatToken,
+  workerDeployTokens,
   ghostPrivate,
 }: FactoryInputs) {
   const { project, region } = config;
@@ -570,6 +574,8 @@ export function createFactory({
   const vmReleases = createVmReleases({ config, pool, afterApis });
   // ── Cloud Run releases (ADR-0033): deployer identity, release images, rights on one service. Off unless listed. ──
   const runReleases = createRunReleases({ config, pool, afterApis });
+  // ── Workers releases (ADR-0035): deploy identity, a token scoped to one Worker, its secret. Off unless listed. ──
+  const workerReleases = createWorkerReleases({ config, pool, afterApis, ...(cloudflare ? { cloudflare } : {}), ...(workerDeployTokens ? { workerDeployTokens } : {}) });
 
   const previews = createPreviews({
     config,
@@ -641,6 +647,7 @@ export function createFactory({
     releaseObservers: releases.releaseObservers,
     vmReleases: vmReleases.vmReleases,
     cloudRunReleases: runReleases.cloudRunReleases,
+    workerReleases: workerReleases.workerReleases,
     reviewServiceAccount: reviewer?.serviceAccount,
     reviewWorkloadIdentityProvider: reviewer?.workloadIdentityProvider,
     nightlyServiceAccount: nightly.serviceAccount,

@@ -121,6 +121,20 @@ export const VmReleaseSchema = z
 export type VmRelease = z.infer<typeof VmReleaseSchema>;
 
 /**
+ * A product released by the `cloudflare-workers` adapter (ADR-0035, `src/worker-releases.ts`): the
+ * `<product>-worker-release` identity and the secret holding the owner-made Cloudflare token scoped to its one Worker.
+ */
+export const WorkerReleaseSchema = z
+  .object({
+    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    repo: DispatchRepoSchema,
+    /** The Worker's script name. It must already exist. */
+    worker: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/),
+  })
+  .strict();
+export type WorkerRelease = z.infer<typeof WorkerReleaseSchema>;
+
+/**
  * A product released by the `cloud-run` adapter (ADR-0033, `src/run-releases.ts`): the `<product>-deploy` identity,
  * its release image repository and its rights on the one service. Off unless listed.
  */
@@ -203,6 +217,8 @@ export const FactoryConfigSchema = z
     vmReleases: z.array(VmReleaseSchema).default([]),
     /** ADR-0033: products deployed by the `cloud-run` adapter. Empty (the default) creates nothing. */
     cloudRunReleases: z.array(CloudRunReleaseSchema).default([]),
+    /** ADR-0035: products deployed by the `cloudflare-workers` adapter. Empty (the default) creates nothing. */
+    workerReleases: z.array(WorkerReleaseSchema).default([]),
     /**
      * Product repos whose `globalhost-review.yml` may act as the review identity (PLAN P2-01, ADR-0018). Each must
      * also be in `dispatchRepos`, with the same name and default branch. `name` must be GitHub's canonical casing
@@ -329,6 +345,12 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   for (const field of ["product", "repo"] as const) {
     const values = config.vmReleases.map((v) => (field === "repo" ? v.repo.id : v.product));
     if (new Set(values).size !== values.length) throw new Error(`vmReleases: duplicate ${field}`);
+  }
+  // One identity and one token per product, per repo and per Worker: a shared one would let one repo's release
+  // workflow deploy another product's Worker.
+  for (const field of ["product", "repo", "worker"] as const) {
+    const values = config.workerReleases.map((w) => (field === "repo" ? w.repo.id : w[field]));
+    if (new Set(values).size !== values.length) throw new Error(`workerReleases: duplicate ${field}`);
   }
   for (const field of ["product", "repo"] as const) {
     const values = config.cloudRunReleases.map((c) => (field === "repo" ? c.repo.id : c.product));

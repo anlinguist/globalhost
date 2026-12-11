@@ -76,6 +76,25 @@ Off by default: nothing exists until `cloudRunReleases` lists a product. Per ent
 
 After `pulumi up`, `pulumi stack output cloudRunReleases` gives the product repo's `GLOBALHOST_RUN_DEPLOY_WIF_PROVIDER` and `GLOBALHOST_RUN_DEPLOY_SA`, and the `image` for the part's `factory.yaml` config. The owner steps are ADR-0033's "Owner rollout".
 
+### Cloudflare Workers releases (ADR-0035)
+
+Off by default: nothing exists until `workerReleases` lists a product. Per entry (`product`, `repo` with numeric `id`, `worker`), all in the factory project:
+
+| What | Access |
+|---|---|
+| WIF provider `<product>-worker-release`, service account `<product>-worker-release` | provider condition: owner ID, repo ID, `push`, default branch, the default branch's `globalhost-release.yml` (`job_workflow_ref` + `workflow_ref`), environment `release`, GitHub-hosted runner |
+| secret `<product>-worker-deploy` = `{accountId, token}` | `<product>-worker-release` is its only reader (authoritative policy) |
+
+The token is yours to create, once per product; the stack only stores it. It doesn't mint it, because a stack token that can create tokens can create any.
+
+1. Deploy the Worker once by hand, so it exists: a per-Worker permission can't name a Worker that doesn't.
+2. Cloudflare dashboard → Manage Account → Account API Tokens → Create Token → Custom. One permission: **Workers**, scoped to **Specified Workers** → that one Worker → **Editor**. No zone, no other permission. (Through the API the policy resource is the account, then `com.cloudflare.edge.worker.script.<the script's tag>`; the script's name in that place is accepted and matches nothing.)
+3. `pulumi config set --secret --path 'workerDeployTokens.<product>'` and paste the token, add the entry to `workerReleases` by PR, then `pulumi up`.
+
+What that token can do was checked live (ADR-0035 decision 3): versions, deployments, settings and secrets of that one Worker. No other Worker, no routes or custom domains, no DNS, Access or KV.
+
+After `pulumi up`, `pulumi stack output workerReleases` gives the product repo's `GLOBALHOST_WORKER_RELEASE_WIF_PROVIDER` and `GLOBALHOST_WORKER_RELEASE_SA`, and the `deploySecret` for the part's `factory.yaml`. To rotate: roll the token in the dashboard, set the config again, `pulumi up`. Removing an entry deletes the secret; delete the token in the dashboard.
+
 ### Reviewer (PLAN P2-01, ADR-0018, `src/reviews.ts`)
 
 Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` entry).

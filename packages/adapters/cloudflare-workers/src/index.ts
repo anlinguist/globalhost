@@ -2,18 +2,20 @@
 // assets. This module is what the factory calls: config validation, the release execution set, and the observer's view
 // of a release. The observer holds no Cloudflare credential: `status`/`verifyLive` read the Worker's public health
 // endpoint until it reports the merged commit (the contract `gce-vm-pull` uses, ADR-0022 §10). That proves what the
-// Worker says it is, as for a VM: the Worker's code is trusted to report the variable the deploy set. The release
-// workflow that deploys the Worker is ADR-0035 stage 2 and isn't rendered from here yet, and no profile allows this
-// adapter until the `worker` profile (stage 4).
+// Worker says it is, as for a VM: the Worker's code is trusted to report the variable the deploy set. `render.ts`
+// renders the release workflow and `deploy.ts` is its deploy job.
 import { GLOB_PATTERN } from "@globalhost/core";
 import type { DeployAdapter, ReleaseCtx, ReleaseExecutionSet, ReleaseHandle, ReleaseLiveness, ReleaseStatus } from "@globalhost/core";
 import { HealthCheckError, SHA_PATTERN, isHealthUrl, readHealthCommit } from "@globalhost/adapter-gce-vm-pull";
 import { cloudflareWorkersConfigSchema, WRANGLER_CONFIG_NAMES, type CloudflareWorkersConfig } from "./config.js";
 
 export * from "./config.js";
+export * from "./deploy.js";
+export { DEFAULT_OWNER_IDS, DEPLOY_JOB_MINUTES, PINNED_ACTIONS, PLACEHOLDER_ACTION_SHA, RELEASE_ENVIRONMENT, TEMPLATE_DIR, renderReleaseWorkflow, type RenderInput } from "./render.js";
 
 export const ADAPTER_ID = "cloudflare-workers";
-export const RELEASE_WORKFLOW = ".github/workflows/globalhost-release.yml";
+import { RELEASE_WORKFLOW } from "./render.js";
+export { RELEASE_WORKFLOW };
 /** How long the observer waits for the Worker to report the merged commit. A deploy reaches the edge in seconds. */
 export const WORKER_HEALTH_WAIT_MINUTES = 5;
 
@@ -55,9 +57,10 @@ export function createCloudflareWorkersAdapter(deps: CloudflareWorkersDeps = {})
 
     releaseExecutionSet: (part, cfg) => cloudflareWorkersReleaseSet(part, cfg),
 
-    // None yet: the guarantees belong to the release workflow (ADR-0035 stage 2), and a declaration made before that
-    // workflow exists would be a promise nothing keeps. L3 is refused meanwhile (ADR-0033).
-    releaseSafety: () => ({ buildDeploySplit: false, stagedRollout: false, autoRollback: false }),
+    // The release workflow builds without credentials and deploys in a job that runs no product code, and it puts the
+    // previous version back when the new one doesn't report the commit. One deploy switches all traffic, so there is
+    // no staged rollout, and L3 stays refused (ADR-0033, as for gce-vm-pull).
+    releaseSafety: () => ({ buildDeploySplit: true, stagedRollout: false, autoRollback: true }),
 
     // The deploy itself is the release workflow's job; this only records what to watch. No I/O.
     async release(ctx: ReleaseCtx, cfg: CloudflareWorkersConfig): Promise<ReleaseHandle> {
