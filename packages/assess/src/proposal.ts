@@ -80,25 +80,29 @@ export function proposeFactoryYaml(input: ProposalInput): Proposal {
   const region = (facts.gcp?.services.ok ? facts.gcp.services.items.find((s) => s.region)?.region : undefined) ?? DEFAULT_REGION;
   const parts: Record<string, unknown> = {};
   const taken = new Set<string>();
+  // Does any proposed part's hosted preview deploy into `environments`? A profile can say its previews run elsewhere.
+  const inEnvironments = (p: Profile) => p.preview.needsEnvironments !== false;
+  let needsEnvironments = false;
   for (const f of facts.stack.proposed) {
     const profile = byId.get(f.profile);
     if (!profile) continue;
     const name = partName(f.path, f.profile, taken);
     taken.add(name);
     const release = input.proposeRelease?.({ profile, part: f, gcp: facts.gcp, repo: facts.github.repo, defaultBranch: facts.github.defaultBranch });
-    if (!release) notes.push(`parts.${name}.release is empty: no existing deploy was identified${facts.gcp ? "" : " (pass --gcp-project to look for Cloud Build triggers)"}.`);
+    if (!release) notes.push(`parts.${name}.release is empty: no existing deploy was identified${facts.gcp || !inEnvironments(profile) ? "" : " (pass --gcp-project to look for Cloud Build triggers)"}.`);
+    if (profile.preview.kinds.includes("url") && inEnvironments(profile)) needsEnvironments = true;
     parts[name] = { path: f.path, profile: f.profile, config: f.suggestedConfig, ...(release ? { release: [release] } : {}) };
   }
   if (facts.stack.lowConfidence) notes.push("No part was detected with confidence ≥ 0.5; the part below is a best guess for the owner to confirm.");
 
-  const environments: Record<string, unknown> = { dev: { gcpProject: devProject(product), region } };
+  const environments: Record<string, unknown> = needsEnvironments ? { dev: { gcpProject: devProject(product), region } } : {};
   if (facts.gcp) environments.prod = { gcpProject: facts.gcp.project, region };
-  else {
+  else if (needsEnvironments) {
     // Hosted previews need prod's project to check their config against (env_prod_missing), so they start off.
     for (const part of Object.values(parts)) (part as Record<string, unknown>).preview = { enabled: false };
     notes.push("environments.prod is omitted, so previews are disabled: pass --gcp-project to record the production project.");
   }
-  notes.push(`environments.dev names ${devProject(product)}, which doesn't exist yet; previews need it (ONBOARDING Stage 3).`);
+  if (needsEnvironments) notes.push(`environments.dev names ${devProject(product)}, which doesn't exist yet; previews need it (ONBOARDING Stage 3).`);
 
   const value = {
     version: 1,
@@ -106,7 +110,7 @@ export function proposeFactoryYaml(input: ProposalInput): Proposal {
     owners,
     autonomy: "L1",
     git: { defaultBranch: facts.github.defaultBranch },
-    environments,
+    ...(Object.keys(environments).length > 0 ? { environments } : {}),
     parts,
     guardrails: { loadBearing: [], immutable: [] },
   };

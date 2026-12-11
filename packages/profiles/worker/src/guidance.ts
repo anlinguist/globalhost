@@ -37,7 +37,7 @@ export function workerGuidance(part: PartCtx<ServiceConfig, WorkerDetection>): s
     lines.push("The build and tests need the non-secret environment shown on those steps. Don't write it to a file in the repo.", "");
   }
   lines.push(
-    `You have no Cloudflare account here: never run \`wrangler deploy\`, \`wrangler preview\`, \`wrangler secret\` or \`wrangler login\`. The factory deploys after the owner merges.${detection.wranglerConfig === "none" ? "" : ` \`${detection.wranglerConfig}\` decides routes, domains and bindings; a change to it always goes to the owner, so make one only when the task needs it and say why.`}`,
+    `You have no Cloudflare account here: never run \`wrangler deploy\`, \`wrangler preview\`, \`wrangler secret\` or \`wrangler login\`. The factory deploys after the owner merges.${detection.wranglerConfig === "none" ? "" : ` \`${detection.wranglerConfig}\` decides routes, domains and bindings; changing it, or adding another Wrangler configuration file, needs the owner's approval, so do it only when the task needs it and say why.`}`,
   );
   return `${lines.join("\n")}\n`;
 }

@@ -1,8 +1,8 @@
 import type { RepoSnapshot } from "@globalhost/core";
 import { detectService, serviceConfigSchema, type ServiceDetection } from "@globalhost/profile-service";
 
-/** Wrangler configuration file names, in Wrangler's own order of preference. */
-export const WRANGLER_CONFIGS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] as const;
+/** Wrangler configuration file names. When a part has several, the first here is reported; all are guarded alike. */
+export const WRANGLER_CONFIGS = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"] as const;
 export type WranglerConfigName = (typeof WRANGLER_CONFIGS)[number];
 
 /**
@@ -18,21 +18,26 @@ function join(dir: string, file: string): string {
 }
 
 /**
+ * The service profile's detection of `path` as a Node package. It prefers a Python project when the directory has
+ * both manifests; a Worker's commands are Node's, so the Python manifest is hidden from it.
+ */
+export async function detectWorkerNode(repo: RepoSnapshot, path: string): Promise<ServiceDetection> {
+  const pyproject = join(path, "pyproject.toml");
+  const view: RepoSnapshot = { files: repo.files.filter((f) => f !== pyproject), readFile: (p) => (p === pyproject ? Promise.resolve(undefined) : repo.readFile(p)) };
+  return detectService(view, path);
+}
+
+/**
  * Is `path` a Cloudflare Worker? A Wrangler configuration file beside a package.json. Only file names are read here,
  * never the configuration's contents, and everything returned except `evidence` (and `testScript`) is drawn from fixed
  * sets, so it can go in a prompt.
  */
 export async function detectWorker(repo: RepoSnapshot, path: string): Promise<WorkerDetection> {
   const wranglerConfig = WRANGLER_CONFIGS.find((f) => repo.files.includes(join(path, f))) ?? "none";
-  const base = await detectService(repo, path);
-  // A Worker's commands are Node's. A Python project in the same directory isn't what this profile verifies.
-  const node: ServiceDetection =
-    base.language === "node"
-      ? base
-      : { ...base, language: "none", framework: "none", packageManager: "none", pythonTools: { pytest: false, mypy: false, pyright: false, ruff: false }, typescript: false };
+  const node = await detectWorkerNode(repo, path);
   const evidence: string[] = [];
   let confidence = 0;
-  if (wranglerConfig === "none") evidence.push("no wrangler.jsonc, wrangler.json or wrangler.toml");
+  if (wranglerConfig === "none") evidence.push("no wrangler.json, wrangler.jsonc or wrangler.toml");
   else {
     confidence = 0.9;
     evidence.push(`${join(path, wranglerConfig)} present`);
@@ -44,12 +49,5 @@ export async function detectWorker(repo: RepoSnapshot, path: string): Promise<Wo
       evidence.push("no Node lockfile; set config.install and the other commands");
     }
   }
-  return {
-    ...node,
-    ...(node.testScript === undefined ? {} : { testScript: node.testScript }),
-    confidence: Math.round(confidence * 100) / 100,
-    evidence,
-    suggestedConfig: serviceConfigSchema.parse({}),
-    wranglerConfig,
-  };
+  return { ...node, confidence: Math.round(confidence * 100) / 100, evidence, suggestedConfig: serviceConfigSchema.parse({}), wranglerConfig };
 }

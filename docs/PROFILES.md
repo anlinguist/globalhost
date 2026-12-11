@@ -81,6 +81,8 @@ export interface PreviewContract<Cfg> {
   outputs: string[];
   /** Input names this part accepts as bindings, e.g. ["API_URL"]; factory.yaml may bind only these */
   inputs: string[];
+  /** false when hosted previews run outside the product's `environments` (worker, ADR-0035); default true */
+  needsEnvironments?: boolean;
   build(ctx: PreviewCtx<Cfg>): Promise<PreviewResult>;   // runs in PR workflow
   teardown(ctx: PreviewCtx<Cfg>): Promise<void>;
 }
@@ -123,7 +125,7 @@ parts:
 
 Order: `api` preview deploys first → its `url` output is injected as `API_URL` when building the extension zip → the PR gets one comment with the API URL, the API reference, the extension zip, and screenshots of the extension running against *that* API.
 
-A binding is exactly one `${parts.<part>.preview.<output>}` reference. Its key must be one of the consumer profile's `inputs`, the referenced part must be in `dependsOn`, and the output must be declared by the provider's profile (FACTORY-YAML.md §3.5.1). Validation uses the profile's descriptor fields (`configSchema`, `preview.kinds/outputs/inputs`, `release.allowedAdapters`), which `Profile` extends.
+A binding is exactly one `${parts.<part>.preview.<output>}` reference. Its key must be one of the consumer profile's `inputs`, the referenced part must be in `dependsOn`, and the output must be declared by the provider's profile (FACTORY-YAML.md §3.5.1). Validation uses the profile's descriptor fields (`configSchema`, `preview.kinds/outputs/inputs/needsEnvironments`, `release.allowedAdapters`), which `Profile` extends.
 
 Only parts whose paths (or dependencies' paths) changed are rebuilt; unchanged providers reuse the dev deployment's outputs.
 
@@ -231,10 +233,12 @@ A part may list several release targets (e.g. an extension shipping to Chrome, E
 
 **v0 (ADR-0035, `packages/profiles/worker`):** detect, the skill, verify, guidance, tests-first and toolchain for a Cloudflare Worker, with or without static assets.
 
-- **Detect:** a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` beside a `package.json`. Only file names are read, never the configuration's contents.
+- **Detect:** a `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` beside a `package.json`. Only file names are read, never the configuration's contents. A Python manifest in the same directory is ignored. A web framework with a Wrangler configuration (Next.js, Astro) still scores higher as `web-app`.
 - **Commands and config:** a Worker is a Node package, so these are the `service` profile's Node ones: lockfile install, `typecheck`, `lint`, `build`, `test` scripts, the same `install`/`build`/`test`/`env` overrides, and the same tests-first check.
 - **Skill:** `skills/worker`. An agent has no Cloudflare account and never runs a Wrangler command that calls Cloudflare.
-- **Guardrails:** env files and `.dev.vars` are immutable; `dependency-change`. The Wrangler configuration is in the `cloudflare-workers` adapter's release execution set, so a change to it always escalates.
+- **Guardrails:** env files, `.dev.vars` and `.wrangler/` are immutable; `dependency-change`; `wrangler-config` (any change to, or new, `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` needs `approved:worker-config`). The Wrangler files in the part's directory are also in the `cloudflare-workers` adapter's release execution set, which no label clears.
+- **Tests-first:** the service check, with the Wrangler configuration pinned as a runner file.
+- **Toolchain:** Node, plus Bun when the part uses it.
 - **Release:** `cloudflare-workers` only.
 - **Preview:** declared (`url`, `screenshots`) with `needsEnvironments: false`, so a Workers-only product needs no GCP `environments`; not built until ADR-0035 stage 3.
 

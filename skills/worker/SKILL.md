@@ -26,5 +26,5 @@ The task message has a "Part `<name>` (worker)" section with this repo's exact c
 
 - You have no Cloudflare account. Never run `wrangler deploy`, `wrangler preview`, `wrangler secret`, `wrangler login` or anything else that calls Cloudflare. `wrangler dev` and the repo's tests are fine if the repo uses them.
 - Don't write secrets anywhere: not `.dev.vars`, not `.env`, not the Wrangler configuration's `vars`. A new secret is the owner's to set; name it in your summary.
-- The Wrangler configuration decides routes, custom domains and bindings, and a change to it always goes to the owner. Touch it only when the task needs it, keep the change minimal, and say why in the summary.
+- The Wrangler configuration decides routes, custom domains and bindings. Changing it, or adding a second Wrangler configuration file, needs the owner's approval. Touch it only when the task needs it, keep the change minimal, and say why in the summary. Never commit `.wrangler/`.
 - Add a dependency only when the task needs it, pinned to an exact version, and say why.

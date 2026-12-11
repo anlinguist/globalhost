@@ -40,7 +40,7 @@ const repoArg = z
 /** Labels the factory and owner use; other label names are fenced. */
 const FACTORY_LABEL = /^(?:factory|needs|approved):[a-z0-9-]{1,40}$/;
 /** Profiles in this repo (packages/profiles); any other value from factory.yaml is fenced. */
-const KNOWN_PROFILES: ReadonlySet<string> = new Set(["web-app", "chrome-extension", "service", "custom"]);
+const KNOWN_PROFILES: ReadonlySet<string> = new Set(["web-app", "chrome-extension", "service", "worker", "custom"]);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const SHA = /^[0-9a-f]{40}$/;
 const time = (t: string) => (ISO_TIME.test(t) ? t : "unknown time");

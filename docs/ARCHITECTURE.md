@@ -295,7 +295,7 @@ owner files issue ──▶ label factory:plan ──▶ planner run ──▶ p
 | `factory:review` | re-review the factory PR's current head (P2-01, shadow); removed once acted on | owner (removed by the review job) |
 | `factory:fix-review` | one builder round on the structured findings of the review of the factory PR's current head (ADR-0027); removed once acted on or refused. Still on with no comment: the queued job was cancelled before it started; remove and re-apply | owner (removed by the dispatch job) |
 | `needs:owner-approval` | a guardrail tripped (permissions, breaking API, immutable path), or the merge policy escalated (ADR-0015) | CI guardrail check; merge policy |
-| `approved:<guardrail>` | owner acknowledges one guardrail on the current head (`approved:deps`, `approved:visual`, `approved:load-bearing`); never clears an instruction surface, the prod-credential paths, the release execution set, an immutable path, provenance or taint | owner |
+| `approved:<guardrail>` | owner acknowledges one guardrail on the current head (`approved:deps`, `approved:visual`, `approved:worker-config`, `approved:load-bearing`); never clears an instruction surface, the prod-credential paths, the release execution set, an immutable path, provenance or taint | owner |
 | `factory:autofix` | (P4) eligible for auto-fix run | triager |
 | `factory:paused` | per-repo pause | owner |
 
