@@ -95,7 +95,8 @@ Upstream rebuilt the skill (commit `b76cf16`, 2026-12-09). Its default full audi
   - Trusted code copies `FINAL-REPORT.md` to `REPORT.md` for the publisher.
   - The next run's prior is the last run's `report/baseline.json` (`--baseline`, every unit reviewed again, finding ids kept).
 - **Cost and time.** `advise` counts 55 units: about 65 agents and 1-2 hours. Hence `--max-budget-usd 100`, `--effort medium` (upstream recommends `high` for depth; `medium` cuts the cost) and a 180-minute job timeout, up from $15 and 60 minutes. The cap is a guess: check the Console after the first run, and lower it, or use `--scope`, if that run was much cheaper.
-- **Containment is unchanged.** Still `--restricted`, the same `--tools`, `dontAsk`, no git command, a read-only checkout and skill, and the output directory as the only writable path. The allowlist loses the two six-phase validators and gains exactly one entry:
+- **GCP credentials are gone while the agent runs.** The auditor SA is authenticated only to fetch the prior run. Its credentials file (which `google-github-actions/auth` writes into the checkout) and gcloud's token cache are deleted before the agent starts, and the agent's environment has no `GOOGLE_*`/`CLOUDSDK_*` variables. The upload authenticates again after the agent ends. The agent keeps only the GitHub OIDC request token that Anthropic WIF needs (decision 4).
+- **Containment is otherwise unchanged.** Still `--restricted`, the same `--tools`, `dontAsk`, no git command, a read-only checkout and skill, and the output directory as the only writable path. The allowlist loses the two six-phase validators and gains exactly one entry:
   - `Bash(node <checkout>/.github/scripts/audit-skill.mjs:*)`. This is a wrapper in the read-only checkout and the agent's only way to run a skill script. It refuses:
     - any step other than `advise`, `plan-units`, `merge-units`, `cross-unit` and `final-report`;
     - any argument that, read as a path (symlinks resolved), falls outside the checkout, the output directory, the git export, the prior run or the skill copy;
@@ -105,10 +106,7 @@ Upstream rebuilt the skill (commit `b76cf16`, 2026-12-09). Its default full audi
   - It then starts the script with a fixed environment. That means no inherited token (the job's `ACTIONS_*` variables), no global or system git config, `core.fsmonitor=false`, `safe.bareRepository=explicit`, and `GIT_CEILING_DIRECTORIES`. So git reads only the checkout's own config, which `actions/checkout` wrote and the workflow made read-only.
   - The wrapper takes its roots from `security-audit-paths.json`, beside the checkout. The workflow writes that file before the agent starts and makes it read-only. The wrapper never reads the roots from its arguments or its environment.
   - `infra/factory/test/audit-skill.test.ts` tests each refusal.
-  - Known residuals, all read-only:
-    - `cross-unit` and `merge-units` merges take some read paths from `items.json` and `plan.json`, which the agent can write. Only review-shaped JSON reaches their output, and nothing is written outside the output directory.
-    - `final-report` can test whether a file exists anywhere, and count its lines.
-    - Unchanged from before: the agent's Read tool can open the `gha-creds-*.json` that `google-github-actions/auth` puts in the checkout, so it can use the auditor SA (decision 4's blast radius). Moving that file out of the agent's reach is a separate change.
+  - Residual notes from review are tracked in globalhost-ops.
 - **Verified locally** against this repo, without a model: `advise` and `plan-units` ran through the wrapper. The wrapper refused an agent-written `--repo`, a `--sarif` outside the output directory, `scan-deps`, `..` and a symlink out of the checkout, and the script's environment no longer held the job's `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. The CLI checks (an unlisted command, a chained command, `node <skill>/…` called directly, a write outside the output directory) need a model call. Check them on the first run (below).
 - **First run.** Read `claude-result.json` and `claude-stderr.log` in the bucket. Every `audit-skill: refused` line and every denied tool call should come from a step the prompt didn't allow. `tmp/` and the step outputs should be the only new paths under the output directory. Nothing should appear outside it.
 

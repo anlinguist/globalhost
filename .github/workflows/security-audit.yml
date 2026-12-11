@@ -56,13 +56,15 @@ jobs:
           run_id="$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_SHA::7}-$(openssl rand -hex 8)"
           echo "run_prefix=${RUNS_PREFIX}/${run_id}" >> "$GITHUB_OUTPUT"
 
+      - name: Install Claude Code
+        run: .github/scripts/install-tool.sh "$CLAUDE_CODE_URL" "$CLAUDE_CODE_SHA256" package/claude 1
+
+      # GCP access before the agent is only for fetching the prior run. The credentials are removed again before
+      # the agent starts (next steps), and the upload authenticates afresh after it ends.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_AUDITOR_SA }}
-
-      - name: Install Claude Code
-        run: .github/scripts/install-tool.sh "$CLAUDE_CODE_URL" "$CLAUDE_CODE_SHA256" package/claude 1
 
       - name: Fetch the previous run for prior-run comparison
         env:
@@ -82,6 +84,15 @@ jobs:
             echo "::warning::Couldn't fetch the prior run; auditing without one."
             rm -rf "$RUNNER_TEMP/prior/audit"
           fi
+
+      # The agent needs no GCP access: delete the credentials file (it sits in the checkout, where the agent can
+      # read it) and gcloud's cached tokens. The run step also unsets the GCP environment variables.
+      - name: Remove GCP credentials before the agent
+        run: |
+          if [ -n "${GOOGLE_GHA_CREDS_PATH:-}" ]; then rm -f "$GOOGLE_GHA_CREDS_PATH"; fi
+          rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
+          rm -rf "$HOME/.config/gcloud"
+          if compgen -G "$GITHUB_WORKSPACE/gha-creds-*.json" > /dev/null; then echo "::error::GCP credentials still present."; exit 1; fi
 
       # The agent gets no git command: several git options write files or run programs (--output,
       # grep -O, --ext-diff), so trusted code exports the history it needs as text instead.
@@ -125,6 +136,8 @@ jobs:
         run: |
           # GitHub OIDC tokens last ~5 minutes and each can be exchanged once, so keep a fresh one in the
           # file the CLI re-reads whenever it refreshes its Anthropic token.
+          # No GCP credentials or settings for the agent (the auth step above exported these for the whole job).
+          for v in $(compgen -e | grep -E '^(GOOGLE_|CLOUDSDK_|GCLOUD_|GCP_)' || true); do unset "$v"; done
           export ANTHROPIC_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/anthropic-oidc.jwt"
           fetch_jwt() {
             curl --fail --silent --show-error -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -169,6 +182,11 @@ jobs:
       - name: Restore write access for cleanup
         if: always()
         run: chmod -R u+w "$GITHUB_WORKSPACE" "$HOME/.claude/skills" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" 2>/dev/null || true
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_AUDITOR_SA }}
 
       - name: Upload the report to the private bucket
         env:
