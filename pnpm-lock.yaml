@@ -213,6 +213,9 @@ importers:
       '@globalhost/profile-web-app':
         specifier: workspace:*
         version: link:../profiles/web-app
+      '@globalhost/profile-worker':
+        specifier: workspace:*
+        version: link:../profiles/worker
       '@globalhost/roles':
         specifier: workspace:*
         version: link:../roles
@@ -341,6 +344,25 @@ importers:
       '@globalhost/profile-toolchains':
         specifier: workspace:*
         version: link:../toolchains
+
+  packages/profiles/worker:
+    dependencies:
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@globalhost/profile-service':
+        specifier: workspace:*
+        version: link:../service
+      '@globalhost/profile-toolchains':
+        specifier: workspace:*
+        version: link:../toolchains
+      '@globalhost/profile-web-app':
+        specifier: workspace:*
+        version: link:../web-app
+    devDependencies:
+      '@globalhost/adapter-cloudflare-workers':
+        specifier: workspace:*
+        version: link:../../adapters/cloudflare-workers
 
   packages/roles:
     devDependencies:

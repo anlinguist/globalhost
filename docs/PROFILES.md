@@ -227,6 +227,17 @@ A part may list several release targets (e.g. an extension shipping to Chrome, E
 - **Guardrails:** web-app's immutable env files and `dependency-change` (which already treats `uv.lock` and `pyproject.toml` as opaque).
 - **Not built:** previews. The preview pipeline (§2, ARCHITECTURE §2.6) is a per-product workflow deploying a tagged Cloud Run revision behind `access-guard`; a service needs its own image, port and health path in that workflow, and a VM-hosted one doesn't fit it at all. Also not built: OpenAPI contract tests, `openapi-breaking`, `migration-safety`, ephemeral databases, jobs.
 
+### 4.4 `worker` (Cloudflare Workers)
+
+**v0 (ADR-0035, `packages/profiles/worker`):** detect, the skill, verify, guidance, tests-first and toolchain for a Cloudflare Worker, with or without static assets.
+
+- **Detect:** a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` beside a `package.json`. Only file names are read, never the configuration's contents.
+- **Commands and config:** a Worker is a Node package, so these are the `service` profile's Node ones: lockfile install, `typecheck`, `lint`, `build`, `test` scripts, the same `install`/`build`/`test`/`env` overrides, and the same tests-first check.
+- **Skill:** `skills/worker`. An agent has no Cloudflare account and never runs a Wrangler command that calls Cloudflare.
+- **Guardrails:** env files and `.dev.vars` are immutable; `dependency-change`. The Wrangler configuration is in the `cloudflare-workers` adapter's release execution set, so a change to it always escalates.
+- **Release:** `cloudflare-workers` only.
+- **Preview:** declared (`url`, `screenshots`) with `needsEnvironments: false`, so a Workers-only product needs no GCP `environments`; not built until ADR-0035 stage 3.
+
 ## 5. Profile-agnostic pieces (core)
 
 Every repo, regardless of profile, gets: `globalhost.yml` dispatcher, core CI (typecheck/lint/test/guardrails + zizmor/actionlint), Renovate (grouped, weekly; its PRs always reach the owner, ADR-0015), CodeQL + secret scanning where available, `docs/product/` memory (SPEC.md, DESIGN.md, DECISIONS.md), and seed-data convention (`pnpm seed` against dev only).

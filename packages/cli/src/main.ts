@@ -18,6 +18,7 @@ import {
 } from "@globalhost/core";
 import { service } from "@globalhost/profile-service";
 import { webApp } from "@globalhost/profile-web-app";
+import { worker } from "@globalhost/profile-worker";
 
 const USAGE = `Usage: globalhost <command> [options]
 
@@ -73,7 +74,7 @@ export interface CliDeps {
 }
 
 /** Every profile and adapter the factory knows. Adding one is a package plus an entry here; core doesn't change. */
-export const PROFILES: readonly Profile[] = [webApp, service];
+export const PROFILES: readonly Profile[] = [webApp, service, worker];
 export const ADAPTERS: readonly DeployAdapter[] = [cloudBuildTrigger, gceVmPull, cloudRun, cloudflareWorkers];
 
 /** The factory checkout this CLI runs from (src/ and dist/ are both three levels down). */

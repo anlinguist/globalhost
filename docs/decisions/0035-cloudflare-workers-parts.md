@@ -37,10 +37,10 @@ Cloudflare now has Worker Previews (`wrangler preview --name <name>`, Wrangler 4
 6. **A `worker` profile** (detect a Wrangler configuration, verify steps, preview kinds `url` and `screenshots`), and core stops requiring `environments` for a hosted preview whose profile declares `preview.needsEnvironments: false`. Core still names no platform. No profile allows the adapter until then, so no real `factory.yaml` can use it before stage 4.
 
 7. **Stages**, each its own PR:
-   1. the adapter, the observer branch and the health endpoint on `packages/site` (this PR; nothing deploys);
+   1. the adapter, the observer branch and the health endpoint on `packages/site` (built; nothing deploys);
    2. the release workflow, its deploy step and the Pulumi identity and secret; before it is built, check live that a Worker-scoped token can deploy a Worker with a custom domain and can't touch another script;
    3. previews (after stage 4, which they need): workflows, the Access application, cleanup; before it is built, check live that the `preview_worker` destination can be managed from the pinned Pulumi provider, that the gate holds on a preview address, that the preview credential can't change the production deployment, and that a preview can't read production secrets or bindings;
-   4. the `worker` profile and the core validation change;
+   4. the `worker` profile and the core validation change (built, ahead of 2 and 3 because it needs nothing from Cloudflare);
    5. onboard the landing page.
 
 ## Where the landing page lives

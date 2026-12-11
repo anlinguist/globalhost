@@ -73,7 +73,7 @@ pnpm + Turborepo monorepo:
 | `packages/dispatch` | Dispatcher + publisher behind the installed `globalhost.yml` workflow |
 | `packages/assess` | Onboarding assessment: deterministic checks (GitHub, git, gitleaks, gcloud), readiness score, proposed `factory.yaml`, onboarding issue body |
 | `packages/roles` | Role prompts + tool policies (planner, builder, reviewer, triager, …) |
-| `packages/profiles/*` | `web-app` and `service` (v0: Python uv or Node; no previews) are built, `chrome-extension` is planned (see PROFILES.md); `toolchains` is shared tool-version detection for profiles, not a profile |
+| `packages/profiles/*` | `web-app`, `service` (v0: Python uv or Node; no previews) and `worker` (v0: a Cloudflare Worker; ADR-0035, previews not built) are built, `chrome-extension` is planned (see PROFILES.md); `toolchains` is shared tool-version detection for profiles, not a profile |
 | `packages/adapters/*` | Deploy adapters (`cloud-run`, `cloud-build-trigger`, `gce-vm-pull`, `cloudflare-workers`, `chrome-web-store`, …) |
 | `packages/sanitize` | Untrusted-input sanitizer (vendored from gp-foundry, MIT; ADR-0001) |
 | `packages/token-broker` | Cloud Run service `globalhost-token-broker` (ADR-0022 §2): verifies a job's GitHub OIDC token and mints that one repository's App installation token with the job's permissions; the only reader of the App key once the owner flips the flag |

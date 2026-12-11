@@ -121,6 +121,8 @@ export interface PreviewContract<Cfg = unknown> {
   kinds: PreviewKind[];
   outputs: string[];
   inputs: string[];
+  /** False when hosted previews run outside the product's declared `environments` (see ProfileDescriptor). */
+  needsEnvironments?: boolean;
   build(ctx: PreviewCtx<Cfg>): Promise<PreviewResult>;
   teardown(ctx: PreviewCtx<Cfg>): Promise<void>;
 }

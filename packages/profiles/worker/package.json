@@ -1,0 +1,26 @@
+{
+  "name": "@globalhost/profile-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@globalhost/core": "workspace:*",
+    "@globalhost/profile-service": "workspace:*",
+    "@globalhost/profile-toolchains": "workspace:*",
+    "@globalhost/profile-web-app": "workspace:*"
+  },
+  "devDependencies": {
+    "@globalhost/adapter-cloudflare-workers": "workspace:*"
+  }
+}
