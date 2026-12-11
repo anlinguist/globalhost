@@ -322,6 +322,16 @@ The owner wants to use the factory from a phone, through agents they already pay
   - a form post without a valid Turnstile token for `globalhost.ai`, or with a header-injecting address, sends nothing (adversarial tests);
   - no visitor text reaches a log line.
 
+- P25-10 Cloudflare Workers parts: release and preview (ADR-0035, owner 2026-12-11): the factory releases a Worker on merge and previews it per pull request, so the landing page can stay a Worker and still be built by the factory.
+
+  **Status:** stage 1 of 5 in (adapter, observer, health endpoint on `packages/site`); nothing deploys yet. Stages 2 and 3 each start with a live check on the Cloudflare account. The landing page moves to its own product repo at stage 5 (owner, 2026-12-11).
+
+  AC:
+  - a merged Worker part is called deployed only when its health endpoint reports the merged commit; an Access login page, an error page, a body with extra fields or a hand deploy never counts (adversarial tests);
+  - the deploy token can change only that product's Worker, and the job holding it runs no product code (checked live before stage 2 is built);
+  - a pull request gets a preview address behind Access, screenshots, and its preview deleted on close;
+  - `globalhost validate` accepts a Workers-only product with no GCP environments.
+
 ## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.
