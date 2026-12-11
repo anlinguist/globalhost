@@ -9,8 +9,13 @@ Built and tested, **off by default**. Nothing is created or deployed until the o
 
 ## What it does, and what it won't
 
-- **Reads** (`products`, `inbox`, `item`, `status`, its own memory) run when the model asks. Their text goes back to the
-  model fenced as untrusted (`packages/sanitize`), and to the owner as plain text.
+- **Reads** (`products`, `inbox`, `item`, `status`, the code reads, its own memory) run when the model asks. Their text goes back to the
+  model fenced as untrusted (`packages/sanitize`), and to the owner as plain text. Reads the model asks for in one step
+  run together, at most 4 at once, and their results go back in the order asked (ADR-0030 amendment 2026-12-11).
+- **Tool-call cap:** 20 calls per owner message (`GHOST_TOOL_CALLS_PER_TURN`). A call past it isn't run: the model is told
+  why and to answer from what it has, the log gets `tool` `refused` `reason=tool_cap`, and the turn ends with a notice
+  ("Ask it to go on"). Every refused call is logged at info with a reason code (`bad_args`, `briefing`, `one_write`,
+  `unknown_repo`, `tool_cap`, …), never its text.
 - **Writes** (`file_idea`, `plan`, `build`, `steer`, `discard`, `fix_review`, `ship`, `share_preview`, `revoke_share`)
   wait for the owner's **Confirm** in the app, one at a time. Ship and share then open the ship page, where the ship
   passkey confirms them, as everywhere else.
