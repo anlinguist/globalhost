@@ -86,6 +86,8 @@ interface Conversation {
   taint: Taint;
   turns: number;
   toolCalls: number;
+  /** Set when a call is refused for the turn's tool-call cap; the turn then ends with a notice saying so. */
+  capHit: boolean;
   lastActive: number;
   /** The conversation's totals, across resumes. */
   costUsd: number;
@@ -216,6 +218,37 @@ export function shotBlocks(shots: readonly LoadedShot[]): MessageBlock[] {
   ]);
 }
 const id = () => randomBytes(18).toString("base64url");
+
+/** How many read-only tool calls of one batch run at once. */
+export const PARALLEL_READS = 4;
+
+/**
+ * Runs `run` over `items`, at most `limit` at a time, started in order, and hands each result to `deliver` in the
+ * items' order (an item's result waits for the ones before it). A run that throws is rethrown after the others settle.
+ */
+export async function runOrdered<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>, deliver: (result: R, item: T) => Promise<void>): Promise<void> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const settled = items.map(async (item) => {
+    while (active >= limit) await new Promise<void>((r) => waiting.push(r));
+    active++;
+    try {
+      return { ok: true as const, value: await run(item) };
+    } catch (error) {
+      return { ok: false as const, error };
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  });
+  let failure: { error: unknown } | undefined;
+  for (let i = 0; i < items.length; i++) {
+    const r = await settled[i]!;
+    if (!r.ok) failure ??= { error: r.error };
+    else if (!failure) await deliver(r.value, items[i]!);
+  }
+  if (failure) throw failure.error;
+}
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** What the model is told when a read fails; fixed text only. */
@@ -697,6 +730,7 @@ export class Harness {
         taint,
         turns: u.turns,
         toolCalls: 0,
+        capHit: false,
         lastActive: this.d.now(),
         costUsd: u.usd,
         inputTokens: u.inputTokens,
@@ -795,6 +829,7 @@ export class Harness {
   private async turn(conv: Conversation, kick: () => Promise<void>, sink: Sink, ownerTurn: boolean): Promise<string> {
     const deadline = this.d.now() + this.d.cfg.limits.turnSeconds * 1000;
     let stop = "stream_lost";
+    conv.capHit = false;
     const queue: Extract<GhostEvent, { type: "tool_use" }>[] = [];
     // A session that goes quiet past the deadline is interrupted, which ends the turn with an idle event.
     const watchdog = setTimeout(() => void this.d.api.interrupt(conv.sessionId).catch(() => undefined), this.d.cfg.limits.turnSeconds * 1000);
@@ -842,150 +877,158 @@ export class Harness {
       clearTimeout(watchdog);
       conv.lastActive = this.d.now();
     }
+    // Ghost was cut off mid-search: say so, so a turn that ends without an answer isn't a mystery.
+    if (conv.capHit && stop === "end_turn") {
+      sink({ type: "notice", code: "tool_cap", text: `Ghost reached its limit of ${this.d.cfg.limits.toolCallsPerTurn} tool calls for one message, so it stopped looking. Ask it to go on.` });
+    }
     // Settled while the conversation is still busy, so its next turn reserves against the settled numbers.
     await this.settle(conv, stop, sink, ownerTurn);
     return stop;
   }
 
-  /** Runs one batch of tool calls. True when a write now waits for the owner. */
+  /**
+   * Runs one batch of tool calls. True when a write now waits for the owner.
+   *
+   * Read-only calls (the MCP reads and `memory_read`) run together, at most PARALLEL_READS at once, and their results go
+   * to the owner and back to the session in the batch's order (the session matches them by id). The rest follow one at
+   * a time: the local tools, then writes last, so a write's taint check sees everything the batch read, and only one
+   * write per batch waits for the owner's Confirm.
+   */
   private async tools(conv: Conversation, batch: Extract<GhostEvent, { type: "tool_use" }>[], sink: Sink): Promise<boolean> {
-    const L = this.d.cfg.limits;
-    // Reads first, the single write last, so the session's other calls are answered before it pauses.
-    const ordered = [...batch.filter((b) => !isWriteTool(b.name)), ...batch.filter((b) => isWriteTool(b.name))];
-    let write: PendingWrite | undefined;
-    for (const call of ordered) {
-      const reply = (text: string, isError: boolean) => this.d.api.sendToolResult(conv.sessionId, call.id, text, isError);
-      const refuse = async (text: string) => {
-        sink({ type: "tool_result", call: call.id, name: call.name.slice(0, 40), text, isError: true });
-        await reply(text, true);
-      };
-      if (++conv.toolCalls > L.toolCallsPerTurn) {
-        await refuse("Tool call limit for this turn reached. Answer the owner with what you have.");
-        continue;
-      }
-      const checked = parseArgs(call.name, call.input);
-      if (!checked.ok) {
-        await refuse(checked.text);
-        continue;
-      }
-      const args = checked.args as Record<string, unknown>;
-      const repo = typeof args.repo === "string" ? args.repo : undefined;
-
-      if (checked.tool === "suggest_action") {
-        // No effect but a highlight, and only on a button the app itself offered for this conversation's item.
-        const action = args.action_id as BriefAction;
-        const offered = conv.subject?.offered ?? [];
-        if (!offered.includes(action)) {
-          await refuse(offered.length ? `Not offered. The buttons offered are: ${offered.join(", ")}.` : "No buttons are offered in this conversation.");
-          continue;
-        }
-        sink({ type: "suggest", action });
-        await reply("Highlighted for the owner. It does nothing until they tap it.", false);
-        continue;
-      }
-      if (conv.briefing) {
-        // A briefing authorizes nothing: no writes or preferences, and reads only of the item's own repo, or `status`.
-        const own = conv.subject && repo !== undefined && repo.toLowerCase() === conv.subject.repo.toLowerCase();
-        const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read" || isCodeTool(checked.tool)) && own);
-        if (!allowed) {
-          this.d.log("WARNING", "brief", { tool: checked.tool, outcome: "refused" });
-          await refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary and code, or status.");
-          continue;
-        }
-      }
-      sink({ type: "tool", call: call.id, name: checked.tool, phase: "start" });
-
-      if (isWriteTool(checked.tool)) {
-        if (write) {
-          await refuse("One write at a time: wait for the owner's answer to the first, then ask again.");
-          continue;
-        }
-        // In an item's conversation a steer goes to that item, unless the owner's own latest message names another.
-        if (checked.tool === "steer" && conv.subject && !steerTargetOk(conv.subject, String(repo), Number(args.number), lastOwnerText(conv.items))) {
-          this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: "other_item" });
-          await refuse(`In this conversation a steer goes to ${conv.subject.repo}#${conv.subject.number}. To steer another item, the owner has to name it (for example ${String(repo)}#${Number(args.number)}).`);
-          continue;
-        }
-        const ok = conv.taint.checkWrite(String(repo));
-        if (!ok.ok) {
-          this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: ok.code });
-          await refuse(ok.text);
-          continue;
-        }
-        write = { action: id(), toolUseId: call.id, tool: checked.tool, args };
-        continue;
-      }
-
-      if (checked.tool === "propose_preference") {
-        const ok = conv.taint.checkWrite(String(repo));
-        const r = ok.ok ? this.dir.get(String(repo)) : undefined;
-        if (!ok.ok || !r) {
-          await refuse(ok.ok ? "Not a configured product." : ok.text);
-          continue;
-        }
-        const diff = await this.d.memory.propose(r, String(args.preference), args.replaces as string | undefined, conv.id).catch(() => ({ error: "memory unavailable" }));
-        if ("error" in diff) {
-          await refuse(`Not proposed: ${diff.error}.`);
-          continue;
-        }
-        sink({ type: "memory", ...diff });
-        sink({ type: "tool_result", call: call.id, name: "propose_preference", text: "Shown to you as a change to remember.", isError: false });
-        await reply("Proposed. The owner sees the change and it is kept only if they confirm it; don't assume it's kept.", false);
-        continue;
-      }
-
-      const readable = conv.taint.checkRead(repo);
-      if (!readable.ok) {
-        await refuse(readable.text);
-        continue;
-      }
-
-      if (checked.tool === "memory_read") {
-        const r = this.dir.get(String(repo))!;
-        conv.taint.noteRead("memory_read", { repo: r.name });
-        const text = await this.d.memory
-          .read(r, async () => {
-            const o = await this.d.grant.call("inbox", { repo: r.name });
-            return o.kind === "ok" && !o.isError ? o.text : null;
-          })
-          .catch(() => fenceUntrusted({ source: "ghost-memory", text: "The summary couldn't be read." }));
-        sink({ type: "tool_result", call: call.id, name: "memory_read", text, isError: false });
-        await reply(text, false);
-        continue;
-      }
-
-      if (checked.tool === "connector_read") {
-        // Stubbed (ADR-0024 §6): connectors are named and read-only, and none is built yet.
-        conv.taint.noteRead("connector_read", { repo: String(repo) });
-        const on = this.d.cfg.connectors[args.connector as keyof GhostConfig["connectors"]] === "read";
-        await refuse(on ? `The ${String(args.connector)} connector isn't available yet.` : `The ${String(args.connector)} connector is off.`);
-        continue;
-      }
-
-      if (isReadTool(checked.tool)) {
-        const mcpArgs = checked.tool === "inbox" || checked.tool === "item" || checked.tool === "products" ? { ...args, structured: true } : args;
-        const o = await this.d.grant.call(checked.tool, mcpArgs);
-        if (o.kind !== "ok") {
-          const text = outcomeText(o);
-          if (o.kind === "not_connected") sink({ type: "notice", code: "not_connected", text });
-          await refuse(text);
-          continue;
-        }
-        conv.taint.noteRead(checked.tool, { ...(repo !== undefined ? { repo } : {}) }, o.structured);
-        sink({ type: "tool_result", call: call.id, name: checked.tool, text: o.text, isError: o.isError });
-        // Code keeps its exact characters (NFC, not NFKC) and a code read's larger cap (packages/mcp `code.ts`).
-        const fenceOpts = isCodeTool(checked.tool) ? { maxLength: MAX_CODE_TEXT, normalization: "NFC" as const } : { maxLength: MAX_TOOL_TEXT };
-        await reply(fenceUntrusted({ source: `mcp:${checked.tool}`, text: o.text }, fenceOpts), o.isError);
-        continue;
-      }
-      if (isLocalTool(checked.tool)) await refuse("Not available.");
-    }
+    const parallel = (c: { name: string }) => isReadTool(c.name) || c.name === "memory_read";
+    const reads = batch.filter(parallel);
+    const rest = [...batch.filter((b) => !parallel(b) && !isWriteTool(b.name)), ...batch.filter((b) => isWriteTool(b.name))];
+    const state: { write?: PendingWrite } = {};
+    await runOrdered(
+      reads,
+      PARALLEL_READS,
+      async (call) => {
+        // A read's start shows at once; its result and its reply wait for the calls before it.
+        const out: Array<() => unknown> = [];
+        const held: Sink = (e) => (e.type === "tool" ? sink(e) : void out.push(() => sink(e)));
+        await this.one(conv, call, held, async (text, isError) => void out.push(() => this.d.api.sendToolResult(conv.sessionId, call.id, text, isError)), state);
+        return out;
+      },
+      async (out) => {
+        for (const f of out) await f();
+      },
+    );
+    for (const call of rest) await this.one(conv, call, sink, (text, isError) => this.d.api.sendToolResult(conv.sessionId, call.id, text, isError), state);
+    const write = state.write;
     if (!write) return false;
     conv.pending = write;
     const warning = conv.taint.warningFor(String(write.args.repo));
     const summary = describeWrite(write.tool, write.args);
     sink({ type: "confirm", action: write.action, tool: write.tool, summary: warning ? `${summary}. ${warning}` : summary, args: write.args, ...(warning ? { warning } : {}) });
     return true;
+  }
+
+  /** One tool call: checked, then run (a read), answered here (a local tool), or held as the batch's write. */
+  private async one(conv: Conversation, call: Extract<GhostEvent, { type: "tool_use" }>, sink: Sink, reply: (text: string, isError: boolean) => Promise<void>, state: { write?: PendingWrite }): Promise<void> {
+    const L = this.d.cfg.limits;
+    const known = isReadTool(call.name) || isWriteTool(call.name) || isLocalTool(call.name) ? call.name : "unknown";
+    // Every refusal is logged with a reason code (never its text), and the model is told why, so it can go on.
+    const refuse = async (text: string, reason: string) => {
+      this.d.log("INFO", "tool", { tool: known, outcome: "refused", reason });
+      sink({ type: "tool_result", call: call.id, name: call.name.slice(0, 40), text, isError: true });
+      await reply(text, true);
+    };
+    if (++conv.toolCalls > L.toolCallsPerTurn) {
+      conv.capHit = true;
+      return refuse(
+        `Not run: this turn's limit of ${L.toolCallsPerTurn} tool calls is used up. Answer the owner now from what you've read so far, say what you didn't get to check, and that they can ask you to go on.`,
+        "tool_cap",
+      );
+    }
+    const checked = parseArgs(call.name, call.input);
+    if (!checked.ok) return refuse(checked.text, "bad_args");
+    const args = checked.args as Record<string, unknown>;
+    const repo = typeof args.repo === "string" ? args.repo : undefined;
+
+    if (checked.tool === "suggest_action") {
+      // No effect but a highlight, and only on a button the app itself offered for this conversation's item.
+      const action = args.action_id as BriefAction;
+      const offered = conv.subject?.offered ?? [];
+      if (!offered.includes(action)) return refuse(offered.length ? `Not offered. The buttons offered are: ${offered.join(", ")}.` : "No buttons are offered in this conversation.", "not_offered");
+      sink({ type: "suggest", action });
+      return reply("Highlighted for the owner. It does nothing until they tap it.", false);
+    }
+    if (conv.briefing) {
+      // A briefing authorizes nothing: no writes or preferences, and reads only of the item's own repo, or `status`.
+      const own = conv.subject && repo !== undefined && repo.toLowerCase() === conv.subject.repo.toLowerCase();
+      const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read" || isCodeTool(checked.tool)) && own);
+      if (!allowed) {
+        this.d.log("WARNING", "brief", { tool: checked.tool, outcome: "refused" });
+        return refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary and code, or status.", "briefing");
+      }
+    }
+    sink({ type: "tool", call: call.id, name: checked.tool, phase: "start" });
+
+    if (isWriteTool(checked.tool)) {
+      if (state.write) return refuse("One write at a time: wait for the owner's answer to the first, then ask again.", "one_write");
+      // In an item's conversation a steer goes to that item, unless the owner's own latest message names another.
+      if (checked.tool === "steer" && conv.subject && !steerTargetOk(conv.subject, String(repo), Number(args.number), lastOwnerText(conv.items))) {
+        this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: "other_item" });
+        return refuse(`In this conversation a steer goes to ${conv.subject.repo}#${conv.subject.number}. To steer another item, the owner has to name it (for example ${String(repo)}#${Number(args.number)}).`, "other_item");
+      }
+      const ok = conv.taint.checkWrite(String(repo));
+      if (!ok.ok) {
+        this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: ok.code });
+        return refuse(ok.text, ok.code);
+      }
+      state.write = { action: id(), toolUseId: call.id, tool: checked.tool, args };
+      return;
+    }
+
+    if (checked.tool === "propose_preference") {
+      const ok = conv.taint.checkWrite(String(repo));
+      const r = ok.ok ? this.dir.get(String(repo)) : undefined;
+      if (!ok.ok || !r) return refuse(ok.ok ? "Not a configured product." : ok.text, ok.ok ? "unknown_repo" : ok.code);
+      const diff = await this.d.memory.propose(r, String(args.preference), args.replaces as string | undefined, conv.id).catch(() => ({ error: "memory unavailable" }));
+      if ("error" in diff) return refuse(`Not proposed: ${diff.error}.`, "memory");
+      sink({ type: "memory", ...diff });
+      sink({ type: "tool_result", call: call.id, name: "propose_preference", text: "Shown to you as a change to remember.", isError: false });
+      return reply("Proposed. The owner sees the change and it is kept only if they confirm it; don't assume it's kept.", false);
+    }
+
+    const readable = conv.taint.checkRead(repo);
+    if (!readable.ok) return refuse(readable.text, readable.code);
+
+    if (checked.tool === "memory_read") {
+      const r = this.dir.get(String(repo))!;
+      conv.taint.noteRead("memory_read", { repo: r.name });
+      const text = await this.d.memory
+        .read(r, async () => {
+          const o = await this.d.grant.call("inbox", { repo: r.name });
+          return o.kind === "ok" && !o.isError ? o.text : null;
+        })
+        .catch(() => fenceUntrusted({ source: "ghost-memory", text: "The summary couldn't be read." }));
+      sink({ type: "tool_result", call: call.id, name: "memory_read", text, isError: false });
+      return reply(text, false);
+    }
+
+    if (checked.tool === "connector_read") {
+      // Stubbed (ADR-0024 §6): connectors are named and read-only, and none is built yet.
+      conv.taint.noteRead("connector_read", { repo: String(repo) });
+      const on = this.d.cfg.connectors[args.connector as keyof GhostConfig["connectors"]] === "read";
+      return refuse(on ? `The ${String(args.connector)} connector isn't available yet.` : `The ${String(args.connector)} connector is off.`, "connector");
+    }
+
+    if (isReadTool(checked.tool)) {
+      const mcpArgs = checked.tool === "inbox" || checked.tool === "item" || checked.tool === "products" ? { ...args, structured: true } : args;
+      const o = await this.d.grant.call(checked.tool, mcpArgs);
+      if (o.kind !== "ok") {
+        const text = outcomeText(o);
+        if (o.kind === "not_connected") sink({ type: "notice", code: "not_connected", text });
+        return refuse(text, o.kind);
+      }
+      conv.taint.noteRead(checked.tool, { ...(repo !== undefined ? { repo } : {}) }, o.structured);
+      sink({ type: "tool_result", call: call.id, name: checked.tool, text: o.text, isError: o.isError });
+      // Code keeps its exact characters (NFC, not NFKC) and a code read's larger cap (packages/mcp `code.ts`).
+      const fenceOpts = isCodeTool(checked.tool) ? { maxLength: MAX_CODE_TEXT, normalization: "NFC" as const } : { maxLength: MAX_TOOL_TEXT };
+      return reply(fenceUntrusted({ source: `mcp:${checked.tool}`, text: o.text }, fenceOpts), o.isError);
+    }
+    if (isLocalTool(checked.tool)) return refuse("Not available.", "not_available");
   }
 
   /**
