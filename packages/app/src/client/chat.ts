@@ -21,6 +21,7 @@ import { shotStrip } from "./shot-strip.js";
 import { FALLBACK_DEFAULT, FALLBACK_REASON, type BriefActionId } from "./briefing.js";
 import {
   canSend,
+  chatBody,
   confirmKindOf,
   ERROR_TEXT,
   confirmExpired,
@@ -503,14 +504,38 @@ function connectButton(label: string, cls = "btn primary"): HTMLButtonElement {
   return go;
 }
 
+// ---- the empty chat and the current project (ADR-0030 amendment 2026-12-11) -----------------------------------------
+// app.ts owns the picked project: it draws the empty chat's summary (view.ts homeView) and says which project a new
+// conversation is tied to. Only the first message of a conversation carries it, as its own field (chatBody).
+
+let home: ((focus: () => void) => Node) | null = null;
+let project: { label: string; repos: string[] } | null = null;
+
+const focusComposer = (): void => composer.input.focus({ preventScroll: true });
+
 function emptyState(): HTMLElement {
   const box = el("div", "chat-empty");
-  box.append(
-    mark(40),
-    el("h2", "chat-empty-title", "Ask about your products"),
-    el("p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."),
-  );
+  box.append(mark(40));
+  if (home) box.append(home(focusComposer));
+  else box.append(el("h2", "chat-empty-title", "Ask about your products"), el("p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."));
   return box;
+}
+
+/** Sets how the empty chat is drawn, and redraws it if it's showing. */
+export function setHome(draw: (focus: () => void) => Node): void {
+  home = draw;
+  refreshHome();
+}
+
+/** Redraws the empty chat (the project or its data changed). Nothing happens once a conversation has started. */
+export function refreshHome(): void {
+  const shown = thread.querySelector(".chat-empty");
+  if (shown && conversation === undefined && !brief) shown.replaceWith(emptyState());
+}
+
+/** The project a new conversation is tied to; null for "All products". */
+export function setProject(p: { label: string; repos: string[] } | null): void {
+  project = p;
 }
 
 // ---- the owner's messages, with their attachments ---------------------------------------------------------------------
@@ -575,7 +600,7 @@ function submit(): void {
   // The backend needs some text; files sent on their own go with a short default line.
   turnSuggest = null;
   const ctx = brief;
-  void stream("/api/ghost/chat", { ...(conversation ? { conversation } : {}), message: text || FILES_ONLY_MESSAGE, ...(ids.length ? { attachments: ids } : {}) }).then(() => {
+  void stream("/api/ghost/chat", chatBody(conversation, text || FILES_ONLY_MESSAGE, ids, project)).then(() => {
     // In an item's conversation, a reply that recommends one of its buttons brings the buttons back.
     const pick = turnSuggest;
     if (ctx && brief === ctx && pick && ctx.offered.some((o) => o.id === pick)) appendButtons(ctx, pick);
