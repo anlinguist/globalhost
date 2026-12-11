@@ -324,7 +324,7 @@ The owner wants to use the factory from a phone, through agents they already pay
 
 - P25-10 Cloudflare Workers parts: release and preview (ADR-0035, owner 2026-12-11): the factory releases a Worker on merge and previews it per pull request, so the landing page can stay a Worker and still be built by the factory.
 
-  **Status:** stages 1 and 4 of 5 in (adapter, observer, health endpoint on `packages/site`; the `worker` profile and Workers-only validation); nothing deploys yet. Stages 2 and 3 each start with a live check on the Cloudflare account. The landing page moves to its own product repo at stage 5 (owner, 2026-12-11).
+  **Status:** stages 1, 2 and 4 of 5 built (adapter, observer, health endpoint on `packages/site`; the release workflow, its deploy job and the Pulumi identity, token and secret; the `worker` profile and Workers-only validation). The stage 2 live check is done (ADR-0035 decision 3); no product uses the workflow yet. Stage 3 (previews) starts with its own live check. The landing page moves to its own product repo at stage 5 (owner, 2026-12-11).
 
   AC:
   - a merged Worker part is called deployed only when its health endpoint reports the merged commit; an Access login page, an error page, a body with extra fields or a hand deploy never counts (adversarial tests);

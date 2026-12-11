@@ -83,8 +83,8 @@ describe("release execution set", () => {
 });
 
 describe("release safety", () => {
-  it("declares nothing until the release workflow exists, so L3 is refused", () => {
-    expect(cloudflareWorkers.releaseSafety!(config)).toEqual({ buildDeploySplit: false, stagedRollout: false, autoRollback: false });
+  it("declares the build/deploy split and the rollback, and no staged rollout, so L3 is refused", () => {
+    expect(cloudflareWorkers.releaseSafety!(config)).toEqual({ buildDeploySplit: true, stagedRollout: false, autoRollback: true });
   });
 });
 

@@ -35,6 +35,10 @@
 #   cloud-run-rollback  the same job's last step, `if: cancelled() || failure()`: if this commit's rollout didn't
 #                  finish, puts 100% back on the revision it recorded as previous. Idempotent; runs no product code.
 #                  Needs the deployer's WIF and GLOBALHOST_PROD_PROJECT/_CLOUD_RUN_CONFIG.
+#   worker-release-deploy  the cloudflare-workers release workflow's deploy job (ADR-0035), after verify-owner-merge,
+#                  the credential-free build and google-github-actions/auth: reads the Worker's deploy token from
+#                  Secret Manager, uploads a version with the factory's pinned Wrangler and deploys it. Runs no
+#                  product code. Puts the previous version back if the Worker doesn't report the commit.
 #   tests-first    globalhost-tests-first.yml (P2-02, ADR-0029): the acceptance-tests-first check on a factory PR. Runs PR
 #                  code, so give it no token, secret or environment: it reads the full-history checkout in
 #                  GITHUB_WORKSPACE, GLOBALHOST_PR_BASE_SHA / GLOBALHOST_PR_HEAD_SHA, and GLOBALHOST_PRODUCT_PATH (the
@@ -46,10 +50,10 @@
 #                  to check, neutral otherwise. Needs GITHUB_TOKEN with checks: write.
 # Environment each step needs: packages/dispatch/README.md.
 name: globalhost
-description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish, cloud-run-deploy, cloud-run-rollback, tests-first or tests-first-report)
+description: Run one globalhost dispatcher step (gate, run, observe, review-gate, review, verify-owner-merge, ship, guardrails, vm-release-publish, cloud-run-deploy, cloud-run-rollback, worker-release-deploy, tests-first or tests-first-report)
 inputs:
   step:
-    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | cloud-run-deploy | cloud-run-rollback | tests-first | tests-first-report
+    description: gate | run | observe | review-gate | review | verify-owner-merge | ship | guardrails | vm-release-publish | cloud-run-deploy | cloud-run-rollback | worker-release-deploy | tests-first | tests-first-report
     required: true
   owner-ids:
     description: "verify-owner-merge, ship, guardrails: the owners' GitHub user IDs, comma-separated. Written in the workflow file, never read from factory.yaml"

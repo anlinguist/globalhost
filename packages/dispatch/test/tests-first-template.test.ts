@@ -85,7 +85,7 @@ describe("globalhost-tests-first.yml template", () => {
     expect(workflow).toContain("step: tests-first");
     expect(action).toContain("\n  phase-minutes:\n");
     expect(action).toContain("GLOBALHOST_TESTS_FIRST_PHASE_MINUTES: ${{ inputs.phase-minutes }}");
-    expect(action).toMatch(/\| vm-release-publish \| cloud-run-deploy \| cloud-run-rollback \| tests-first \| tests-first-report\n/);
+    expect(action).toMatch(/\| vm-release-publish \| cloud-run-deploy \| cloud-run-rollback \| worker-release-deploy \| tests-first \| tests-first-report\n/);
     expect(action).toContain("\n  total-minutes:\n");
     expect(action).toContain("GLOBALHOST_TESTS_FIRST_TOTAL_MINUTES: ${{ inputs.total-minutes }}");
   });

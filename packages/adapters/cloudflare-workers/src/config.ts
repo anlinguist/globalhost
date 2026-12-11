@@ -22,6 +22,19 @@ export const WRANGLER_CONFIG_PATTERN = /^(?=.{1,100}$)(?:[A-Za-z0-9_][A-Za-z0-9_
 /** Every Wrangler configuration file name. All three in the configured file's directory are in the release set. */
 export const WRANGLER_CONFIG_NAMES = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"] as const;
 
+/** An npm script name, as the build job runs it (`npm run <name>`). */
+const NPM_SCRIPT_PATTERN = /^[a-z][a-z0-9:_-]{0,40}$/;
+/** The built static assets, relative to the part's path: a plain directory path, at most four segments. */
+export const ASSETS_DIR_PATTERN = /^(?=.{1,100}$)[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_-]*){0,3}$/;
+/** The Secret Manager secret holding the deploy token: `projects/<project>/secrets/<name>`. The job reads its latest version. */
+export const DEPLOY_SECRET_PATTERN = /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/secrets\/[A-Za-z0-9_-]{1,255}$/;
+
+const buildSchema = z.strictObject({
+  nodeVersion: z.number().int().min(22).max(24).default(24),
+  /** npm scripts run after `npm ci`, in order. */
+  scripts: z.array(z.string().regex(NPM_SCRIPT_PATTERN, { error: "must be an npm script name" })).min(1).max(5).default(["build"]),
+});
+
 export const cloudflareWorkersConfigSchema = z.strictObject({
   /** The Worker's script name, as `name` in its Wrangler configuration. */
   worker: z.string().regex(WORKER_NAME_PATTERN, { error: "must be a Worker name: lowercase letters, digits and inner dashes, at most 50 characters" }),
@@ -36,6 +49,12 @@ export const cloudflareWorkersConfigSchema = z.strictObject({
     .regex(WRANGLER_CONFIG_PATTERN, { error: "must be a wrangler.jsonc, wrangler.json or wrangler.toml file, at most two directories below the part" })
     .refine((p) => !GENERATED_DIR.test(p), { error: "must be a tracked file, not one under dist, build, out or node_modules" })
     .default("wrangler.jsonc"),
+  /** How the release workflow's build job builds the Worker. No credentials exist in that job. */
+  build: buildSchema.default({ nodeVersion: 24, scripts: ["build"] }),
+  /** The built static assets directory, relative to the part's path (the Wrangler configuration's `assets.directory`). Omit for a Worker with none. */
+  assets: z.string().regex(ASSETS_DIR_PATTERN, { error: "must be a directory path relative to the part" }).optional(),
+  /** Where the deploy token lives (set by the owner's Pulumi). Needed to render the release workflow, not to observe. */
+  deploySecret: z.string().regex(DEPLOY_SECRET_PATTERN, { error: "must be projects/<project>/secrets/<name>" }).optional(),
   /** Repo-relative globs of anything else that runs with release credentials. Rarely needed. */
   releaseInputs: z.array(z.string().regex(GLOB_PATTERN, { error: "must be a glob" })).max(100).optional(),
 });
