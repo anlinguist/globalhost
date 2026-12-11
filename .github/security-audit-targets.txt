@@ -1,0 +1,6 @@
+# Repos security-audit.yml may audit (ADR-0012 amendment 2026-12-11): `owner/name id`, exact casing, one per line.
+# A private repo also needs an `auditRepos` entry in infra/factory (its read token comes from the token broker) and
+# the factory App installed on it. This file is public: listing a repo publishes its name.
+anlinguist/globalhost 1437394155
+anlinguist/numu-know 338675328
+anlinguist/piglet 1492999869

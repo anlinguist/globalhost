@@ -9,12 +9,14 @@ export {
   loadRuntimeConfig,
   parseBrokerConfig,
   usesMergeApp,
+  usesTargets,
   type BrokerConfig,
   type BrokerConfigInput,
   type Job,
   type Permissions,
   type Repository,
 } from "./config.js";
+export { ClaimError, gcsClaimRun, type ClaimResult, type ClaimRun } from "./gcs-once.js";
 export { MintError, appJwt, mintInstallationToken, withinPermissions, type MintedToken, type MintOptions } from "./github.js";
 export { JwksCache, parseJwks, type KeyLookup, type KeySource } from "./jwks.js";
 export { verifyGitHubOidc, type RejectReason, type VerifyResult } from "./jwt.js";

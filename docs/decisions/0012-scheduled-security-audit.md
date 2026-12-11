@@ -1,6 +1,6 @@
 # ADR-0012: LLM security audit (Actions now, runner later)
 
-- Status: accepted; amended 2026-10-28 to run on demand only, after the first real run was much slower and costlier than expected; amended 2026-12-11 for the unit-review version of the skill (see the end).
+- Status: accepted; amended 2026-10-28 to run on demand only, after the first real run was much slower and costlier than expected; amended 2026-12-11 for the unit-review version of the skill, and again to audit listed product repos too (see the end).
 - Date: 2026-10-28
 
 ## Context
@@ -105,9 +105,38 @@ Upstream rebuilt the skill (commit `b76cf16`, 2026-12-09). Its default full audi
     - any `--repo` other than the checkout;
     - a run from any working directory but the checkout. The scripts resolve some paths against `--repo` and others against the working directory, so both must be the checkout. `advise` and `plan-units` get `--repo <checkout>` added when it's missing.
   - It then starts the script with a fixed environment. That means no inherited token (the job's `ACTIONS_*` variables), no global or system git config, `core.fsmonitor=false`, `safe.bareRepository=explicit`, and `GIT_CEILING_DIRECTORIES`. So git reads only the checkout's own config, which `actions/checkout` wrote and the workflow made read-only.
-  - The wrapper takes its roots from `security-audit-paths.json`, beside the checkout. The workflow writes that file before the agent starts and makes it read-only. The wrapper never reads the roots from its arguments or its environment.
+  - The wrapper takes its roots from `security-audit-paths.json`, beside the checkout (beside the wrapper's own copy since the product-repos amendment below). The workflow writes that file before the agent starts and makes it read-only. The wrapper never reads the roots from its arguments or its environment.
   - `infra/factory/test/audit-skill.test.ts` tests each refusal.
   - Residual notes from review are tracked in globalhost-ops.
 - **Verified locally** against this repo, without a model: `advise` and `plan-units` ran through the wrapper. The wrapper refused an agent-written `--repo`, a `--sarif` outside the output directory, `scan-deps`, `..` and a symlink out of the checkout, and the script's environment no longer held the job's `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. The CLI checks (an unlisted command, a chained command, `node <skill>/…` called directly, a write outside the output directory) need a model call. Check them on the first run (below).
 - **First run.** Read `claude-result.json` and `claude-stderr.log` in the bucket. Every `audit-skill: refused` line and every denied tool call should come from a step the prompt didn't allow. `tmp/` and the step outputs should be the only new paths under the output directory. Nothing should appear outside it.
 
+## Amendment 2026-12-11: auditing product repos
+
+**Context.** The owner wants the same on-demand audit for product repos, not only this one, before the factory runner takes it over (decision 7).
+
+**Decision.**
+1. **Target selection.** `workflow_dispatch` takes `repo` (default `anlinguist/globalhost`) and an optional `ref` (default: the target's default branch). Both reach trusted code only through env. `.github/scripts/audit-target.sh` checks them before anything uses them. `repo` must match a fixed `owner/name` pattern and appear, exact casing, in the checked-in `.github/security-audit-targets.txt` (`owner/name id`). `ref` must be a plain branch, tag or commit: no `..`, no leading `-`, `/` or `.`, nothing outside `[A-Za-z0-9._/-]`, and no pull request refs or `refs/` namespace other than `refs/heads/` and `refs/tags/`. After the checkout, the commit must be on one of the target's own branches or tags. Anything else fails the run. Listing a repo publishes its name, because the file is public.
+2. **Checkout.** The job checks out this repo first, only to run the check and to keep a copy of the skill and of the wrapper `audit-skill.mjs` in `$RUNNER_TEMP/factory`. Then it empties the workspace and checks out the target there (`persist-credentials: false`, full history). Trusted code exports the target's history, as before.
+   - The target's visibility comes from `GET /repositories/<listed id>` with the job's own `GITHUB_TOKEN`. That token can read public repos only, so a 404 means private. A public target whose name no longer matches its listed id fails the run.
+   - A **public** target is checked out with that read-only `GITHUB_TOKEN`.
+   - A **private** target needs a token from the token broker (ADR-0022 §2). The broker gains a job kind with a `target`: an `audit-<id>` job on this repo (`security-audit.yml`, `refs/heads/main`, `workflow_dispatch`, environment `security-audit`, GitHub-hosted runner). It mints for the target, not the caller's own repo, and only `contents: read`. The broker's schema refuses a target job with any other permission, with the merge App, or with the caller's own repo as its target.
+   - The broker mints at most one target token per workflow run and attempt (`run_id`, `run_attempt`), whichever target is asked for. It records each one as a GCS object created only if absent (`ifGenerationMatch=0`), under `globalhost-runs/token-broker/audit-runs/` (30-day lifecycle). Its runtime identity gains object create on that prefix only. With no record store, or a store error, it refuses.
+   - The targets come from infra/factory's `auditRepos`. Each must also be in the allowlist file, and a test checks the stack config against that file.
+   - The workflow checks that the response is for the listed id and grants only `contents`/`metadata` read. It passes the token to the checkout step alone, then revokes it (`DELETE /installation/token`); if the revoke fails, the run stops before the agent starts. If the App isn't installed on the target, the broker answers 502 and the run fails with that hint.
+3. **Reports.** The audit job fetches only `report/baseline.json` from a prior run. Reports for this repo keep their keys (`globalhost/runs/<run>`, pointer `globalhost/published/latest`). Any other target is keyed by name: `globalhost/runs/<owner>/<name>/<run>`, pointer `globalhost/published/<owner>/<name>/latest`. The auditor's existing grant (create under `globalhost/runs/`) covers both. The publisher's pointer grant widens from that one object to any `globalhost/published/…/latest` object. Until the owner re-runs the bootstrap script, a product target's pointer write fails with a warning and its next run has no prior.
+4. **The agent's commands come from this repo only.** The workspace now holds the target, so the wrapper, its paths file and the skill are taken from `$RUNNER_TEMP/factory` (copied before the target checkout, read-only before the agent starts). The allowlist entry is `Bash(node $RUNNER_TEMP/factory/audit-skill.mjs:*)`, and the paths file sits beside the wrapper, not beside the checkout. The wrapper refuses to run from inside the checkout or the output directory. This replaces the unit-review amendment's `<checkout>/.github/scripts/audit-skill.mjs`.
+   - `--exclude skills/security-audit` and leaving the vendored copy out of the threat-model choice apply only when the target is this repo.
+   - The GCP credential removal of the unit-review amendment is unchanged: the auditor authenticates after the target checkout, and its credentials file (in the target's workspace) and gcloud's cache are deleted before the agent starts.
+5. **Issues.** The publisher files every issue in `globalhost-ops`, titled and labelled with the target repo. Nothing is written to the target repo, public or private. The two-job, two-identity split is unchanged.
+
+**Consequences.**
+- **Owner steps.**
+  - Re-run `infra/bootstrap/security-audit.sh` (the publisher's pointer condition).
+  - For private targets:
+    - the PR that bumps `tokenBroker.image` to the broker image built from this change, with `auditRepos` set;
+    - `pulumi up` (2 changes: the broker service update, and its create grant on `globalhost-runs/token-broker/audit-runs/`);
+    - the repo variable `GLOBALHOST_TOKEN_BROKER_URL` on this repo;
+    - the factory App installed on each such target.
+- Residual notes from review are tracked in globalhost-ops.
+- **Limits.** A target must be a repo the factory App can be installed on. Private repos under another account or org are out of scope until the App is installed there and they're listed. 

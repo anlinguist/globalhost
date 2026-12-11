@@ -129,7 +129,7 @@ Nothing on a prod project or `globalhost-runs`, no images, no secret. After `pul
 
 ### Token broker (ADR-0022 §2, `src/broker.ts`, `packages/token-broker`)
 
-Created once `tokenBroker` (`{ image, appId }`) is set. The allowlist is derived from `dispatchRepos` (each repo's `dispatch` job) and `reviewRepos` (its `review` job), validated with the broker's own schema at `pulumi preview`, and passed to the service as `TOKEN_BROKER_CONFIG`.
+Created once `tokenBroker` (`{ image, appId }`) is set. The allowlist is derived from `dispatchRepos` (each repo's `dispatch` job) and `reviewRepos` (its `review` job), validated with the broker's own schema at `pulumi preview`, and passed to the service as `TOKEN_BROKER_CONFIG`. `auditRepos` (`[{ name, id }]`, private repos only; each also in `.github/security-audit-targets.txt`) adds one `audit-<id>` job to the factory repo: `security-audit.yml` on main, `workflow_dispatch`, environment `security-audit`, minting `contents: read` for that target (ADR-0012 amendment 2026-12-11). It needs a broker image that knows job `target`s; the factory App must be installed on the target.
 
 | Resource | Notes |
 |---|---|
