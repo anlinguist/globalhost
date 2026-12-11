@@ -1,7 +1,7 @@
 // Python and uv: which versions a Python part asks for. Sources, highest precedence first:
 //   python: .python-version (part directory, then each parent) → pyproject.toml [project] requires-python
 //   uv:     pyproject.toml [tool.uv] required-version → uv.toml required-version
-// No profile uses these yet; the next one (a Python service) will, alongside detectBun for its web frontend.
+// The service profile uses these for its Python parts.
 import type { RepoSnapshot, ToolRequirement, Toolchain } from "@globalhost/core";
 import { ANY, canonicalToPep440, pep440ToCanonical, UNSATISFIABLE, type Converted } from "./ranges.js";
 import { MAX_MANIFEST_CHARS, MAX_VERSION_FILE_CHARS, firstLine, join, readCapped, selfAndParents, tomlString, type TomlLookup } from "./read.js";
@@ -10,9 +10,9 @@ const PREFIX = "/tmp/toolchain";
 /** A CPython version in .python-version: "3.12" or "3.12.3". Interpreter names (pypy3.10, system) aren't. */
 const PYTHON_VERSION_LINE = /^(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5}))?$/;
 
-// Before a profile uses these hints: `uv python install` downloads Python builds from GitHub releases (not a package
-// registry), and the sandbox image may have no pip. A Python profile must allow those hosts in its environment or
-// ship uv and the needed Python in it (docs/PROFILES.md).
+// `uv python install` downloads Python builds from GitHub releases (not a package registry), which the service
+// profile's environment doesn't allow: a part asking for a Python the sandbox lacks is reported, not fixed
+// (docs/PROFILES.md §4.3). The sandbox image may also have no pip.
 export function pythonRequirement(range: string, source: string): ToolRequirement {
   return {
     tool: "python",

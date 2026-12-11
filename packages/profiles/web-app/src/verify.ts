@@ -8,7 +8,8 @@ export const VERIFY_STEP_IDS = ["install", "typecheck", "lint", "test", "build",
 /** Part-relative directory the smoke test writes screenshots to (env GLOBALHOST_SCREENSHOT_DIR). */
 export const SCREENSHOT_DIR = "screenshots";
 
-const INSTALL: Record<PackageManager, string> = {
+/** The lockfile install per package manager (shared with the service profile's Node parts). */
+export const INSTALL_COMMANDS: Record<PackageManager, string> = {
   npm: "npm ci",
   pnpm: "pnpm install --frozen-lockfile",
   yarn: "yarn install --frozen-lockfile",
@@ -16,7 +17,7 @@ const INSTALL: Record<PackageManager, string> = {
 };
 
 /** Runs a binary from node_modules/.bin without downloading anything. */
-const EXEC: Record<PackageManager, string> = {
+export const EXEC_COMMANDS: Record<PackageManager, string> = {
   npm: "npx --no-install",
   pnpm: "pnpm exec",
   yarn: "yarn",
@@ -24,7 +25,7 @@ const EXEC: Record<PackageManager, string> = {
 };
 
 export function installCommand(part: PartCtx<WebAppConfig, WebAppDetection>): string {
-  return part.config.install ?? INSTALL[part.detection.packageManager];
+  return part.config.install ?? INSTALL_COMMANDS[part.detection.packageManager];
 }
 
 export function runScript(pm: PackageManager, script: string): string {
@@ -48,7 +49,7 @@ export function verifySteps(part: PartCtx<WebAppConfig, WebAppDetection>): Verif
   const after = ["install"];
 
   if (detection.scripts.typecheck) steps.push({ id: "typecheck", run: runScript(pm, "typecheck"), needs: after });
-  else if (detection.typescript) steps.push({ id: "typecheck", run: `${EXEC[pm]} tsc --noEmit`, needs: after });
+  else if (detection.typescript) steps.push({ id: "typecheck", run: `${EXEC_COMMANDS[pm]} tsc --noEmit`, needs: after });
   if (detection.scripts.lint) steps.push({ id: "lint", run: runScript(pm, "lint"), needs: after });
   if (detection.scripts.test) steps.push({ id: "test", run: runScript(pm, "test"), needs: after });
   if (detection.scripts.build) {
@@ -57,7 +58,7 @@ export function verifySteps(part: PartCtx<WebAppConfig, WebAppDetection>): Verif
   // Always present, so a repo without a smoke test shows the gap on every PR until onboarding (Stage 3) adds one.
   steps.push({
     id: "smoke",
-    run: `${EXEC[pm]} playwright test`,
+    run: `${EXEC_COMMANDS[pm]} playwright test`,
     needs: detection.scripts.build ? ["build"] : after,
     env: smokeEnv(config),
     artifacts: ["playwright-report", "test-results", SCREENSHOT_DIR],

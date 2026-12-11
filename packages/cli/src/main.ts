@@ -15,6 +15,7 @@ import {
   type Profile,
   type Registry,
 } from "@globalhost/core";
+import { service } from "@globalhost/profile-service";
 import { webApp } from "@globalhost/profile-web-app";
 
 const USAGE = `Usage: globalhost <command> [options]
@@ -71,7 +72,7 @@ export interface CliDeps {
 }
 
 /** Every profile and adapter the factory knows. Adding one is a package plus an entry here; core doesn't change. */
-export const PROFILES: readonly Profile[] = [webApp];
+export const PROFILES: readonly Profile[] = [webApp, service];
 export const ADAPTERS: readonly DeployAdapter[] = [cloudBuildTrigger, gceVmPull, cloudRun];
 
 /** The factory checkout this CLI runs from (src/ and dist/ are both three levels down). */
