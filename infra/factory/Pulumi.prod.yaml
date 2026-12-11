@@ -73,6 +73,9 @@ config:
     - name: anlinguist/numu-know
       id: "338675328"
       defaultBranch: main
+    - name: anlinguist/garmin-mcp
+      id: "1398507284"
+      defaultBranch: main
   # Whose pull_request events get preview credentials: the owner (anlinguist) and the factory App's bot user.
   globalhost-factory:previewActorIds: ["47403803", "350478808"]
   # Published by access-guard-image.yml on main (5d9daf1, the #95 merge); change only by PR.
