@@ -16,6 +16,7 @@ import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.j
 import { createGhostAppAccess } from "./ghost-app.js";
 import { createSiteAccess } from "./site.js";
 import { evalKeyForRouter, hopKeyForRouter, SHARE_CRON, SHARE_EVAL_LABEL, SHARES_KV_TITLE } from "./sharing.js";
+import { createWorkerPreview, routerWorkerBindings } from "./worker-previews.js";
 
 /** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
 export const SHIP_PAGE_PAGES_HOST = "anlinguist.github.io";
@@ -163,7 +164,7 @@ export function routerGuestBindings(a: {
   seatToken?: pulumi.Input<string>;
 }) {
   const { config, cf: c, sharing } = a;
-  const repos = Object.fromEntries(config.previews.map((p) => [p.product, p.repo.name]));
+  const repos = Object.fromEntries([...config.previews, ...config.workerPreviews].map((p) => [p.product, p.repo.name]));
   const plain = (name: string, text: pulumi.Input<string>) => ({ type: "plain_text", name, text });
   const secret = (name: string, text: pulumi.Input<string>) => ({ type: "secret_text", name, text: pulumi.secret(text) });
   return [
@@ -197,6 +198,7 @@ export function createPreviews({
   previewSeatToken,
 }: PreviewInputs) {
   const { project, region } = config;
+  if (config.workerPreviews.length > 0 && !cf) throw new Error("workerPreviews needs the cloudflare config: the preview Worker and its Access application live on the edge");
   if (config.previewSharing !== "off" && !cf) throw new Error("previewSharing needs the cloudflare config: the guest path lives on the edge");
   const labels = { system: "globalhost", "managed-by": "pulumi" };
 
@@ -274,12 +276,16 @@ export function createPreviews({
       .all(products.map((x) => x.serviceHosts))
       .apply((maps) => JSON.stringify(Object.assign({}, ...maps)));
     const sharing = edge.sharing;
+    const workerOrigins = config.workerPreviews.map((w) => createWorkerPreview(cf, w));
     const script = new cloudflare.WorkersScript("preview-router", {
       accountId: cf.accountId,
       scriptName: ROUTER_SCRIPT,
       content: routerScript,
       mainModule: "index.js",
       compatibilityDate: "2026-10-01",
+      // Without it a fetch from this Worker to a workers.dev address in the same account answers error 1042 (checked
+      // live). Only set once there is such an origin, so nothing changes for a stack without one.
+      ...(workerOrigins.length > 0 ? { compatibilityFlags: ["global_fetch_strictly_public"] } : {}),
       bindings: [
         { type: "plain_text", name: "PREVIEW_SERVICES", text: services },
         ...(sharing
@@ -291,6 +297,9 @@ export function createPreviews({
               ...(previewSeatKeepEmails ? { keepEmails: previewSeatKeepEmails } : {}),
               ...(previewSeatToken !== undefined ? { seatToken: previewSeatToken } : {}),
             })
+          : []),
+        ...(workerOrigins.length > 0
+          ? routerWorkerBindings({ origins: workerOrigins, ownerAud: edge.aud, ...(sharing ? {} : { teamDomain: edge.teamDomain }) })
           : []),
       ],
       // Guest requests carry a guest's Access JWT and email: with sharing on, invocation logs (request metadata) are

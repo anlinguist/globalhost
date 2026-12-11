@@ -60,6 +60,13 @@ pulumi.runtime.setMocks(
         case "gcp:cloudfunctionsv2/function:Function":
           state.serviceConfig = { ...(args.inputs.serviceConfig as object), service: String(args.inputs.name) };
           break;
+        case "cloudflare:index/worker:Worker":
+          state.subdomain = { ...(args.inputs.subdomain as object), previewUrlSuffix: `-${String(args.inputs.name)}.acct.workers.dev` };
+          return { id: `${"0".repeat(31)}${String(args.inputs.name).length % 10}`, state };
+        case "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken":
+          state.clientId = `${"ab".repeat(16)}.access`;
+          state.clientSecret = `secret-of-${args.name}`;
+          break;
         case "gcp:cloudrunv2/service:Service":
           state.uri = `https://${String(args.inputs.name)}-abc123-uc.a.run.app`;
           break;

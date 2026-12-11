@@ -135,6 +135,26 @@ export const WorkerReleaseSchema = z
 export type WorkerRelease = z.infer<typeof WorkerReleaseSchema>;
 
 /**
+ * A part whose previews are Worker Previews (ADR-0035 decision 5, `src/worker-previews.ts`): the preview-only Worker
+ * `<worker>-preview`, the Access application in front of its previews, and the preview router's entry for
+ * `<product>-<part>-pr-<n>.<zone>`.
+ */
+export const WorkerPreviewSchema = z
+  .object({
+    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    repo: DispatchRepoSchema,
+    /** The factory.yaml part name (no hyphens). */
+    part: z.string().regex(/^[a-z][a-z0-9]{0,19}$/),
+    /** The production Worker's script name. `pr-<n>-<worker>-preview` must fit one DNS label, so at most 44 characters. */
+    worker: z
+      .string()
+      .regex(/^[a-z0-9](?:[a-z0-9-]{0,42}[a-z0-9])?$/)
+      .refine((w) => !w.includes("--"), "a Worker name with `--` can't be a preview host"),
+  })
+  .strict();
+export type WorkerPreview = z.infer<typeof WorkerPreviewSchema>;
+
+/**
  * A product released by the `cloud-run` adapter (ADR-0033, `src/run-releases.ts`): the `<product>-deploy` identity,
  * its release image repository and its rights on the one service. Off unless listed.
  */
@@ -219,6 +239,7 @@ export const FactoryConfigSchema = z
     cloudRunReleases: z.array(CloudRunReleaseSchema).default([]),
     /** ADR-0035: products deployed by the `cloudflare-workers` adapter. Empty (the default) creates nothing. */
     workerReleases: z.array(WorkerReleaseSchema).default([]),
+    workerPreviews: z.array(WorkerPreviewSchema).default([]),
     /**
      * Product repos whose `globalhost-review.yml` may act as the review identity (PLAN P2-01, ADR-0018). Each must
      * also be in `dispatchRepos`, with the same name and default branch. `name` must be GitHub's canonical casing
@@ -351,6 +372,18 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   for (const field of ["product", "repo", "worker"] as const) {
     const values = config.workerReleases.map((w) => (field === "repo" ? w.repo.id : w[field]));
     if (new Set(values).size !== values.length) throw new Error(`workerReleases: duplicate ${field}`);
+  }
+  // One preview Worker, one Access application and one service token per part. A part can't be both a Cloud Run
+  // preview and a Worker preview (the router would have two origins for one host), and a product has one repo.
+  const previewKeys = [...config.previews.flatMap((p) => p.parts.map((part) => `${p.product}-${part}`)), ...config.workerPreviews.map((w) => `${w.product}-${w.part}`)];
+  if (new Set(previewKeys).size !== previewKeys.length) throw new Error("workerPreviews: a part is listed twice, or is also a `previews` part");
+  const previewWorkers = config.workerPreviews.map((w) => w.worker);
+  if (new Set(previewWorkers).size !== previewWorkers.length) throw new Error("workerPreviews: duplicate worker");
+  const previewRepos = new Map<string, string>();
+  for (const p of [...config.previews, ...config.workerPreviews]) {
+    const seen = previewRepos.get(p.product);
+    if (seen !== undefined && seen !== p.repo.id) throw new Error(`workerPreviews: ${p.product} is listed with two repos`);
+    previewRepos.set(p.product, p.repo.id);
   }
   for (const field of ["product", "repo"] as const) {
     const values = config.cloudRunReleases.map((c) => (field === "repo" ? c.repo.id : c.product));

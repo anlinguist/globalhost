@@ -55,6 +55,16 @@ export interface Env {
   SEAT_CLEANUP?: string;
   /** Plain text: the Cloudflare account ID (32 hex). */
   ACCOUNT_ID?: string;
+  /**
+   * Plain text: JSON `{ "<product>-<part>": { "host": "<worker>.<subdomain>.workers.dev", "clientId": "<id>.access" } }`,
+   * the parts whose previews are Worker Previews (ADR-0035). `clientId` is the Access service token for that Worker's
+   * previews.
+   */
+  PREVIEW_WORKERS?: string;
+  /** Secret: JSON `{ "<product>-<part>": "<client secret>" }`, the service tokens' secrets. */
+  PREVIEW_WORKER_SECRETS?: string;
+  /** Plain text: the owner preview Access application's AUD tag. Without it no Worker preview is served to the owner. */
+  OWNER_ACCESS_AUD?: string;
   /** Plain text: the guard's credential-free health path on a tagged revision. Default `/__guard/healthz`. */
   GUARD_HEALTH_PATH?: string;
 }
@@ -174,6 +184,57 @@ function serviceMap(env: Env): ReadonlyMap<string, string> {
     cachedMap = parseServiceMap(env.PREVIEW_SERVICES);
   }
   return cachedMap;
+}
+
+// ---- Worker preview origins (ADR-0035 decision 5) -------------------------------------------------------------------------
+
+// `<worker>.<account subdomain>.workers.dev`. The preview is at `pr-<n>-<worker>.…`, one DNS label: `pr-` + up to
+// 7 digits + `-` leaves 52 characters for the Worker's name.
+const WORKER_BASE = /^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
+const CLIENT_ID = /^[a-f0-9]{32}\.access$/;
+const CLIENT_SECRET = /^[A-Za-z0-9_-]{32,256}$/;
+
+export interface WorkerOrigin {
+  host: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+/**
+ * Parse the Worker preview map and its secrets. An entry without a well-formed host, client ID and secret is
+ * dropped, so its hosts 404 (fail closed). Own keys only, as in `parseServiceMap`.
+ */
+export function parseWorkerMap(raw: string | undefined, rawSecrets: string | undefined): ReadonlyMap<string, WorkerOrigin> {
+  const out = new Map<string, WorkerOrigin>();
+  const parsed = parseJsonObject(raw);
+  const secrets = parseJsonObject(rawSecrets);
+  if (parsed === null || secrets === null) return out;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!KEY.test(key) || key.includes("--") || value === null || typeof value !== "object") continue;
+    const { host, clientId } = value as Record<string, unknown>;
+    const clientSecret = Object.hasOwn(secrets, key) ? secrets[key] : undefined;
+    if (typeof host !== "string" || !WORKER_BASE.test(host) || host.includes("--")) continue;
+    if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) continue;
+    if (typeof clientSecret !== "string" || !CLIENT_SECRET.test(clientSecret)) continue;
+    out.set(key, { host, clientId, clientSecret });
+  }
+  return out;
+}
+
+let cachedWorkersRaw: string | undefined;
+let cachedWorkers: ReadonlyMap<string, WorkerOrigin> | undefined;
+function workerMap(env: Env): ReadonlyMap<string, WorkerOrigin> {
+  const raw = JSON.stringify([env.PREVIEW_WORKERS, env.PREVIEW_WORKER_SECRETS]);
+  if (cachedWorkers === undefined || cachedWorkersRaw !== raw) {
+    cachedWorkersRaw = raw;
+    cachedWorkers = parseWorkerMap(env.PREVIEW_WORKERS, env.PREVIEW_WORKER_SECRETS);
+  }
+  return cachedWorkers;
+}
+
+/** The Worker preview's origin host for a PR or guest host; null for a `-dev` host (a Worker has no dev preview). */
+export function workerOriginHostFor(parsed: ParsedHost, worker: WorkerOrigin): string | null {
+  return parsed.kind === "dev" ? null : `pr-${parsed.pr}-${worker.host}`;
 }
 
 /** The Cloud Run origin host for a parsed public host, or null when the product/part is unknown. */
@@ -905,11 +966,20 @@ async function handleEval(request: Request, env: Env, fetchImpl: FetchLike, now:
 
 // ---- forwarding ---------------------------------------------------------------------------------------------------------
 
-async function forward(request: Request, incoming: URL, originHost: string, fetchImpl: FetchLike, share: string | null): Promise<Response> {
+async function forward(
+  request: Request,
+  incoming: URL,
+  originHost: string,
+  fetchImpl: FetchLike,
+  share: string | null,
+  worker: WorkerOrigin | null = null,
+): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()]) {
     const lower = name.toLowerCase();
     if (lower.startsWith("x-globalhost-") || lower.startsWith("x-forwarded-")) headers.delete(name);
+    // A Worker preview has no guard behind it to take the visitor's Access JWT off: nothing of Access's goes on.
+    if (worker !== null && lower.startsWith("cf-access-")) headers.delete(name);
   }
   for (const name of DROP_REQUEST_HEADERS) headers.delete(name);
   // The owner's Access session cookies must never reach preview (untrusted) code.
@@ -922,6 +992,11 @@ async function forward(request: Request, incoming: URL, originHost: string, fetc
   headers.set("x-forwarded-host", incoming.hostname);
   headers.set("x-forwarded-proto", "https");
   if (share !== null) headers.set("x-globalhost-share", share);
+  if (worker !== null) {
+    // What opens the preview's own Access application. Access takes these off before the preview's code runs.
+    headers.set("cf-access-client-id", worker.clientId);
+    headers.set("cf-access-client-secret", worker.clientSecret);
+  }
   // Cf-Access-Jwt-Assertion is carried over by the copy above; access-guard validates and strips it.
 
   const target = `https://${originHost}${incoming.pathname}${incoming.search}`;
@@ -962,6 +1037,39 @@ async function forward(request: Request, incoming: URL, originHost: string, fetc
   return response;
 }
 
+function ownerAud(env: Env): string | null {
+  return typeof env.OWNER_ACCESS_AUD === "string" && AUD.test(env.OWNER_ACCESS_AUD) ? env.OWNER_ACCESS_AUD : null;
+}
+
+/**
+ * A Worker preview. There is no guard at this origin to check the visitor again, so the router does it here: the
+ * owner host needs a valid JWT of the owner's Access application, the guest host a guest JWT and a verified share.
+ * Only then does the request go on, carrying the service token that the preview's own Access application requires.
+ */
+async function handleWorkerPreview(
+  request: Request,
+  incoming: URL,
+  parsed: ParsedHost,
+  worker: WorkerOrigin,
+  env: Env,
+  fetchImpl: FetchLike,
+  now: number,
+): Promise<Response> {
+  const originHost = workerOriginHostFor(parsed, worker);
+  if (originHost === null) return notFound();
+  if (parsed.kind === "share") {
+    const email = await authorizeGuest(request, incoming.hostname, env, fetchImpl, now);
+    if (email === null) return forbidden();
+    return forward(request, incoming, originHost, fetchImpl, null, worker);
+  }
+  const team = teamDomain(env);
+  const aud = ownerAud(env);
+  const token = request.headers.get("cf-access-jwt-assertion");
+  if (team === null || aud === null || token === null) return plain(403, "Forbidden.");
+  if ((await verifyAccessJwt(token, { team, aud, checkIss: true, now, fetchImpl })) === null) return plain(403, "Forbidden.");
+  return forward(request, incoming, originHost, fetchImpl, null, worker);
+}
+
 /** Handle one request. `fetchImpl` and `now` (milliseconds) are injectable for tests. */
 export async function handle(request: Request, env: Env, fetchImpl: FetchLike = fetch, now: () => number = Date.now): Promise<Response> {
   const incoming = new URL(request.url);
@@ -970,6 +1078,12 @@ export async function handle(request: Request, env: Env, fetchImpl: FetchLike = 
   const parsed = parseHost(incoming.hostname);
   if (parsed === null) return notFound();
   const originHost = originHostFor(parsed, serviceMap(env));
+  const worker = workerMap(env).get(parsed.key);
+  if (worker !== undefined) {
+    // A key in both maps is a configuration error; neither origin is guessed.
+    if (originHost !== null) return notFound();
+    return handleWorkerPreview(request, incoming, parsed, worker, env, fetchImpl, nowS);
+  }
 
   if (parsed.kind === "share") {
     // Decide before anything else, so a guest without a share learns nothing about the host.
@@ -1312,6 +1426,8 @@ export async function runCleanup(env: Env, fetchImpl: FetchLike, now: number): P
 export function resetCaches(): void {
   cachedRaw = undefined;
   cachedMap = undefined;
+  cachedWorkersRaw = undefined;
+  cachedWorkers = undefined;
   cfgKey = undefined;
   cfgValue = null;
   verified.clear();

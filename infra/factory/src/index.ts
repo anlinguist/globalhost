@@ -45,6 +45,7 @@ const config = parseFactoryConfig({
   vmReleases: cfg.getObject("vmReleases") ?? [],
   cloudRunReleases: cfg.getObject("cloudRunReleases") ?? [],
   workerReleases: cfg.getObject("workerReleases") ?? [],
+  workerPreviews: cfg.getObject("workerPreviews") ?? [],
   reviewRepos: cfg.getObject("reviewRepos") ?? [],
   ...(cfg.get("reviewEnvironment") ? { reviewEnvironment: cfg.get("reviewEnvironment") } : {}),
   mergeRepos: cfg.getObject("mergeRepos") ?? [],

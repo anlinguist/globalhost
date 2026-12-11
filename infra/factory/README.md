@@ -95,6 +95,28 @@ What that token can do was checked live (ADR-0035 decision 3): versions, deploym
 
 After `pulumi up`, `pulumi stack output workerReleases` gives the product repo's `GLOBALHOST_WORKER_RELEASE_WIF_PROVIDER` and `GLOBALHOST_WORKER_RELEASE_SA`, and the `deploySecret` for the part's `factory.yaml`. To rotate: roll the token in the dashboard, set the config again, `pulumi up`. Removing an entry deletes the secret; delete the token in the dashboard.
 
+### Cloudflare Workers previews (ADR-0035 decision 5, `src/worker-previews.ts`)
+
+Per `workerPreviews` entry (`product`, `repo`, `part`, `worker`), needing the `cloudflare` config:
+
+- the preview-only Worker `<worker>-preview`: no code, no route, no custom domain; its `workers.dev` address off, its
+  preview addresses on;
+- an Access application over that Worker's previews (a `preview_worker` destination) with one policy: a service token
+  made for it. Nobody else gets an answer from a preview's `workers.dev` address;
+- the preview router's entry for `<product>-<part>-pr-<n>.<zone>`, the token as a secret binding, the owner
+  application's AUD, and the `global_fetch_strictly_public` compatibility flag.
+
+A stack without `workerPreviews` is unchanged. The identity and token that upload previews come with the preview
+workflow.
+
+```yaml
+globalhost-factory:workerPreviews:
+  - product: example
+    repo: { name: owner/example, id: "123456789", defaultBranch: main }
+    part: site
+    worker: example-site
+```
+
 ### Reviewer (PLAN P2-01, ADR-0018, `src/reviews.ts`)
 
 Created only once `reviewRepos` lists a repo (each must match a `dispatchRepos` entry).
