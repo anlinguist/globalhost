@@ -76,6 +76,34 @@ The Worker sits behind Access on a wildcard route, so anything it fetches is rea
 
 No path, port, userinfo or scheme ever comes from configuration.
 
+## Worker previews (ADR-0035)
+
+A part listed in `PREVIEW_WORKERS` is previewed as a Cloudflare Worker Preview, not a Cloud Run revision.
+`<product>-<part>-pr-<n>.globalhost.ai` goes to `pr-<n>-<worker>-preview.<subdomain>.workers.dev`: the PR number from
+the host, the rest from the binding, each matched against a closed pattern. There is no `-dev` host for such a part.
+
+That origin has no `access-guard` behind it, so the router is the check:
+
+- on the owner host it verifies the `Cf-Access-Jwt-Assertion` header against the team's keys and the owner
+  application's AUD (`OWNER_ACCESS_AUD`), and answers 403 without sending anything otherwise;
+- on the guest host it decides as for any other guest host (Access JWT, then a share record), without a hop header,
+  which only the guard reads.
+
+Then it removes every `Cf-Access-*` header and the Access cookies, and adds the service token for that Worker's
+previews. The preview's own Access application admits that token and nothing else, so the `workers.dev` address
+answers nobody directly. Access takes the token's headers off before the preview's code runs and puts its own JWT and
+session cookie in their place; that session opens only previews of the same Worker, and the router drops the cookie
+from the response. The Worker needs the `global_fetch_strictly_public` compatibility flag to reach a `workers.dev`
+address in its own account.
+
+A part in both maps, a malformed entry, an entry without a secret, or a host that isn't a `-preview` Worker serves
+nothing (404). WebSocket upgrades are refused (501): a 101 response can't be filtered, and Access's session cookie
+for the preview application must not reach a visitor.
+
+The hourly cleanup doesn't probe a Worker part's share records (there is no guard health path to ask), so such a
+record lasts until it expires or is revoked, not until its PR closes. The preview workflow's teardown will remove
+them.
+
 ## Guest hosts (ADR-0026)
 
 A shared PR is also reachable at `<product>-<part>-pr-<n>-share.globalhost.ai`, behind its own static guest Access application (one-time PIN only). On such a host the Worker:
@@ -121,7 +149,7 @@ Without the record-verification bindings (`SHARES`, `SHARE_EPOCH`, `SHIP_PASSKEY
 
 ### Bindings
 
-All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts. A missing or malformed guest binding closes the guest path: every guest host 403s and the evaluator answers false (or 503 without its key); owner hosts are unaffected.
+All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts of Cloud Run parts. A missing or malformed guest binding closes the guest path: every guest host 403s and the evaluator answers false (or 503 without its key); owner hosts are unaffected.
 
 | Binding | Kind | Value |
 |---|---|---|
@@ -140,6 +168,9 @@ All set by Pulumi. Only `PREVIEW_SERVICES` matters for owner hosts. A missing or
 | `SEAT_CLEANUP` | var | `dry-run` (default) or `apply`; seat step only |
 | `ACCOUNT_ID` | var | the Cloudflare account ID |
 | `GUARD_HEALTH_PATH` | var | optional, default `/__guard/healthz` |
+| `PREVIEW_WORKERS` | var | JSON `{ "<product>-<part>": { "host": "<worker>-preview.<subdomain>.workers.dev", "clientId": "<id>.access" } }` (Worker previews) |
+| `PREVIEW_WORKER_SECRETS` | secret | JSON `{ "<product>-<part>": "<client secret>" }`, the service tokens' secrets |
+| `OWNER_ACCESS_AUD` | var | the owner preview Access application's AUD tag (Worker previews) |
 
 The cron trigger is hourly (`0 * * * *`).
 
