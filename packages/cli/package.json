@@ -21,6 +21,7 @@
     "@globalhost/dispatch": "workspace:*",
     "@globalhost/eval-reviewer": "workspace:*",
     "@globalhost/profile-service": "workspace:*",
+    "@globalhost/profile-worker": "workspace:*",
     "@globalhost/profile-web-app": "workspace:*",
     "@globalhost/roles": "workspace:*",
     "@globalhost/runner": "workspace:*"

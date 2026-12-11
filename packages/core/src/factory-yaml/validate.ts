@@ -320,7 +320,8 @@ function crossCheck(s: FactoryYamlShape, raw: unknown, registry: Registry): Vali
       }
     }
 
-    if (profile !== undefined && p.preview.enabled && profile.preview.kinds.includes("url")) hostedPreviews.push(name);
+    // Only a literal `false` opts out, so a profile that says nothing still needs its environments.
+    if (profile !== undefined && p.preview.enabled && profile.preview.kinds.includes("url") && profile.preview.needsEnvironments !== false) hostedPreviews.push(name);
     if (p.preview.enabled) previewConfigs.push([name, getAt(raw, ["parts", name, "config"])]);
 
     normalizedParts[name] = {

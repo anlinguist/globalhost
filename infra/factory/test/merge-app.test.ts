@@ -1,6 +1,8 @@
 // The merge App's infra (P2-04, ADR-0015 §10, ADR-0025): its key secret, readable only by the token broker, and the
 // ship workflow's `merge` job in the broker's allowlist. Nothing exists until the owner sets tokenBroker.mergeAppId.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { authorize } from "@globalhost/token-broker";
 import { MERGE_PERMISSIONS as DISPATCH_MERGE_PERMISSIONS } from "@globalhost/dispatch";
 import { parseFactoryConfig } from "../src/config.js";
@@ -75,6 +77,19 @@ describe("merge App infra", () => {
       runner_environment: "github-hosted",
     };
     expect(authorize(run, "merge", brokerAllowlist(c, "1234567"))).toEqual({ ok: false, reason: "bad_workflow_ref" });
+  });
+
+  it("the committed prod stack: each mergeRepos entry is a dispatch repo and gets its own repo's ship job only", () => {
+    const prod = (parseYaml(readFileSync(new URL("../Pulumi.prod.yaml", import.meta.url), "utf8")) as { config: Record<string, unknown> }).config;
+    const mergeRepos = prod["globalhost-factory:mergeRepos"] as (typeof NUMU)[];
+    expect(mergeRepos.map((r) => r.name)).toEqual(["anlinguist/numu-know", "anlinguist/garmin-mcp"]);
+    const dispatchRepos = prod["globalhost-factory:dispatchRepos"] as (typeof NUMU)[];
+    const c = parseFactoryConfig({ ...BASE, tokenBroker: WITH_MERGE_APP, dispatchRepos, reviewRepos: [], mergeRepos });
+    for (const r of mergeRepos) {
+      const merge = brokerAllowlist(c, "1234567").repositories.find((x) => x.id === r.id)!.jobs.find((j) => j.name === "merge")!;
+      expect(merge.workflowRef).toBe(`${r.name}/.github/workflows/globalhost-ship.yml@refs/heads/main`);
+      expect(merge.environment).toBe("globalhost-merge");
+    }
   });
 
   it("keeps MERGE_PERMISSIONS equal to packages/dispatch's, which the ship step checks the token against", () => {

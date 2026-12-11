@@ -8,7 +8,12 @@ export interface ProfileDescriptor {
   id: string;
   /** Validates `parts.<name>.config`. Must be synchronous. */
   configSchema: z.ZodType;
-  preview: { kinds: PreviewKind[]; outputs: string[]; inputs: string[] };
+  /**
+   * `needsEnvironments`: whether a hosted preview (kind `url`) of this profile deploys into the product's declared
+   * `environments`. Default true; a profile whose previews run somewhere `environments` doesn't describe sets false,
+   * and the validator then asks for no `dev` or `prod` on its account.
+   */
+  preview: { kinds: PreviewKind[]; outputs: string[]; inputs: string[]; needsEnvironments?: boolean };
   release: { allowedAdapters: string[] };
   /** `immutable`: part-relative globs the validator adds to `guardrails.immutable`, scoped to each part using the profile. */
   guardrails?: { immutable: string[] };
