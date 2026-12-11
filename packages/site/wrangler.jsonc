@@ -31,7 +31,7 @@
   "vars": {
     // The contact form's Turnstile widget (a public value). Empty: the form says it isn't switched on and the
     // endpoint answers 503.
-    "TURNSTILE_SITEKEY": ""
+    "TURNSTILE_SITEKEY": "0x4AAAAAAGraF4Wgi8Zz6Gpx"
   },
   // The Worker's own log lines carry an outcome and an error code only, never a visitor's name, address or message.
   // Invocation logs are off so request metadata (visitor IPs) isn't stored.
