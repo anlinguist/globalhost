@@ -12,12 +12,13 @@ export function assistantText(doc: MiniDocument, text: string): MiniElement {
   return renderMarkdown(doc, text, "md chat-text");
 }
 
-export function toolResult(doc: MiniDocument, name: string, text: string): MiniElement {
+export function toolResult(doc: MiniDocument, name: string, text: string, isError = false): MiniElement {
   const box = doc.createElement("div");
   box.className = "chat-result";
   const label = doc.createElement("p");
   label.className = "chat-result-label";
-  label.textContent = `What ${name} returned. It can quote other people.`;
+  // A refused or failed call's text is the reason (the backend's own words, or the factory's error).
+  label.textContent = isError ? `Why ${name} didn't run or failed. It can quote other people.` : `What ${name} returned. It can quote other people.`;
   box.append(label);
   for (const s of parseToolText(text)) {
     if (s.kind === "trusted") {

@@ -4,8 +4,9 @@
 // (render.ts, view.ts); the CSP's Trusted Types refuse any HTML sink.
 //
 // Routes (routes.ts) name what's open, so a notification or an old link still lands right: #/chat (nothing over the
-// chat), #/inbox, #/item/…, #/chats, #/notifications (Settings). Moving between them replaces the history entry, so the
-// sheets never pile up behind the back gesture.
+// chat), #/chat/<id> (a saved conversation), #/inbox, #/item/…, #/chats, #/notifications (Settings). Moving between
+// sheets replaces the history entry, so they never pile up behind the back gesture; moving between conversations adds
+// one, so back and forward go from chat to chat.
 import {
   callTool,
   disconnect,
@@ -20,7 +21,25 @@ import {
   type ToolResult,
 } from "./api.js";
 import { briefActionLabel, briefActions, fallbackBrief, previewUrl, type BriefActionId } from "./briefing.js";
-import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, refreshHome, renderChat, setHome, setProject, type BriefContext } from "./chat.js";
+import {
+  briefSubject,
+  currentConversation,
+  isBusy,
+  newChat,
+  onBusy,
+  onConversation,
+  onPlanIdea,
+  onSubjectDetails,
+  openBriefing,
+  openConversation,
+  openLinked,
+  refreshBriefing,
+  refreshHome,
+  renderChat,
+  setHome,
+  setProject,
+  type BriefContext,
+} from "./chat.js";
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
 import { icon } from "./icons.js";
@@ -28,7 +47,7 @@ import { confirmSummary, confirmTitle, findConfirmLink, type ConfirmKind } from 
 import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item, type Product, type Scope } from "./model.js";
 import { conversationProject, homeSummary, inScope, projectOf, readScope, scopeTitle, titleFromId, writeScope, type KeyValue } from "./project.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
-import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
+import { chatLinkAction, chatRoute, followConversation, itemKind, linkOutcomeHash, parseRoute, routeHash, type Route } from "./routes.js";
 import { Sheet } from "./sheet.js";
 import { headerStatus, needsStaleNote, RECONNECT_LABEL, STALE_NOTE } from "./status.js";
 import { ACTION_LABEL, homeView, inboxView, itemView } from "./view.js";
@@ -45,7 +64,7 @@ const inboxButton = document.getElementById("open-inbox") as HTMLButtonElement;
 const newButton = document.getElementById("new-chat") as HTMLButtonElement;
 
 /** The big sheet: Inbox, an item, Chats, Settings. Dismissing it goes back to the chat. */
-const panel = new Sheet(document.getElementById("panel") as HTMLDialogElement, { onDismiss: () => go({ screen: "chat" }) });
+const panel = new Sheet(document.getElementById("panel") as HTMLDialogElement, { onDismiss: () => go(chatRoute(currentConversation())) });
 /** The small sheet over it: confirming a write, and its result. */
 const sheet = new Sheet(document.getElementById("sheet") as HTMLDialogElement);
 
@@ -319,7 +338,7 @@ async function openPicker(): Promise<void> {
       selectScope(s.id);
       // Picking a project starts from its home: the chat showing stays saved in Chats.
       if (!isBusy() && (currentConversation() || briefSubject())) newChat();
-      go({ screen: "chat" });
+      go(chatRoute(currentConversation()));
     });
     li.append(b);
     ul.append(li);
@@ -337,6 +356,46 @@ function go(r: Route): void {
 }
 
 const openItem = (repo: string, number: number) => go({ screen: "item", repo, number });
+
+/**
+ * From a sheet (Chats) to the conversation now showing, as a new history entry: the sheet's entry becomes the chat
+ * that was behind it, so back returns there.
+ */
+function toChatFromSheet(behind: string | undefined): void {
+  const target = routeHash(chatRoute(currentConversation()));
+  const back = routeHash(chatRoute(behind));
+  if (target === back) return go(chatRoute(currentConversation()));
+  history.replaceState(null, "", back);
+  location.assign(target);
+}
+
+// The URL follows the conversation on screen (ADR-0030 amendment 2026-12-11): #/chat/<id> once it has one.
+onConversation((id) => {
+  const f = followConversation(location.hash, id);
+  if (!f) return;
+  if (f.how === "replace") history.replaceState(null, "", f.hash);
+  else location.assign(f.hash);
+});
+
+/** Whether the chat screen is drawn: before that, a link's conversation waits (renderChat's then opens it). */
+let chatReady = false;
+
+/** The chat follows the URL: a link or back/forward to a conversation opens it; to #/chat, a new chat. */
+function syncChat(): void {
+  if (!chatReady) return;
+  const act = chatLinkAction(location.hash, currentConversation());
+  if (!act) return;
+  // Not while Ghost answers: the URL goes back to the conversation that's answering.
+  const keep = () => history.replaceState(null, "", routeHash(chatRoute(currentConversation())));
+  if (isBusy()) return keep();
+  if (act === "new") return newChat();
+  void openLinked(act.open).then((r) => {
+    // Busy or unreadable: the URL goes back to the chat still showing. Not found: the entry becomes a new chat's, so
+    // what the owner types there follows from #/chat. Stale, or a sheet opened meanwhile: the URL is left alone.
+    const to = linkOutcomeHash(location.hash, r, currentConversation());
+    if (to && to !== location.hash) history.replaceState(null, "", to);
+  });
+}
 
 async function renderInbox(): Promise<void> {
   const mine = ++token;
@@ -511,8 +570,10 @@ function historyRow(c: ConversationSummary, list: HTMLElement, project: string |
   if (c.id === currentConversation()) open.setAttribute("aria-current", "true");
   open.addEventListener("click", () => {
     open.disabled = true;
+    const behind = currentConversation();
     void openConversation(c.id).then((r) => {
-      if (r === "ok") return go({ screen: "chat" });
+      if (r === "ok") return toChatFromSheet(behind);
+      if (r === "stale") return;
       open.disabled = false;
       say(list, r === "busy" ? "Ghost is still answering. Open it when the reply is done." : r === "gone" ? "That chat is no longer saved." : "Couldn't open that chat. Try again.");
     });
@@ -568,8 +629,9 @@ function say(list: HTMLElement, text: string): void {
 async function renderChats(all = false): Promise<void> {
   const mine = ++token;
   const fresh = button("New chat", () => {
+    const behind = currentConversation();
     newChat();
-    go({ screen: "chat" });
+    toChatFromSheet(behind);
   }, "history-new");
   fresh.prepend(icon("plus", 20));
   const live = el("p", "history-live note");
@@ -963,6 +1025,7 @@ function route(): void {
   if (r.screen === "chat") {
     token++;
     if (panel.open) panel.close();
+    syncChat();
     return;
   }
   if (r.screen === "inbox") void renderInbox();
@@ -1055,8 +1118,10 @@ function wireHeader(): void {
   (document.getElementById("open-settings") as HTMLButtonElement).addEventListener("click", () => go({ screen: "notifications" }));
   newButton.addEventListener("click", () => {
     newChat();
-    go({ screen: "chat" });
+    go(chatRoute(currentConversation()));
   });
+  // "Plan it" under an idea Ghost filed: the item screen's own plan action and confirm sheet.
+  onPlanIdea((repo, number) => runAction("plan", repo, number, false));
   onBusy((b) => {
     newButton.disabled = b;
     // Not while Ghost answers: the header would name another project than the conversation on screen.
@@ -1080,6 +1145,9 @@ window.addEventListener("focus", () => void refreshBadge());
 registerServiceWorker();
 wireHeader();
 void renderChat(main).then(() => {
+  chatReady = true;
+  // A link to a conversation (#/chat/<id>) opens it; it wins over the chat kept across a reload for a new build.
+  if (parseRoute(location.hash).screen === "chat" && chatLinkAction(location.hash, currentConversation())) return syncChat();
   let id: string | null = null;
   try {
     id = sessionStorage.getItem(REOPEN_KEY);
