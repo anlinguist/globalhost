@@ -1,6 +1,6 @@
 # ADR-0012: LLM security audit (Actions now, runner later)
 
-- Status: accepted; amended 2026-10-28 to run on demand only, after the first real run was much slower and costlier than expected.
+- Status: accepted; amended 2026-10-28 to run on demand only, after the first real run was much slower and costlier than expected; amended 2026-12-11 for the unit-review version of the skill (see the end).
 - Date: 2026-10-28
 
 ## Context
@@ -81,3 +81,34 @@ Constraints:
 - **Not continuous.** An on-demand audit only sees the commit it runs on. Per-PR gates stay deterministic: zizmor, actionlint, gitleaks, ESLint boundary.
 - **Billing.** Federated tokens bill to the workspace like an API key, so usage should draw on the linked credit the same way (ADR-0004). Check this on the Console usage page after the first run.
 - **Prompt injection.** The agent reads repo content that only the owner can merge to `main`. Even so, a hijacked run can only spend up to its cap and add a report. It can't edit the repo, publish, or reach the ops token.
+
+## Amendment 2026-12-11: unit review
+
+Upstream rebuilt the skill (commit `b76cf16`, 2026-12-09). Its default full audit is now **unit review**: a script splits the repo into units of about 12 files, one read-only reviewer reads each unit, and scripts merge the results, write the second-check and cross-unit prompts, and join everything into `FINAL-REPORT.md`. The six-phase audit this ADR ran is now for reproduced findings only, which a source-only run can't give. So:
+
+- **Vendored** `b76cf16`'s `skills/security-audit/` byte-for-byte, with LICENSE. Upstream's `bench/` isn't vendored. Every file was read first. Nothing is obfuscated, and there is no `eval` and no dependency beyond Node builtins. The scripts that matter:
+  - `plan-units`, `merge-units`, `cross-unit` and `final-report` (unit review) and `advise` (the plan) start only `git` (fixed subcommands, no shell, on `--repo`). They make no network calls and read no tokens. But **they write wherever `--out`, `--sarif` or `--check-packets` points** (`merge-units` also deletes `check-NNN.md` there), they copy files named by `--instructions`, `--threat-model` or `--org-context` into prompts, and the repo config on `--repo` can make git run programs (`core.fsmonitor`, textconv).
+  - `delegate/run-agents.cjs` starts agent processes, or any command line with `--harness command`. `deps/scan-deps.cjs` uses the network (OSV, registries) and unpacks archives. `diff-review/build-packet.cjs` and `gate.cjs` (diff review) write and delete at any path. `delegate/omp-source.py` is an Oh My Pi tool. The agent can run none of these.
+- **The run**:
+  - It runs unit review, the second check of every finding, cross-unit round 1 with its second check, and the final report. The other passes are skipped: the dependency check and dependency parsers use the network; round 2, lifecycle, entry-point, history, variant, chain and the second unit pass add cost. `FINAL-REPORT.md` names them as not run.
+  - Reviewers are `general-purpose` subagents (Agent tool) under the same CLI permissions.
+  - Trusted code copies `FINAL-REPORT.md` to `REPORT.md` for the publisher.
+  - The next run's prior is the last run's `report/baseline.json` (`--baseline`, every unit reviewed again, finding ids kept).
+- **Cost and time.** `advise` counts 55 units: about 65 agents and 1-2 hours. Hence `--max-budget-usd 100`, `--effort medium` (upstream recommends `high` for depth; `medium` cuts the cost) and a 180-minute job timeout, up from $15 and 60 minutes. The cap is a guess: check the Console after the first run, and lower it, or use `--scope`, if that run was much cheaper.
+- **Containment is unchanged.** Still `--restricted`, the same `--tools`, `dontAsk`, no git command, a read-only checkout and skill, and the output directory as the only writable path. The allowlist loses the two six-phase validators and gains exactly one entry:
+  - `Bash(node <checkout>/.github/scripts/audit-skill.mjs:*)`. This is a wrapper in the read-only checkout and the agent's only way to run a skill script. It refuses:
+    - any step other than `advise`, `plan-units`, `merge-units`, `cross-unit` and `final-report`;
+    - any argument that, read as a path (symlinks resolved), falls outside the checkout, the output directory, the git export, the prior run or the skill copy;
+    - any `--out`, `--sarif` or `--check-packets` outside the output directory;
+    - any `--repo` other than the checkout;
+    - a run from any working directory but the checkout. The scripts resolve some paths against `--repo` and others against the working directory, so both must be the checkout. `advise` and `plan-units` get `--repo <checkout>` added when it's missing.
+  - It then starts the script with a fixed environment. That means no inherited token (the job's `ACTIONS_*` variables), no global or system git config, `core.fsmonitor=false`, `safe.bareRepository=explicit`, and `GIT_CEILING_DIRECTORIES`. So git reads only the checkout's own config, which `actions/checkout` wrote and the workflow made read-only.
+  - The wrapper takes its roots from `security-audit-paths.json`, beside the checkout. The workflow writes that file before the agent starts and makes it read-only. The wrapper never reads the roots from its arguments or its environment.
+  - `infra/factory/test/audit-skill.test.ts` tests each refusal.
+  - Known residuals, all read-only:
+    - `cross-unit` and `merge-units` merges take some read paths from `items.json` and `plan.json`, which the agent can write. Only review-shaped JSON reaches their output, and nothing is written outside the output directory.
+    - `final-report` can test whether a file exists anywhere, and count its lines.
+    - Unchanged from before: the agent's Read tool can open the `gha-creds-*.json` that `google-github-actions/auth` puts in the checkout, so it can use the auditor SA (decision 4's blast radius). Moving that file out of the agent's reach is a separate change.
+- **Verified locally** against this repo, without a model: `advise` and `plan-units` ran through the wrapper. The wrapper refused an agent-written `--repo`, a `--sarif` outside the output directory, `scan-deps`, `..` and a symlink out of the checkout, and the script's environment no longer held the job's `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. The CLI checks (an unlisted command, a chained command, `node <skill>/…` called directly, a write outside the output directory) need a model call. Check them on the first run (below).
+- **First run.** Read `claude-result.json` and `claude-stderr.log` in the bucket. Every `audit-skill: refused` line and every denied tool call should come from a step the prompt didn't allow. `tmp/` and the step outputs should be the only new paths under the output directory. Nothing should appear outside it.
+
