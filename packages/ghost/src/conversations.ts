@@ -43,7 +43,7 @@ const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
  * its repos. The name is a products slug or a repo's name, so only letters, digits, `.`, `_` and `-`.
  */
 export const PROJECT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-export const ProjectSchema = z.strictObject({ label: z.string().regex(PROJECT_LABEL), repos: z.array(z.string().regex(REPO_RE)).min(1).max(10) });
+export const ProjectSchema = z.strictObject({ label: z.string().regex(PROJECT_LABEL), repos: z.array(z.string().regex(REPO_RE)).min(1).max(20) });
 export type Project = z.infer<typeof ProjectSchema>;
 const text = z.string().max(ITEM_TEXT_MAX + 200);
 const AttachmentRef = z.strictObject({ id: z.string().regex(ID_RE), name: z.string().min(1).max(100), type: z.enum(ALLOWED_TYPES), size: z.number().int().nonnegative() });

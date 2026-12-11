@@ -245,10 +245,10 @@ function selectScope(id: string): void {
   applyScope();
 }
 
-setHome((focus) => {
+setHome(() => {
   const c = current();
   const title = c ? scopeTitle(c.scope) : titleFromId(scopeId);
-  return homeView(doc, title, c && factory ? homeSummary(c.scope, c.list, factory.inbox) : null, focus) as unknown as Node;
+  return homeView(doc, title, c && factory ? homeSummary(c.scope, c.list, factory.inbox) : null) as unknown as Node;
 });
 
 /** Each inbox read's turn: an answer older than the one kept is dropped, so the counts never go backwards. */

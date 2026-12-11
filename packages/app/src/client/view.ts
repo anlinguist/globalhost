@@ -368,9 +368,10 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
 /**
  * What the empty chat shows (ADR-0030 amendment 2026-12-11): the picked project's name, how many things need the owner
  * and are in progress, and the week's last merge, all from the inbox answer the app already has. `summary` null (the
- * inbox hasn't come, or failed): the name and a plain line. The merge's title is shown like an inbox row's.
+ * inbox hasn't come, or failed): the name and a plain line. The merge's title is shown like an inbox row's. Text only:
+ * nothing here is a link or a button.
  */
-export function homeView(doc: MiniDocument, title: string, summary: HomeSummary | null, onMessage: () => void, now = Date.now()): MiniElement {
+export function homeView(doc: MiniDocument, title: string, summary: HomeSummary | null, now = Date.now()): MiniElement {
   const root = make(doc, "div", "home");
   root.append(make(doc, "h2", "chat-empty-title", title));
   if (!summary) root.append(make(doc, "p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."));
@@ -383,9 +384,6 @@ export function homeView(doc: MiniDocument, title: string, summary: HomeSummary 
       root.append(p);
     }
   }
-  const b = make(doc, "button", "btn quiet home-message", summary && !summary.all ? `Message Ghost about ${title}` : "Message Ghost");
-  b.setAttribute("type", "button");
-  b.addEventListener("click", onMessage);
-  root.append(b);
+  // No button: the composer right below says "Message Ghost about <project>" (chat-model.ts composerPlaceholder).
   return root;
 }

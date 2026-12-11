@@ -161,13 +161,13 @@ export class Composer {
   }
 
   /** `itemBound`: the conversation is about one inbox item, where a reply can steer it. */
-  setMode(busy: boolean, awaiting: boolean, canSend: boolean, itemBound = false): void {
+  setMode(busy: boolean, awaiting: boolean, canSend: boolean, itemBound = false, project: string | null = null): void {
     this.busy = busy;
     this.send.replaceChildren(icon(busy ? "stop" : "up", busy ? 18 : 20));
     this.send.setAttribute("aria-label", busy ? "Stop" : "Send");
     this.send.classList.toggle("stop", busy);
     this.send.disabled = busy ? false : !canSend;
-    this.input.placeholder = composerPlaceholder(awaiting, itemBound);
+    this.input.placeholder = composerPlaceholder(awaiting, itemBound, project);
   }
 
   grow(): void {

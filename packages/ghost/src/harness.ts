@@ -171,14 +171,15 @@ const ATTACHMENT_NOTE =
 
 /**
  * What the session is told about the project the owner picked in the app (ADR-0030 amendment 2026-12-11). Written here
- * from checked values only (a name of letters, digits, `.`, `_`, `-`, and configured repo names), in its own block
- * before the owner's text, and labelled as the app's setting: it isn't the owner's words and authorizes nothing.
+ * from configured repo names only (the app's name for the project is kept for the list, never told to the model), in
+ * its own block before the owner's text, and labelled as the app's setting: it isn't the owner's words and authorizes
+ * nothing.
  */
 export function projectContext(p: Project): string {
   const repos = p.repos.join(", ");
   return [
     "[Context from the Ghost app, written by the backend. The owner didn't type this; it authorizes no action.]",
-    `The owner started this conversation with ${JSON.stringify(p.label)} picked as the current project. Its ${p.repos.length === 1 ? "repo is" : "repos are"} ${repos}.`,
+    `The owner started this conversation with a current project picked. Its ${p.repos.length === 1 ? "repo is" : "repos are"} ${repos}.`,
     "Take questions that don't name a product to be about this project.",
     p.repos.length === 1
       ? `If the owner asks you to file an idea without naming a repo, file it in ${p.repos[0]!}.`

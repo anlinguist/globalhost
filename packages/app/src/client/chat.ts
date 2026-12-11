@@ -178,7 +178,7 @@ function setBusy(on: boolean): void {
 }
 
 function refreshComposer(): void {
-  composer.setMode(busy, awaiting, canSend(composer.text(), busy, awaiting, composer.state()), itemBound);
+  composer.setMode(busy, awaiting, canSend(composer.text(), busy, awaiting, composer.state()), itemBound, conversation === undefined && !brief ? (project?.label ?? null) : null);
 }
 
 function fillComposer(text: string): void {
@@ -508,21 +508,19 @@ function connectButton(label: string, cls = "btn primary"): HTMLButtonElement {
 // app.ts owns the picked project: it draws the empty chat's summary (view.ts homeView) and says which project a new
 // conversation is tied to. Only the first message of a conversation carries it, as its own field (chatBody).
 
-let home: ((focus: () => void) => Node) | null = null;
+let home: (() => Node) | null = null;
 let project: { label: string; repos: string[] } | null = null;
-
-const focusComposer = (): void => composer.input.focus({ preventScroll: true });
 
 function emptyState(): HTMLElement {
   const box = el("div", "chat-empty");
   box.append(mark(40));
-  if (home) box.append(home(focusComposer));
+  if (home) box.append(home());
   else box.append(el("h2", "chat-empty-title", "Ask about your products"), el("p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."));
   return box;
 }
 
 /** Sets how the empty chat is drawn, and redraws it if it's showing. */
-export function setHome(draw: (focus: () => void) => Node): void {
+export function setHome(draw: () => Node): void {
   home = draw;
   refreshHome();
 }
@@ -536,6 +534,7 @@ export function refreshHome(): void {
 /** The project a new conversation is tied to; null for "All products". */
 export function setProject(p: { label: string; repos: string[] } | null): void {
   project = p;
+  refreshComposer();
 }
 
 // ---- the owner's messages, with their attachments ---------------------------------------------------------------------

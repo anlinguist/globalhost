@@ -55,7 +55,8 @@ export interface ProjectRef {
 /** What a new conversation is tied to: the picked scope's name and repos; null for "All products". */
 export function projectOf(s: Scope): ProjectRef | null {
   if (!s.repos || s.repos.size === 0 || !LABEL.test(s.label)) return null;
-  return { label: s.label, repos: [...s.repos].sort().slice(0, 10) };
+  // Every repo (the backend takes up to 20, as many as `products` lists): none is dropped silently.
+  return { label: s.label, repos: [...s.repos].sort() };
 }
 
 // ---- the empty chat's summary ----------------------------------------------------------------------------------------

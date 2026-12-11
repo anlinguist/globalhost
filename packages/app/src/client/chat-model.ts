@@ -283,7 +283,7 @@ export interface ConversationSummary {
 
 const PROJECT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function parseProject(v: unknown): { label: string; repos: string[] } | undefined {
-  if (!isObject(v) || typeof v.label !== "string" || !PROJECT_LABEL.test(v.label) || !Array.isArray(v.repos) || v.repos.length < 1 || v.repos.length > 10) return undefined;
+  if (!isObject(v) || typeof v.label !== "string" || !PROJECT_LABEL.test(v.label) || !Array.isArray(v.repos) || v.repos.length < 1 || v.repos.length > 20) return undefined;
   return v.repos.every(repoRef) ? { label: v.label, repos: [...v.repos] } : undefined;
 }
 
@@ -413,7 +413,9 @@ export function suggestionOf(items: readonly HistoryItem[], offered: readonly Br
 }
 
 /** The composer's hint. In an item's conversation the chat is the steer: a reply can change the work, or ask about it. */
-export function composerPlaceholder(awaiting: boolean, itemBound: boolean): string {
+export function composerPlaceholder(awaiting: boolean, itemBound: boolean, project: string | null = null): string {
   if (awaiting) return "Answer the card above first";
-  return itemBound ? "Reply to steer or ask…" : "Message Ghost";
+  if (itemBound) return "Reply to steer or ask…";
+  // A new chat with a project picked (ADR-0030 amendment 2026-12-11): the message will be tied to it.
+  return project ? `Message Ghost about ${project}` : "Message Ghost";
 }
