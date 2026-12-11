@@ -138,3 +138,34 @@ describe("the page", () => {
     expect(api.headers.get("x-robots-tag")).toBe("noindex");
   });
 });
+
+describe("health", () => {
+  const SHA = "a".repeat(40);
+  const get = (env: Record<string, unknown>, method = "GET") => {
+    const w = world({ env });
+    return handle(new Request("https://globalhost.ai/api/health", { method }), w.env, w.deps);
+  };
+
+  it("reports the commit the release job deployed, and nothing else", async () => {
+    const res = await get({ GLOBALHOST_RELEASE_COMMIT: SHA });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex");
+    expect(await res.text()).toBe(JSON.stringify({ commit: SHA }));
+  });
+
+  it.each([
+    ["no commit (a hand deploy)", {}],
+    ["a branch name", { GLOBALHOST_RELEASE_COMMIT: "main" }],
+    ["a short sha", { GLOBALHOST_RELEASE_COMMIT: SHA.slice(0, 7) }],
+    ["markup", { GLOBALHOST_RELEASE_COMMIT: `${SHA}<script>` }],
+  ])("answers 503 with %s, never a commit", async (_name, env) => {
+    const res = await get(env);
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe(JSON.stringify({ error: "unknown" }));
+  });
+
+  it("isn't served to other methods", async () => {
+    expect((await get({ GLOBALHOST_RELEASE_COMMIT: SHA }, "POST")).status).toBe(404);
+  });
+});
