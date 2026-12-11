@@ -1,6 +1,7 @@
 // The Inbox and Item screens, built from the structured copy (model.ts). Same rules as render.ts (ADR-0030 §5): every
 // string goes in as text, nothing the owner didn't write becomes a link, a button label or markup, and untrusted text
-// carries a small "not you" marker so it can't pass for the owner's or the app's own words. Written against the same
+// carries a small "not you" marker so it can't pass for the owner's or the app's own words (the bot's titles skip it in
+// inbox rows, where nearly every row is the bot's). Written against the same
 // minimal DOM as render.ts, so the tests run it with a fake that has no HTML sinks.
 import { derive, filterInbox, groupInbox, itemActions, itemSituation, parseShares, type ActionId, type Card, type Chip, type Inbox, type Item, type Scope, type Text } from "./model.js";
 import { renderMarkdown } from "./markdown.js";
@@ -20,11 +21,12 @@ const shortRepo = (repo: string) => repo.slice(repo.indexOf("/") + 1);
 
 /**
  * A free-text field, inline. Untrusted text is plain text in its own span, after a marker saying who wrote it. The
- * marker is the app's text; nothing from the field reaches an attribute.
+ * marker is the app's text; nothing from the field reaches an attribute. `botTag: false` (inbox rows) leaves the bot's
+ * marker off: on a list where nearly every title is the bot's it says nothing, so only "not you" stands out there.
  */
-export function textInline(doc: MiniDocument, t: Text, cls: string): MiniElement {
+export function textInline(doc: MiniDocument, t: Text, cls: string, botTag = true): MiniElement {
   const wrap = make(doc, "span", `${cls} ${t.trusted ? "t-owner" : "t-untrusted"}`);
-  if (!t.trusted) wrap.append(make(doc, "span", "from", t.by === "bot" ? "bot" : "not you"));
+  if (!t.trusted && (t.by !== "bot" || botTag)) wrap.append(make(doc, "span", "from", t.by === "bot" ? "bot" : "not you"));
   wrap.append(make(doc, "span", "t-body", t.text.replace(/\s+/g, " ").trim() || "(no title)"));
   return wrap;
 }
@@ -87,7 +89,7 @@ function cardRow(doc: MiniDocument, c: Card, h: InboxHandlers): MiniElement {
   b.setAttribute("type", "button");
   b.setAttribute("aria-label", `${c.repo} #${c.number}: ${c.line}`);
   const top = make(doc, "span", "row-top");
-  top.append(textInline(doc, c.title, "row-title"));
+  top.append(textInline(doc, c.title, "row-title", false));
   const meta = make(doc, "span", "row-meta");
   // Where it stands, in Ghost's words from its state (never a label name), in the tone's color.
   meta.append(make(doc, "span", `row-line tone-${c.chip.tone}`, c.line), make(doc, "span", "row-ref", `${shortRepo(c.repo)} #${c.number}`));

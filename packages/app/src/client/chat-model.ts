@@ -178,9 +178,6 @@ export function errorAction(code: string): ErrorAction {
   return null;
 }
 
-/** Prompts the empty chat offers. Tapping one only fills the composer; the owner sends it. */
-export const SUGGESTIONS: readonly string[] = ["What needs me today?", "Which pull requests are ready to ship?", "How is the factory doing?"];
-
 const TOOL_NOUN: Record<string, string> = {
   inbox: "the inbox",
   item: "an item",
