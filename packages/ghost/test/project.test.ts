@@ -65,8 +65,8 @@ describe("a conversation's project", () => {
     expect(resumed[2]).toBe("back again");
   });
 
-  it("isn't owner text: it names no repo for the attachment rule", async () => {
-    // After an attachment, a public write needs the repo named in the owner's own words; the project's block doesn't count.
+  it("isn't stored as owner text", async () => {
+    // Taint.noteOwnerText (the attachment rule) reads only the owner's own messages, so the project names no repo there.
     const s = setup(quiet);
     await s.harness.chat(undefined, "hi", s.sink, [], { label: "pub-app", repos: ["owner/pub-app"] });
     const items = (await s.conversations.load(conversationOf(s.events)!))!.items;

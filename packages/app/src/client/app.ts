@@ -251,8 +251,14 @@ setHome((focus) => {
   return homeView(doc, title, c && factory ? homeSummary(c.scope, c.list, factory.inbox) : null, focus) as unknown as Node;
 });
 
-/** Keeps the answers for the header, the home and the picker. */
-function haveFactory(inbox: Inbox, products: Product[] | null | undefined): void {
+/** Each inbox read's turn: an answer older than the one kept is dropped, so the counts never go backwards. */
+let factorySeq = 0;
+let factoryKept = 0;
+
+/** Keeps the answers for the header, the home and the picker (unless a newer read's answer is already kept). */
+function haveFactory(seq: number, inbox: Inbox, products: Product[] | null | undefined): void {
+  if (seq < factoryKept) return;
+  factoryKept = seq;
   factory = { inbox, products: products === undefined ? (factory?.products ?? null) : products };
   setBadge(needsCount(inbox));
   badgeAt = Date.now();
@@ -269,13 +275,14 @@ async function refreshBadge(force = false): Promise<void> {
   badgeRunning = true;
   try {
     const wantProducts = !factory?.products || Date.now() - productsAt > PRODUCTS_TTL;
+    const seq = ++factorySeq;
     const [r, p] = await Promise.all([callTool("inbox", { structured: true }), wantProducts ? callTool("products", { structured: true }) : Promise.resolve(null)]);
     badgeAt = Date.now();
     if (!r.ok) return setBadge(null);
     const model = r.isError ? null : parseInbox(r.structured);
     const products = p && p.ok && !p.isError ? parseProducts(p.structured) : undefined;
     if (products) productsAt = Date.now();
-    if (model) haveFactory(model, products ?? undefined);
+    if (model) haveFactory(seq, model, products ?? undefined);
   } finally {
     badgeRunning = false;
   }
@@ -335,12 +342,13 @@ async function renderInbox(): Promise<void> {
   const mine = ++token;
   loading("Inbox");
   // Products (for the switcher) alongside the inbox; the inbox still shows if they don't come.
+  const seq = ++factorySeq;
   const [r, p] = await Promise.all([callTool("inbox", { structured: true }), callTool("products", { structured: true })]);
   if (mine === token && r.ok && !r.isError) {
     const fresh = parseInbox(r.structured);
     const products = p.ok && !p.isError ? parseProducts(p.structured) : null;
     if (products) productsAt = Date.now();
-    if (fresh) haveFactory(fresh, products ?? undefined);
+    if (fresh) haveFactory(seq, fresh, products ?? undefined);
   }
   if (mine !== token) return;
   if (!r.ok) return renderProblem("Inbox", r, () => void renderInbox());
@@ -1051,6 +1059,8 @@ function wireHeader(): void {
   });
   onBusy((b) => {
     newButton.disabled = b;
+    // Not while Ghost answers: the header would name another project than the conversation on screen.
+    pickerButton.disabled = b;
   });
 }
 

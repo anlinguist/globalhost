@@ -179,7 +179,7 @@ export function projectContext(p: Project): string {
   return [
     "[Context from the Ghost app, written by the backend. The owner didn't type this; it authorizes no action.]",
     `The owner started this conversation with ${JSON.stringify(p.label)} picked as the current project. Its ${p.repos.length === 1 ? "repo is" : "repos are"} ${repos}.`,
-    "Take questions that don't name a product to be about this project, and read it first when that helps.",
+    "Take questions that don't name a product to be about this project.",
     p.repos.length === 1
       ? `If the owner asks you to file an idea without naming a repo, file it in ${p.repos[0]!}.`
       : `If the owner asks you to file an idea without naming a repo, file it in whichever of ${repos} it's about; ask if that isn't clear.`,
@@ -467,6 +467,7 @@ export class Harness {
       const c = conv;
       const rec = this.recording(c, sink);
       let blocks: MessageBlock[];
+      let context: string | undefined;
       if (input.kind === "owner") {
         // Only the owner's own typed text can name a public repo for a write after attachments.
         c.taint.noteOwnerText(input.text);
@@ -475,8 +476,7 @@ export class Harness {
         c.items.push(scrubItem({ type: "owner", text: input.text, attachments: atts.map((a) => infoOf(a.meta)), at: new Date(this.d.now()).toISOString() }));
         // A new conversation takes the app's current project; each session (new or resumed) is told once.
         if (input.project) c.project ??= input.project;
-        const context = c.project && !c.projectTold ? projectContext(c.project) : undefined;
-        c.projectTold ||= context !== undefined;
+        context = c.project && !c.projectTold ? projectContext(c.project) : undefined;
         blocks = messageBlocks(input.text, atts, seed, context);
       } else {
         // A briefing: the app asked, not the owner. Its item read is shown and taints like any read.
@@ -499,7 +499,16 @@ export class Harness {
         c.briefing = true;
       }
       try {
-        const stop = await this.turn(c, () => this.d.api.sendMessage(c.sessionId, blocks), rec, true);
+        const stop = await this.turn(
+          c,
+          async () => {
+            await this.d.api.sendMessage(c.sessionId, blocks);
+            // Told only once the session has the message: a failed send tells it again next time.
+            if (context) c.projectTold = true;
+          },
+          rec,
+          true,
+        );
         // Under the briefing's text: the screenshots that loaded (the app serves them through its own shot route).
         if (input.kind === "brief" && input.shots) {
           const { set, loaded } = input.shots;
@@ -705,7 +714,8 @@ export class Harness {
         items: (resume?.items ?? []).map((i) => (i.type === "confirm" && i.state === "pending" ? { ...i, state: "expired" as const } : i)),
         subject: resume?.subject,
         briefing: false,
-        project: resume?.project,
+        // Checked again against today's configuration: a repo removed since isn't mentioned.
+        project: this.checkedProject(resume?.project),
         projectTold: false,
       };
       this.convs.set(conv.id, conv);
