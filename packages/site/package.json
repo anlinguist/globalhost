@@ -1,0 +1,18 @@
+{
+  "name": "@globalhost/site",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-assets.mjs --clean && tsc -p tsconfig.build.json && node scripts/build-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@globalhost/sanitize": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@resvg/resvg-wasm": "2.6.2"
+  }
+}

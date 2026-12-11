@@ -274,6 +274,12 @@ export const FactoryConfigSchema = z
      */
     ghostApp: z.enum(["off", "on"]).default("off"),
     /**
+     * The public landing page (packages/site, `src/site.ts`). `on`: an Access bypass application for www.<zone>, so
+     * the site Worker can redirect it to the apex. Needs the `cloudflare` config. The Worker itself, with its custom
+     * domains and route, is deployed with Wrangler.
+     */
+    site: z.enum(["off", "on"]).default("off"),
+    /**
      * G.Host's chat backend (ADR-0024, `src/ghost.ts`). `enabled: off` (the default) creates nothing. On needs
      * `ghostApp: on`, the `cloudflare` config and the `ghostPrivate` secret config; the service itself waits for `image`.
      */

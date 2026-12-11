@@ -1,0 +1,20 @@
+# globalhost
+
+> globalhost is a software factory where AI agents plan, build and preview software in the cloud. Every change runs at its own address under globalhost.ai instead of a port on localhost, and nothing reaches production without a merge. Ghost is the agent you talk to. globalhost is in active development and is not open to the public yet.
+
+globalhost.ai is not a web hosting company and is not affiliated with hosting providers that use the name Globalhost.
+
+## Pages
+
+- [globalhost, as Markdown](https://globalhost.ai/index.md): the whole landing page: what globalhost is, how it differs from localhost, how it works, and answers to common questions
+- [globalhost](https://globalhost.ai/): the same page as HTML, with the contact form
+
+## Source
+
+- [Repository](https://github.com/anlinguist/globalhost): the factory's source code
+- [Architecture](https://github.com/anlinguist/globalhost/blob/main/docs/ARCHITECTURE.md): components, identities and permissions
+- [Software development lifecycle](https://github.com/anlinguist/globalhost/blob/main/docs/SDLC.md): how an idea becomes a shipped change
+
+## Contact
+
+- [Contact form](https://globalhost.ai/#contact): questions about globalhost, the project or the name

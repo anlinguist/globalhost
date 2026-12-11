@@ -1,0 +1,39 @@
+// The public landing page Worker at globalhost.ai (packages/site/README.md). The owner deploys it: `pnpm build` at the
+// repo root, then `npx wrangler@4.162.0 deploy` from this directory, after Pulumi has applied `site: on` (the Access
+// bypass for www.<zone>, infra/factory). No secrets, account IDs or email addresses here: the two secrets are set with
+// `wrangler secret put` (README.md), and the account comes from the owner's Wrangler login.
+{
+  "$schema": "https://unpkg.com/wrangler@4.162.0/config-schema.json",
+  "name": "globalhost-site",
+  "main": "dist/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // The apex: the preview router's `*.globalhost.ai/*` route doesn't match it, so the custom domain is enough.
+  // www: the custom domain makes the DNS record and certificate, and the more specific zone route takes the host from
+  // the preview router (as for mcp. and app.). The Worker only redirects www to the apex.
+  "routes": [
+    { "pattern": "globalhost.ai", "custom_domain": true },
+    { "pattern": "www.globalhost.ai", "custom_domain": true },
+    { "pattern": "www.globalhost.ai/*", "zone_name": "globalhost.ai" }
+  ],
+  // run_worker_first: every response, assets included, gets its headers (CSP, caching, canonical links) from the Worker.
+  "assets": {
+    "directory": "dist/public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  },
+  // Cloudflare Email Service. The binding may send only from this one address; where mail goes is the CONTACT_TO
+  // secret, and on the Workers Free plan Cloudflare delivers only to the account's verified destination addresses.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["contact@globalhost.ai"] }],
+  "vars": {
+    // The contact form's Turnstile widget (a public value). Empty: the form says it isn't switched on and the
+    // endpoint answers 503.
+    "TURNSTILE_SITEKEY": ""
+  },
+  // The Worker's own log lines carry an outcome and an error code only, never a visitor's name, address or message.
+  // Invocation logs are off so request metadata (visitor IPs) isn't stored.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

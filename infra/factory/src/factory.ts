@@ -114,6 +114,7 @@ export function createFactory({
   const { project, region } = config;
   // ADR-0030: the app's Access application lives on the Cloudflare zone; without it the flag would silently do nothing.
   if (config.ghostApp === "on" && !cloudflare) throw new Error("ghostApp on needs the cloudflare config (the app.<zone> Access application)");
+  if (config.site === "on" && !cloudflare) throw new Error("site on needs the cloudflare config (the www.<zone> Access bypass)");
   const projectInfo = gcp.organizations.getProjectOutput({ projectId: project });
   const projectNumber = projectInfo.number;
 

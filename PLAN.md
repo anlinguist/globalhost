@@ -312,6 +312,16 @@ The owner wants to use the factory from a phone, through agents they already pay
 
   Status (2026-12-03): stages 1 (guest Access application, gate passed) and 2 (router guest path, hop key, KV, hourly cleanup) are in. Stage 3 is built: the share page (`ship-page/share/`), `/share/confirm`, the audit comment, `share_preview`/`revoke_share`, and `item`'s list of shares; a share lasts until its PR closes, capped at 30 days (owner, 2026-12-03). Live once the owner deploys the MCP Worker (Wrangler), the ship page publishes from `main`, and the router is redeployed with the 30-day cap. Stage 4 built (template + cleanup); live per product when its globalhost-preview.yml is re-rendered from templates/ (numu-know pending).
 
+- P25-09 Landing page at `globalhost.ai` (owner, 2026-12-11): a public page that says what globalhost is (the counterpart to localhost), in Ghost's brand, written to be found and quoted by search and answer engines, with a contact form on Cloudflare (Turnstile + Email Service). `packages/site`; `www` redirects to the apex behind the Pulumi flag `site`.
+
+  **Status:** code in, not deployed. Owner steps: `packages/site/README.md`.
+
+  AC:
+  - `https://globalhost.ai/` serves the page with no Access login, and `www` redirects to it;
+  - the structured data's answers match the visible page word for word (test);
+  - a form post without a valid Turnstile token for `globalhost.ai`, or with a header-injecting address, sends nothing (adversarial tests);
+  - no visitor text reaches a log line.
+
 ## Phase 3 — Factory agent PWA (outline)
 
 The app and its chat agent are called **G.Host** (owner, 2026-10-30); the factory, repo, CLI and domains stay `globalhost`. Name, mark and colors: docs/BRAND.md.

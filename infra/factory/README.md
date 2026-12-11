@@ -33,6 +33,7 @@ Pulumi program for the factory's own GCP resources in project `globalhost-factor
 | Cloudflare | proxied `*` AAAA `100::`, Worker `globalhost-preview-router` + route `*.<zone>/*`, Access app `globalhost previews` (owner policy + CI service-token policy), service token | the Worker's `PREVIEW_SERVICES` map is built from the services above |
 | Cloudflare, `previewSharing` `router` or `on` (ADR-0026) | `tls` keys `share-hop-key` (Ed25519) and `share-eval-key` (RSA 2048), KV `globalhost-preview-shares`, Access bypass app `share-eval.<zone>`, the router's guest bindings and hourly cron trigger | each guard gets `GUEST_ACCESS_AUD` and `SHARE_HOP_PUBLIC_KEY`; only with `on` does the guests' gate become everyone + External Evaluation (`https://share-eval.<zone>/`). With `off` (the default) or `router`, the guests' application stays owner-only. Stack output `previewSharesKvNamespaceId` |
 | Cloudflare, `ghostApp: on` (ADR-0030, `src/ghost-app.ts`) | Access app `G.Host app (ADR-0030)` for `app.<zone>` + owner policy `ghost-app-owner` | owner emails only, 24 h sessions, no service token or bypass; its own AUD (stack output `ghostAppAccessAud`), which the app Worker requires. The Worker (`packages/app`) and its routes are deployed with Wrangler, not here. Default `off` |
+| Cloudflare, `site: on` (`src/site.ts`) | Access bypass app `globalhost landing page (public, www redirect)` for `www.<zone>` + policy `site-www-bypass` | lets the landing page Worker (`packages/site`, deployed with Wrangler) redirect `www` to the apex; the apex itself needs nothing here. Default `off` |
 | billing | the factory budget's filter includes each dev project | dev spend counts toward the alerts and the `paused` flag (preview workflows don't read the flag yet) |
 
 ### Release observers (PLAN P1-12, ADR-0017, `src/releases.ts`)
@@ -325,6 +326,10 @@ Behind `ghostApp` (`off` by default). Not applied yet; the owner decides when. I
 2. Put `pulumi stack output ghostAppAccessAud` into `ACCESS_AUD` in `packages/app/wrangler.jsonc` (an AUD tag isn't a secret) and follow `packages/app/README.md` to set the Worker's secrets, deploy the MCP Worker with the `ghost-app` client, then deploy the app Worker.
 
 To retire the app, delete the Worker (Wrangler) first, then set `ghostApp: off` and `pulumi up`.
+
+### Landing page (packages/site)
+
+Behind `site` (`off` by default). Set `site: on` in `Pulumi.prod.yaml` by PR, then `pulumi up`: it creates only the `www.<zone>` bypass application and its policy. Then follow `packages/site/README.md` to deploy the Worker. To retire the page, delete the Worker (Wrangler) first, then set `site: off` and `pulumi up`.
 
 ## Checks after apply (P1-04 AC)
 

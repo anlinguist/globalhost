@@ -59,6 +59,7 @@ const config = parseFactoryConfig({
   ...(cfg.getObject("shipPasskeys") ? { shipPasskeys: cfg.getObject("shipPasskeys") } : {}),
   ...(cfg.get("previewSeatCleanup") ? { previewSeatCleanup: cfg.get("previewSeatCleanup") } : {}),
   ...(cfg.get("ghostApp") ? { ghostApp: cfg.get("ghostApp") } : {}),
+  ...(cfg.get("site") ? { site: cfg.get("site") } : {}),
   ...(cfg.getObject("ghost") ? { ghost: cfg.getObject("ghost") } : {}),
 });
 // Account/zone IDs and the owner's email stay out of the public repo: a secret object, validated here.

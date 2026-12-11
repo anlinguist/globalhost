@@ -14,6 +14,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as tls from "@pulumi/tls";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
 import { createGhostAppAccess } from "./ghost-app.js";
+import { createSiteAccess } from "./site.js";
 import { evalKeyForRouter, hopKeyForRouter, SHARE_CRON, SHARE_EVAL_LABEL, SHARES_KV_TITLE } from "./sharing.js";
 
 /** GitHub Pages host for the owner's account; the factory repo publishes ship-page/ there (ADR-0025 §4). */
@@ -441,6 +442,8 @@ export function createPreviews({
     });
     // The G.Host app (ADR-0030): its own application and AUD for app.<zone>, as the note above the previews' one asks.
     const ghostApp = config.ghostApp === "on" ? createGhostAppAccess(c) : undefined;
+    // The public landing page (packages/site): www.<zone> bypasses Access so its Worker can redirect it to the apex.
+    if (config.site === "on") createSiteAccess(c);
     return {
       sharing,
       ghostAppAud: ghostApp?.aud,
