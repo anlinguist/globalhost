@@ -49,7 +49,7 @@ Cloudflare now has Worker Previews (`wrangler preview --name <name>`, Wrangler 4
    - the service token's headers don't reach the preview's code. Access replaces them with its JWT and a session cookie. A preview could replay that session against other previews of the same Worker until it expires, so the application's session is short and there is one application and token per Worker;
    - a Worker fetching the preview's `workers.dev` address from the same account gets error 1042, and gets through with the `global_fetch_strictly_public` compatibility flag. The preview router needs that flag;
    - `wrangler preview delete --name pr-<n>` removes the preview and its addresses.
-   Not checked yet: that a token with "Individual Workers Editor" on the preview Worker alone can create and delete its previews. Stage 3's workflows are not built until it is.
+   - a token with "Individual Workers Editor" on the preview Worker alone creates and deletes its previews, and is refused on the production Worker and the router. Whether previews get addresses is the Worker's own `preview_urls` setting, applied when the Worker is deployed, not something `wrangler preview` reads from the configuration it is given: Pulumi sets it on the preview Worker.
 
 7. **Stages**, each its own PR:
    1. the adapter, the observer branch and the health endpoint on `packages/site` (built; nothing deploys);
