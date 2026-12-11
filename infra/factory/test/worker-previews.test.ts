@@ -4,7 +4,7 @@ import * as pulumi from "@pulumi/pulumi";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseFactoryConfig, type CloudflareConfig } from "../src/config.js";
 import { routerGuestBindings } from "../src/previews.js";
-import { previewTokenFor, routerWorkerBindings, workerPreviewAccountId } from "../src/worker-previews.js";
+import { checkPreviewTokenKeys, createWorkerPreviewDeployers, previewTokenFor, routerWorkerBindings, workerPreviewAccountId, workerPreviewProviderId } from "../src/worker-previews.js";
 import { BASE, NUMU, RELATED, ofType, one, runFactory, type Registered } from "./harness.js";
 
 const CF: CloudflareConfig = {
@@ -169,6 +169,8 @@ describe("the preview job's identity and token", () => {
     expect(String(wif.inputs.member)).toMatch(new RegExp(`/attribute\\.worker_preview/${RELATED.id}$`));
     expect(one(rs, G.sa, "related-worker-preview").inputs.accountId).toBe("related-wpreview");
     expect(workerPreviewAccountId("a".repeat(20)).length).toBeLessThanOrEqual(30);
+    expect(workerPreviewProviderId("a".repeat(20)).length).toBeLessThanOrEqual(32);
+    expect(one(rs, G.provider, "related-worker-preview-provider").inputs.workloadIdentityPoolProviderId).toBe("related-wpreview");
     // No project-level role for it anywhere.
     expect(rs.filter((r) => /IAMMember|IamMember|IAMBinding/.test(r.type) && r.name !== "related-worker-preview-wif" && JSON.stringify(r.inputs).includes("related-wpreview"))).toEqual([]);
   });
@@ -184,12 +186,29 @@ describe("the preview job's identity and token", () => {
         product: "related",
         part: "site",
         previewWorker: "related-site-preview",
-        workloadIdentityProvider: expect.stringContaining("/providers/related-worker-preview"),
+        workloadIdentityProvider: expect.stringMatching(/\/providers\/related-wpreview$/),
         serviceAccount: READER.replace("serviceAccount:", ""),
         previewSecret: `projects/${PROJECT}/secrets/related-site-worker-preview`,
         hasToken: true,
       },
     ]);
+  });
+
+  it("refuses keys and tokens that disagree, in either direction", () => {
+    expect(() => checkPreviewTokenKeys(new Set(["related-site"]), {})).toThrow(/lists related-site, but workerPreviewTokens has no token/);
+    expect(() => checkPreviewTokenKeys(new Set(["related-site"]), JSON.parse('{"__proto__":{"related-site":"x"}}') as Record<string, string>)).toThrow(/no token/);
+    expect(() => checkPreviewTokenKeys(new Set(), { "related-site": TOKEN })).toThrow(/has a token for a part workerPreviewTokenKeys doesn't list/);
+    expect(() => checkPreviewTokenKeys(new Set(), { "related-site": TOKEN })).not.toThrow(new RegExp(TOKEN));
+    expect(() => checkPreviewTokenKeys(new Set(["related-site"]), { "related-site": TOKEN })).not.toThrow();
+    expect(() =>
+      createWorkerPreviewDeployers({
+        config: parseFactoryConfig({ ...BASE, ...ACTORS, workerPreviews: [SITE] }),
+        pool: { workloadIdentityPoolId: "github", name: "pool" } as never,
+        afterApis: {},
+        cloudflare: pulumi.output(CF),
+        workerPreviewTokenKeys: ["other-part"],
+      }),
+    ).toThrow(/names a part that isn't in workerPreviews/);
   });
 
   it("takes only a well-formed token, by own key, and doesn't echo a bad one", () => {
@@ -229,7 +248,8 @@ describe("workerPreviews config", () => {
     expect(() => parse([SITE, { ...SITE, part: "docs" }])).toThrow(/duplicate worker/);
     const numu = NUMU_PREVIEW;
     expect(() => parse([{ product: numu.product, repo: numu.repo, part: numu.parts[0], worker: "numu-site" }], WITH_PREVIEWS)).toThrow(/also a `previews` part/);
-    expect(() => parse([{ product: numu.product, repo: RELATED, part: "site", worker: "numu-site" }], WITH_PREVIEWS)).toThrow(/two repos/);
+    expect(() => parse([{ product: numu.product, repo: RELATED, part: "site", worker: "numu-site" }], WITH_PREVIEWS)).toThrow(/one preview workflow/);
+    expect(() => parse([SITE, { ...SITE, part: "docs", worker: "related-docs", repo: NUMU }])).toThrow(/two repos/);
   });
 
   it("refuses a preview Worker name that is another Worker's", () => {

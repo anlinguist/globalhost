@@ -121,7 +121,8 @@ The token can only be made once the preview Worker exists, so this takes two app
 2. In the Cloudflare dashboard (Manage Account → Account API Tokens → Custom), create a token with Workers →
    Specified Workers → `<worker>-preview` → Editor, and nothing else. Never include the production Worker.
 3. `pulumi config set --secret --path 'workerPreviewTokens.<product>-<part>' <token>`, add `<product>-<part>` to
-   `workerPreviewTokenKeys` (plain config: which parts have a token), and `pulumi up` again.
+   `workerPreviewTokenKeys` (plain config: which parts have a token), and `pulumi up` again. The two must agree, or
+   the apply fails.
 4. `pulumi stack output workerPreviews` gives the repo variables `GLOBALHOST_WORKER_PREVIEW_WIF_PROVIDER` and
    `GLOBALHOST_WORKER_PREVIEW_SA`, and the `previewSecret` the workflows are rendered with. Create the
    `preview-deploy` environment in the repo, restricted to the default branch.

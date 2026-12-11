@@ -176,6 +176,8 @@ export function releaseConfig(raw: unknown, worker: string, hasAssets: boolean):
   }
   out.main = "worker/index.js";
   out.no_bundle = true;
+  // Otherwise Wrangler follows the module's `sourceMappingURL` comment and reads that path, wherever it points.
+  out.upload_source_maps = false;
   if (raw.assets === undefined) {
     if (hasAssets) throw new DeployRefusal("assets-mismatch", "the build has assets and the configuration has none");
   } else {

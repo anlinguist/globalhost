@@ -61,11 +61,11 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          # The open PR into the default branch whose head is exactly the commit that was built.
-          pr="$(gh api "repos/${REPO}/pulls?state=open&base=${DEFAULT_BRANCH}&per_page=100" --paginate \
-            | jq -r --arg sha "$HEAD_SHA" --arg ref "$HEAD_BRANCH" --arg repo "$REPO" \
-              '.[] | select(.head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo) | .number' \
-            | head -1)"
+          # The open PR into the default branch whose head is exactly the commit that was built. A failed listing
+          # fails the job; it doesn't read as "no PR".
+          gh api "repos/${REPO}/pulls?state=open&base=${DEFAULT_BRANCH}&per_page=100" --paginate > "$RUNNER_TEMP/pulls.json"
+          pr="$(jq -rs --arg sha "$HEAD_SHA" --arg ref "$HEAD_BRANCH" --arg repo "$REPO" \
+            '[.[][] | select(.head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo) | .number][0] // empty' "$RUNNER_TEMP/pulls.json")"
           if ! [[ "$pr" =~ ^[1-9][0-9]{0,6}$ ]] || ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::notice::no open PR into the default branch at this commit"; exit 0; fi
           { echo "pr=$pr"; echo "sha=$HEAD_SHA"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,6 +99,7 @@ jobs:
     permissions:
       contents: read # the default branch's Wrangler configuration
       actions: read # the build run's artifact
+      pull-requests: read # is the PR still open at this commit, now that this job holds its slot
       id-token: write # WIF as example-wpreview
     steps:
       # Only the default branch's Wrangler configuration, as data: nothing from the repo or the PR runs in this job.
@@ -123,6 +124,7 @@ jobs:
         with:
           step: worker-preview-deploy
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           GLOBALHOST_DEFAULT_BRANCH: "main"
           GLOBALHOST_WORKER: "example"
           GLOBALHOST_PREVIEW_PR: ${{ needs.resolve.outputs.pr }}
@@ -174,7 +176,8 @@ jobs:
 
   teardown:
     name: teardown
-    if: github.event_name == 'pull_request_target'
+    # A fork's PR never had a preview: no credentialed run for a stranger opening and closing one.
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: preview-deploy

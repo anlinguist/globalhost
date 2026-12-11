@@ -14,11 +14,13 @@ function setup(envPatch: Record<string, string | undefined> = {}) {
   writeFileSync(join(dir, "wrangler.jsonc"), `{ "name": "example", "previews": {} }`);
   mkdirSync(join(dir, "work"));
   const calls: string[] = [];
+  const pull = { current: { state: "open", head: { sha: SHA } } as unknown };
   const wranglerCalls: string[][] = [];
   const logs: string[] = [];
   const deps: WorkerPreviewStepDeps = {
     env: {
       GITHUB_REPOSITORY: "owner/example",
+      GITHUB_TOKEN: "gh-read-token",
       GITHUB_EVENT_NAME: "workflow_run",
       GITHUB_REF: "refs/heads/main",
       GLOBALHOST_DEFAULT_BRANCH: "main",
@@ -33,6 +35,7 @@ function setup(envPatch: Record<string, string | undefined> = {}) {
     log: (line) => logs.push(line),
     fetchImpl: (async (url: string | URL | Request) => {
       calls.push(String(url));
+      if (String(url) === "https://api.github.com/repos/owner/example/pulls/58") return new Response(JSON.stringify(pull.current), { headers: { "content-type": "application/json" } });
       if (String(url) === `https://secretmanager.googleapis.com/v1/${SECRET}/versions/latest:access`) {
         return new Response(JSON.stringify({ payload: { data: Buffer.from(JSON.stringify({ accountId: "0123456789abcdef0123456789abcdef", token: "cfat_previewpreviewpreviewpreview12" })).toString("base64") } }));
       }
@@ -45,7 +48,7 @@ function setup(envPatch: Record<string, string | undefined> = {}) {
       return { code: 0, stdout: "{}" };
     },
   };
-  return { deps, calls, logs, wranglerCalls };
+  return { deps, calls, logs, wranglerCalls, pull };
 }
 
 describe("worker-preview-deploy", () => {
@@ -74,12 +77,33 @@ describe("worker-preview-deploy", () => {
     }
   });
 
+  it("uploads nothing for a PR that closed or moved on while the job waited", async () => {
+    for (const current of [{ state: "closed", head: { sha: SHA } }, { state: "open", head: { sha: "b".repeat(40) } }]) {
+      const s = setup();
+      s.pull.current = current;
+      expect(await workerPreviewDeployStep(s.deps)).toEqual({ skipped: "closed-or-moved" });
+      expect(s.wranglerCalls).toEqual([]);
+      expect(s.calls.filter((u) => u.includes("secretmanager"))).toEqual([]);
+    }
+    const broken = setup();
+    broken.pull.current = { nope: true };
+    await expect(workerPreviewDeployStep(broken.deps)).rejects.toThrow(/^worker-preview-deploy: reading the pull request failed/);
+    const noToken = setup({ GITHUB_TOKEN: undefined });
+    await expect(workerPreviewDeployStep(noToken.deps)).rejects.toThrow(/^worker-preview-deploy: the repo, PR number or token is missing$/);
+  });
+
   it("refuses a PR number or commit that isn't one", async () => {
-    for (const patch of [{ GLOBALHOST_PREVIEW_PR: "" }, { GLOBALHOST_PREVIEW_PR: "58\n--name pr-1" }, { GLOBALHOST_PREVIEW_SHA: "HEAD" }, { GLOBALHOST_WORKER: undefined }]) {
+    for (const patch of [{ GLOBALHOST_PREVIEW_PR: "" }, { GLOBALHOST_PREVIEW_PR: "58\n--name pr-1" }]) {
       const s = setup(patch);
-      await expect(workerPreviewDeployStep(s.deps)).rejects.toThrow(/refused \(bad-input\)/);
+      await expect(workerPreviewDeployStep(s.deps)).rejects.toThrow(/the repo, PR number or token is missing/);
       expect(s.calls).toEqual([]);
     }
+    const noWorker = setup({ GLOBALHOST_WORKER: undefined });
+    await expect(workerPreviewDeployStep(noWorker.deps)).rejects.toThrow(/refused \(bad-input\)/);
+    expect(noWorker.wranglerCalls).toEqual([]);
+    // A commit that isn't the PR's head is "moved on", not an upload.
+    const head = setup({ GLOBALHOST_PREVIEW_SHA: "HEAD" });
+    expect(await workerPreviewDeployStep(head.deps)).toEqual({ skipped: "closed-or-moved" });
   });
 });
 

@@ -126,7 +126,8 @@ export type VmRelease = z.infer<typeof VmReleaseSchema>;
  */
 export const WorkerReleaseSchema = z
   .object({
-    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    /** At most 15 characters: `<product>-worker-release` is a service account ID, which stops at 30. */
+    product: z.string().regex(/^[a-z][a-z0-9-]{0,13}[a-z0-9]$/),
     repo: DispatchRepoSchema,
     /** The Worker's script name. It must already exist. */
     worker: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/),
@@ -387,6 +388,11 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   const otherWorkers = new Set([...previewWorkers, ...config.workerReleases.map((w) => w.worker), "globalhost-preview-router"]);
   for (const w of previewWorkers) {
     if (otherWorkers.has(`${w}-preview`)) throw new Error(`workerPreviews: ${w}-preview is another Worker's name`);
+  }
+  // The two preview workflows share a file name in the product repo, so a product has one kind of preview.
+  const cloudRunPreviewed = new Set(config.previews.map((p) => p.product));
+  for (const w of config.workerPreviews) {
+    if (cloudRunPreviewed.has(w.product)) throw new Error(`workerPreviews: ${w.product} already has Cloud Run previews; a product has one preview workflow`);
   }
   const previewRepos = new Map<string, string>();
   for (const p of [...config.previews, ...config.workerPreviews]) {

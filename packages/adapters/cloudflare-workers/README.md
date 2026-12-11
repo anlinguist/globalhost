@@ -80,6 +80,11 @@ that declare bindings and runtime settings. Production's routes, variables, bind
 over, and a pull request can't change the block for its own preview. The job's token is scoped to the preview-only
 Worker; it is refused on the production Worker (checked live).
 
+The deploy job asks GitHub again, once it holds the PR's slot, whether the PR is still open at the built commit, and
+uploads nothing otherwise. A close in the seconds between that check and the upload can still leave a preview behind
+until the nightly sweep exists. Teardown doesn't run for a fork's PR (it never had a preview), nor for a PR retargeted
+away from the default branch before it closed.
+
 Not built yet: screenshots, the nightly sweep of previews whose teardown failed, and removing a closed PR's share
 records. A product can't have both this workflow and the Cloud Run preview workflow: they share a file name.
 

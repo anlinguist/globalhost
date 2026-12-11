@@ -59,7 +59,16 @@ export function previewConfig(raw: unknown, worker: string, hasAssets: boolean):
     if (!isPlainObject(block.vars)) throw new DeployRefusal("bad-config", "previews.vars is not an object");
     block.vars = Object.fromEntries(Object.entries(block.vars).filter(([key]) => key !== RELEASE_COMMIT_VAR));
   }
-  const out: Record<string, unknown> = { name: previewWorkerName(worker), main: checked.main, no_bundle: true, previews: block };
+  const out: Record<string, unknown> = {
+    name: previewWorkerName(worker),
+    main: checked.main,
+    no_bundle: true,
+    // The module is the pull request's: Wrangler must not follow a `sourceMappingURL` comment in it to another file.
+    upload_source_maps: false,
+    // If Wrangler ever had to create the Worker itself, it must not get an address outside its Access application.
+    workers_dev: false,
+    previews: block,
+  };
   for (const key of ["compatibility_date", "compatibility_flags", "assets"]) if (checked[key] !== undefined) out[key] = checked[key];
   return out;
 }
@@ -109,7 +118,23 @@ export async function deployWorkerPreview(input: WorkerPreviewInput, deps: Worke
   const secret = await readSecret(input.deploySecret, deps, doFetch);
   const preview = previewName(Number(input.pr));
   const out = await deps.wrangler(
-    ["preview", "--config", "wrangler.json", "--name", preview, "--var", `${RELEASE_COMMIT_VAR}:${input.sha}`, "--message", `globalhost preview ${input.sha}`, "--json"],
+    // `--ignore-base-config`: nothing set in the dashboard is merged in, only the block this job wrote. `--tag`: so
+    // Wrangler doesn't ask git for one.
+    [
+      "preview",
+      "--config",
+      "wrangler.json",
+      "--name",
+      preview,
+      "--ignore-base-config",
+      "--tag",
+      input.sha.slice(0, 12),
+      "--var",
+      `${RELEASE_COMMIT_VAR}:${input.sha}`,
+      "--message",
+      `globalhost preview ${input.sha}`,
+      "--json",
+    ],
     wranglerEnv(secret),
     input.workDir,
   );

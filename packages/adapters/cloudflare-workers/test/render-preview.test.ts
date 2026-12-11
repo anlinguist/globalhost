@@ -74,8 +74,10 @@ describe("the preview workflows", () => {
     expect(job(preview, "resolve")).not.toContain("write");
     expect(job(preview, "deploy")).toContain("step: worker-preview-deploy");
     expect(job(preview, "teardown")).toContain("step: worker-preview-delete");
-    // The deploy job never gets a token that could write to the repo.
-    expect(job(preview, "deploy")).not.toContain("GITHUB_TOKEN");
+    // The deploy job's token can only read: the repo's configuration, the build's artifact, the PR's state.
+    expect(job(preview, "deploy").match(/^ {4}permissions:\n(?: {6}.*\n)+/m)![0]).not.toMatch(/: write(?! # WIF)/);
+    expect(job(preview, "teardown")).toContain("github.event.pull_request.head.repo.full_name == github.repository");
+    expect(job(preview, "teardown")).not.toContain("GITHUB_TOKEN");
   });
 
   it("only builds for the owner or the factory bot, on a same-repo pull request, and takes the PR number from the API", () => {

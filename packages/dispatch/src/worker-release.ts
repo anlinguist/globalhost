@@ -57,6 +57,9 @@ export function wranglerRunner(bin: string, path: string, home: string): WorkerD
       for (const value of Object.values(childEnv)) if (value.length >= 6) detail = detail.split(value).join("[removed]");
       detail = detail
         .replace(/[^\x20-\x7e\n]/g, "?")
+        // Both spellings of a workflow command, wherever they sit in a line.
+        .replace(/::/g, ": :")
+        .replace(/##\[/g, "# #[")
         .trim()
         .slice(-3000)
         .split("\n")

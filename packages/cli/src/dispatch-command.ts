@@ -115,7 +115,8 @@ export async function dispatchCommand(argv: readonly string[], env: NodeJS.Proce
     if (argv[1] === "worker-preview-deploy" && argv.length === 2) {
       // ADR-0035 decision 5: a pull request's build becomes the preview pr-<n> of the preview-only Worker.
       const out = await workerPreviewDeployStep({ env, log });
-      log(`worker-preview-deploy: ${out.preview} of ${out.worker}`);
+      // A PR that closed or moved on while this job waited gets no preview; the newer head's run uploads its own.
+      log("skipped" in out ? "worker-preview-deploy: the pull request closed or moved past this commit; nothing uploaded" : `worker-preview-deploy: ${out.preview} of ${out.worker}`);
       return 0;
     }
     if (argv[1] === "worker-preview-delete" && argv.length === 2) {

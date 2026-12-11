@@ -94,7 +94,8 @@ export function routerWorkerBindings(a: { origins: WorkerPreviewOrigin[]; ownerA
 
 /** At most 29 characters: a service account ID stops at 30. */
 export const workerPreviewAccountId = (product: string) => `${product}-wpreview`;
-export const workerPreviewProviderId = (product: string) => `${product}-worker-preview`;
+/** At most 29 characters: a workload identity provider ID stops at 32. */
+export const workerPreviewProviderId = (product: string) => `${product}-wpreview`;
 export const workerPreviewSecretId = (w: WorkerPreview) => `${workerPreviewKey(w)}-worker-preview`;
 
 const celList = (ids: readonly string[]) => `[${ids.map((id) => `'${id}'`).join(", ")}]`;
@@ -127,6 +128,15 @@ export function previewTokenFor(tokens: Record<string, string>, w: WorkerPreview
   return token;
 }
 
+/**
+ * The plain list of parts that have a token and the secret map must agree: a listed part without a token would store
+ * an empty one, and a token for an unlisted part would never be stored. Names only in the message.
+ */
+export function checkPreviewTokenKeys(keys: ReadonlySet<string>, tokens: Record<string, string>): void {
+  for (const key of keys) if (!Object.hasOwn(tokens, key)) throw new Error(`workerPreviewTokenKeys lists ${key}, but workerPreviewTokens has no token for it`);
+  for (const key of Object.keys(tokens)) if (!keys.has(key)) throw new Error("workerPreviewTokens has a token for a part workerPreviewTokenKeys doesn't list");
+}
+
 export interface WorkerPreviewDeployerInputs {
   config: FactoryConfig;
   pool: gcp.iam.WorkloadIdentityPool;
@@ -145,6 +155,9 @@ export function createWorkerPreviewDeployers({ config, pool, afterApis, cloudfla
   if (config.workerPreviews.length === 0 || !cf) return { workerPreviews: pulumi.output([]) };
   const tokens = pulumi.secret(pulumi.output(workerPreviewTokens ?? {}));
   const withToken = new Set(workerPreviewTokenKeys ?? []);
+  const parts = config.workerPreviews.map(workerPreviewKey);
+  for (const key of withToken) if (!parts.includes(key)) throw new Error("workerPreviewTokenKeys names a part that isn't in workerPreviews");
+  tokens.apply((t) => checkPreviewTokenKeys(withToken, t));
   const labels = { system: "globalhost", "managed-by": "pulumi" };
   const accountId = cf.apply((c) => c.accountId);
 
@@ -195,7 +208,15 @@ export function createWorkerPreviewDeployers({ config, pool, afterApis, cloudfla
     if (withToken.has(key)) {
       new gcp.secretmanager.SecretVersion(`${key}-worker-preview-version`, {
         secret: secret.id,
-        secretData: pulumi.secret(pulumi.jsonStringify({ accountId, token: tokens.apply((t) => previewTokenFor(t, w) ?? "") })),
+        secretData: pulumi.secret(
+          pulumi.jsonStringify({
+            accountId,
+            token: tokens.apply((t) => {
+              checkPreviewTokenKeys(withToken, t);
+              return previewTokenFor(t, w) ?? "";
+            }),
+          }),
+        ),
       });
     }
     // Authoritative: this account is the secret's only reader, whatever was granted before.

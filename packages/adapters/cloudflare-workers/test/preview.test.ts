@@ -52,6 +52,8 @@ describe("previewConfig", () => {
       name: "example-preview",
       main: "worker/index.js",
       no_bundle: true,
+      upload_source_maps: false,
+      workers_dev: false,
       compatibility_date: "2026-11-01",
       compatibility_flags: ["nodejs_compat"],
       assets: { directory: "assets", binding: "ASSETS", run_worker_first: ["/api/*"] },
@@ -123,12 +125,15 @@ describe("deployWorkerPreview", () => {
     expect(w.urls).toEqual([`https://secretmanager.googleapis.com/v1/${SECRET}/versions/latest:access`]);
     expect(w.calls).toHaveLength(1);
     const call = w.calls[0]!;
-    expect(call.args).toEqual(["preview", "--config", "wrangler.json", "--name", "pr-58", "--var", `${RELEASE_COMMIT_VAR}:${SHA}`, "--message", `globalhost preview ${SHA}`, "--json"]);
+    expect(call.args).toEqual(["preview", "--config", "wrangler.json", "--name", "pr-58", "--ignore-base-config", "--tag", SHA.slice(0, 12), "--var", `${RELEASE_COMMIT_VAR}:${SHA}`, "--message", `globalhost preview ${SHA}`, "--json"]);
     expect(call.env).toEqual({ CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT, WRANGLER_SEND_METRICS: "false", CI: "true" });
     expect(call.cwd).toBe(w.input.workDir);
     expect(readdirSync(w.input.workDir).sort()).toEqual(["assets", "worker", "wrangler.json"]);
     const written = JSON.parse(readFileSync(join(w.input.workDir, "wrangler.json"), "utf8")) as Record<string, unknown>;
     expect(written.name).toBe("example-preview");
+    // A `sourceMappingURL` line in the pull request's module points nowhere Wrangler will look.
+    expect(written.upload_source_maps).toBe(false);
+    expect(written.workers_dev).toBe(false);
     // Never a command that deploys, and never the production Worker's name as a target.
     expect(call.args).not.toContain("deploy");
     expect(call.args).not.toContain("example");

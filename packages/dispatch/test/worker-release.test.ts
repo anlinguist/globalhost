@@ -93,7 +93,7 @@ describe("the Wrangler runner", () => {
   const bin = join(dir, "fake-wrangler.js");
   writeFileSync(
     bin,
-    `if (process.argv[2] === "fail") { console.log("::add-mask::x\\n+ /asset\\ntoken " + process.env.CLOUDFLARE_API_TOKEN); console.error("::error::boom \\u001b[31m" + process.env.CLOUDFLARE_ACCOUNT_ID); process.exit(3); }
+    `if (process.argv[2] === "fail") { console.log("::add-mask::x\\n+ /asset ##[error]forged\\ntoken " + process.env.CLOUDFLARE_API_TOKEN); console.error("::error::boom \\u001b[31m" + process.env.CLOUDFLARE_ACCOUNT_ID); process.exit(3); }
 console.log(JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }));`,
   );
   const child = { CLOUDFLARE_API_TOKEN: "cfat_secretsecretsecretsecret1234", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", CI: "true" };
@@ -125,5 +125,7 @@ console.log(JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd:
     expect(out.detail).toContain("token [removed]");
     expect(out.detail).not.toContain("\u001b");
     for (const line of out.detail!.split("\n")) expect(line.startsWith("  | ")).toBe(true);
+    expect(out.detail).not.toContain("::");
+    expect(out.detail).not.toContain("##[");
   });
 });

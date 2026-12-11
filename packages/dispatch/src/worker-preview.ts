@@ -9,8 +9,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deleteWorkerPreview, deployWorkerPreview, type WorkerDeployDeps } from "@globalhost/adapter-cloudflare-workers";
+import { z } from "zod";
 import type { Env } from "./dispatch.js";
 import { gcloudAccessToken, type AccessToken } from "./gcp.js";
+import { GitHubClient, GitHubError } from "./github.js";
 import { pinnedWrangler } from "./worker-release.js";
 
 export interface WorkerPreviewStepDeps {
@@ -25,7 +27,11 @@ export interface WorkerPreviewStepDeps {
 
 const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
 
-/** Defence in depth: the WIF binding already requires the default branch's workflow and these events. */
+/**
+ * Not an independent check: the branch name comes from the same workflow file as the job. What enforces the default
+ * branch is the WIF provider (`ref`, `job_workflow_ref`), without which the secret can't be read. This only stops a
+ * misplaced copy of the step early, with a clear message.
+ */
 function requireDefaultBranch(env: Env, step: string, event: string): void {
   if (env.GITHUB_EVENT_NAME !== event) throw new Error(`${step}: this job wasn't started by ${event}`);
   const branch = env.GLOBALHOST_DEFAULT_BRANCH ?? "";
@@ -36,9 +42,35 @@ function adapterDeps(deps: WorkerPreviewStepDeps, wrangler: WorkerDeployDeps["wr
   return { accessToken: deps.gcpToken ?? gcloudAccessToken, wrangler, log: deps.log, ...(deps.fetchImpl ? { fetch: deps.fetchImpl } : {}) };
 }
 
-export async function workerPreviewDeployStep(deps: WorkerPreviewStepDeps): Promise<{ preview: string; worker: string }> {
+const REPO_SLUG = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const PR_NUMBER = /^[1-9][0-9]{0,6}$/;
+
+/**
+ * Whether the pull request is still open at the commit that was built. The job may have waited behind the PR's
+ * teardown (same concurrency group): uploading then would leave a preview of a closed PR that nothing removes.
+ */
+async function stillCurrent(deps: WorkerPreviewStepDeps): Promise<boolean> {
+  const { env } = deps;
+  const repo = env.GITHUB_REPOSITORY ?? "";
+  const pr = env.GLOBALHOST_PREVIEW_PR ?? "";
+  if (!REPO_SLUG.test(repo) || !PR_NUMBER.test(pr) || !env.GITHUB_TOKEN) throw new Error("worker-preview-deploy: the repo, PR number or token is missing");
+  try {
+    const got = await new GitHubClient(env.GITHUB_TOKEN, deps.fetchImpl).request(
+      "GET",
+      `/repos/${repo}/pulls/${pr}`,
+      undefined,
+      z.object({ state: z.string(), head: z.object({ sha: z.string() }) }),
+    );
+    return got.state === "open" && got.head.sha === env.GLOBALHOST_PREVIEW_SHA;
+  } catch (e) {
+    throw new Error(`worker-preview-deploy: reading the pull request failed${e instanceof GitHubError ? ` (HTTP ${e.status})` : ""}`, { cause: e });
+  }
+}
+
+export async function workerPreviewDeployStep(deps: WorkerPreviewStepDeps): Promise<{ preview: string; worker: string } | { skipped: "closed-or-moved" }> {
   const { env } = deps;
   requireDefaultBranch(env, "worker-preview-deploy", "workflow_run");
+  if (!(await stillCurrent(deps))) return { skipped: "closed-or-moved" };
   const wrangler = deps.wrangler ?? (await pinnedWrangler(env, "worker-preview-deploy"));
   return deployWorkerPreview(
     {
