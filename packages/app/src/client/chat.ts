@@ -469,8 +469,9 @@ function handle(e: ChatEvent, live = true): void {
       const link = kind ? findConfirmLink(e.text, kind) : null;
       // A saved ship link may be stale: only a live answer gets the button.
       if (kind && link && live) append(handoffCard(kind, link.url));
-      // An idea just filed: offer to plan it, through the app's own confirmed write (never on Ghost's say-so).
-      const filed = live && !e.isError && e.name === "file_idea" ? filedIssueOf(e.text) : null;
+      // A filed idea: offer to plan it, through the app's own confirmed write (never on Ghost's say-so). Unlike a ship
+      // link, this can't go stale (the owner confirms on the app's sheet), so saved history shows it too.
+      const filed = !e.isError && e.name === "file_idea" ? filedIssueOf(e.text) : null;
       if (filed) append(filedCard(filed), false);
       return;
     }
