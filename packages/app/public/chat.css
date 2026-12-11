@@ -257,6 +257,18 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 /* Under an idea Ghost filed: plan it, or open it on GitHub. */
 .chat-filed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .chat-filed .btn { min-height: 46px; padding-inline: 12px; }
+/* After Plan it: one quiet line in place of the buttons (plan-status.ts). Plain text, one small dot while planning. */
+.plan-status { display: grid; gap: 8px; }
+.plan-status-line { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; color: var(--muted); }
+.plan-ready .plan-status-line, .plan-failed .plan-status-line { color: var(--text); font-weight: 600; }
+.plan-failed .plan-status-line { color: var(--warn); }
+.plan-status-reason { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.plan-reason .from { margin-right: 6px; }
+.plan-note-label { color: var(--muted); }
+.plan-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: breathe 2.4s ease-in-out infinite; }
+.plan-status-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.plan-status-actions .btn { min-height: 46px; padding-inline: 12px; }
+.plan-status-actions .btn:only-child { grid-column: 1 / -1; }
 .chat-brief-actions > .btn.primary, .chat-suggested .btn { width: 100%; min-height: 50px; font-size: 17px; }
 .chat-suggested { display: grid; gap: 7px; }
 .chat-suggested-label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; font-weight: 600; color: var(--accent-text); }
@@ -291,6 +303,6 @@ html.chat-keyboard .chat-dock { padding-bottom: 8px; }
 .viewer-nav { position: sticky; bottom: 0; padding: 10px 0 2px; background: var(--ground); }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-dots span, .chat-tool .chat-tool-label { animation: none; opacity: 1; }
+  .chat-dots span, .chat-tool .chat-tool-label, .plan-dot { animation: none; opacity: 1; }
   .chat-tool summary::before, .chat-send, .att-bar { transition: none; }
 }
