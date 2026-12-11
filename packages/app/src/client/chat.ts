@@ -41,6 +41,8 @@ import {
   type HistoryItem,
 } from "./chat-model.js";
 import { Composer, KIND_LABEL, type Attached } from "./composer.js";
+import type { ActionId, Item } from "./model.js";
+import { isSettled, planStatus, planStatusView, watchPlan, type PlanStatus, type PlanWatch } from "./plan-status.js";
 import { Sheet } from "./sheet.js";
 import { attachmentUrl, getConversation, ghostSession, post } from "./ghost-api.js";
 import { icon } from "./icons.js";
@@ -415,22 +417,88 @@ function memoryCard(e: Extract<ChatEvent, { type: "memory" }>, live = true): HTM
   return card;
 }
 
-let planIdea: ((repo: string, number: number) => void) | null = null;
+export interface PlanHooks {
+  /** The item screen's own action (its confirm sheet, app.ts); `onOk` once the write succeeded. */
+  run(id: ActionId, repo: string, number: number, onOk: () => void): void;
+  /** One `item` read (structured), or null. */
+  read(repo: string, number: number): Promise<Item | null>;
+}
+let planHooks: PlanHooks | null = null;
 
-/** What "Plan it" under a filed idea runs: the app's own plan action, with its confirm sheet (app.ts). */
-export function onPlanIdea(f: (repo: string, number: number) => void): void {
-  planIdea = f;
+/** What "Plan it" under a filed idea runs, and how its status is read (app.ts). */
+export function onPlanIdea(h: PlanHooks): void {
+  planHooks = h;
+}
+
+type Issue = { repo: string; number: number };
+const issueKey = (i: Issue) => `${i.repo}#${i.number}`;
+/** When this page asked for each plan (for "started 3 min ago"); unknown for one asked elsewhere. */
+const planStarted = new Map<string, number>();
+/** One watch per issue: a newer card for it takes over. Each ends by itself when its card leaves the screen. */
+const planWatches = new Map<string, PlanWatch>();
+
+function showPlanStatus(box: HTMLElement, issue: Issue, s: PlanStatus): void {
+  const view = planStatusView(mdoc, s, planStarted.get(issueKey(issue)) ?? null, Date.now(), {
+    open: () => openDetails?.(issue.repo, issue.number),
+    retry: (id) => planHooks?.run(id, issue.repo, issue.number, () => followPlan(box, issue)),
+  });
+  box.className = "chat-filed-status";
+  box.replaceChildren(asNode(view));
+  if (stick) toBottom(false);
+}
+
+/** The plan was just asked for (or is underway): show it, and read the item until it settles. */
+function followPlan(box: HTMLElement, issue: Issue, startedHere = true): void {
+  const key = issueKey(issue);
+  if (startedHere) planStarted.set(key, Date.now());
+  planWatches.get(key)?.stop();
+  showPlanStatus(box, issue, { kind: "planning" });
+  const hooks = planHooks;
+  if (!hooks) return;
+  planWatches.set(
+    key,
+    watchPlan({
+      read: () => hooks.read(issue.repo, issue.number),
+      show: (s) => showPlanStatus(box, issue, s),
+      alive: () => box.isConnected,
+      visible: () => document.visibilityState === "visible",
+      onVisible: (cb) => {
+        const f = () => {
+          if (document.visibilityState === "visible") cb();
+        };
+        document.addEventListener("visibilitychange", f);
+        return () => document.removeEventListener("visibilitychange", f);
+      },
+      now: () => Date.now(),
+      setTimer: (cb, ms) => window.setTimeout(cb, ms),
+      clearTimer: (t) => window.clearTimeout(t as number),
+    }),
+  );
 }
 
 /**
  * Under a filed idea: plan it (the owner confirms on the app's own sheet), or open the issue's Details sheet (which links
- * to GitHub). No link is made here: the chat's only anchor stays the ship-page button.
+ * to GitHub). No link is made here: the chat's only anchor stays the ship-page button. Once the plan is asked for, the
+ * buttons give way to its status (plan-status.ts). In saved history the item is read once: a plan underway is followed
+ * the same way, an answer is shown, and an idea not planned yet keeps its buttons.
  */
-function filedCard(issue: { repo: string; number: number }): HTMLElement {
+function filedCard(issue: Issue, live: boolean): HTMLElement {
   const box = el("div", "chat-filed");
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", `${issue.repo}#${issue.number}`);
-  box.append(button("Plan it", () => planIdea?.(issue.repo, issue.number)), button("Open issue", () => openDetails?.(issue.repo, issue.number), "btn quiet"));
+  box.append(
+    button("Plan it", () => planHooks?.run("plan", issue.repo, issue.number, () => followPlan(box, issue))),
+    button("Open issue", () => openDetails?.(issue.repo, issue.number), "btn quiet"),
+  );
+  if (!live && planHooks) {
+    void planHooks.read(issue.repo, issue.number).then((item) => {
+      // Gone, or the owner already asked for the plan from this card meanwhile.
+      if (!box.isConnected || box.className !== "chat-filed") return;
+      const s = planStatus(item);
+      if (s.kind === "planning") followPlan(box, issue, false);
+      else if (isSettled(s)) showPlanStatus(box, issue, s);
+    });
+  }
   return box;
 }
 
@@ -472,7 +540,7 @@ function handle(e: ChatEvent, live = true): void {
       // A filed idea: offer to plan it, through the app's own confirmed write (never on Ghost's say-so). Unlike a ship
       // link, this can't go stale (the owner confirms on the app's sheet), so saved history shows it too.
       const filed = !e.isError && e.name === "file_idea" ? filedIssueOf(e.text) : null;
-      if (filed) append(filedCard(filed), false);
+      if (filed) append(filedCard(filed, live), false);
       return;
     }
     case "confirm":
