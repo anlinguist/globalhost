@@ -141,7 +141,10 @@ export type WorkerRelease = z.infer<typeof WorkerReleaseSchema>;
  */
 export const WorkerPreviewSchema = z
   .object({
-    product: z.string().regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/),
+    product: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,18}[a-z0-9]$/)
+      .refine((p) => !p.includes("--"), "a product with `--` can't be a preview host"),
     repo: DispatchRepoSchema,
     /** The factory.yaml part name (no hyphens). */
     part: z.string().regex(/^[a-z][a-z0-9]{0,19}$/),
@@ -379,6 +382,12 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   if (new Set(previewKeys).size !== previewKeys.length) throw new Error("workerPreviews: a part is listed twice, or is also a `previews` part");
   const previewWorkers = config.workerPreviews.map((w) => w.worker);
   if (new Set(previewWorkers).size !== previewWorkers.length) throw new Error("workerPreviews: duplicate worker");
+  // `<worker>-preview` is created with no address of its own and an Access application over its previews. It must
+  // not be a Worker that serves anything else.
+  const otherWorkers = new Set([...previewWorkers, ...config.workerReleases.map((w) => w.worker), "globalhost-preview-router"]);
+  for (const w of previewWorkers) {
+    if (otherWorkers.has(`${w}-preview`)) throw new Error(`workerPreviews: ${w}-preview is another Worker's name`);
+  }
   const previewRepos = new Map<string, string>();
   for (const p of [...config.previews, ...config.workerPreviews]) {
     const seen = previewRepos.get(p.product);

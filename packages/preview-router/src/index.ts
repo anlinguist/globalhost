@@ -4,6 +4,7 @@
 // This file must stay import-free so `tsc` emits one self-contained ES module that the Pulumi Cloudflare provider
 // uploads as the Worker script. Crypto is Web Crypto only. Owner hosts run behind the owner's Cloudflare Access
 // application; the access-guard sidecar on Cloud Run re-checks the Access JWT, so for them this Worker only routes.
+// A part previewed as a Cloudflare Worker (ADR-0035) has no guard: there this Worker verifies the JWT itself.
 // Guest hosts run behind the guest Access application, and here the Worker decides: it verifies the Access JWT, then a
 // share record signed with the ship passkey, and only then forwards with a short-lived Ed25519 hop assertion that the
 // guard checks for that one revision. The share logic is an import-free copy of packages/core/src/share.ts; a test
@@ -56,7 +57,7 @@ export interface Env {
   /** Plain text: the Cloudflare account ID (32 hex). */
   ACCOUNT_ID?: string;
   /**
-   * Plain text: JSON `{ "<product>-<part>": { "host": "<worker>.<subdomain>.workers.dev", "clientId": "<id>.access" } }`,
+   * Plain text: JSON `{ "<product>-<part>": { "host": "<worker>-preview.<subdomain>.workers.dev", "clientId": "<id>.access" } }`,
    * the parts whose previews are Worker Previews (ADR-0035). `clientId` is the Access service token for that Worker's
    * previews.
    */
@@ -188,9 +189,10 @@ function serviceMap(env: Env): ReadonlyMap<string, string> {
 
 // ---- Worker preview origins (ADR-0035 decision 5) -------------------------------------------------------------------------
 
-// `<worker>.<account subdomain>.workers.dev`. The preview is at `pr-<n>-<worker>.…`, one DNS label: `pr-` + up to
-// 7 digits + `-` leaves 52 characters for the Worker's name.
-const WORKER_BASE = /^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
+// `<worker>-preview.<account subdomain>.workers.dev`. The preview is at `pr-<n>-<worker>-preview.…`, one DNS label:
+// `pr-` + up to 7 digits + `-` leaves 52 characters for the name. It must end in `-preview`: the service token is
+// only ever sent to a preview-only Worker, never to one that could be serving production.
+const WORKER_BASE = /^[a-z0-9][a-z0-9-]{0,43}-preview\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
 const CLIENT_ID = /^[a-f0-9]{32}\.access$/;
 const CLIENT_SECRET = /^[A-Za-z0-9_-]{32,256}$/;
 
@@ -997,7 +999,7 @@ async function forward(
     headers.set("cf-access-client-id", worker.clientId);
     headers.set("cf-access-client-secret", worker.clientSecret);
   }
-  // Cf-Access-Jwt-Assertion is carried over by the copy above; access-guard validates and strips it.
+  // To Cloud Run, Cf-Access-Jwt-Assertion is carried over by the copy above; access-guard validates and strips it.
 
   const target = `https://${originHost}${incoming.pathname}${incoming.search}`;
   const init: RequestInit & { cf: Record<string, unknown>; duplex?: "half" } = {
@@ -1018,7 +1020,7 @@ async function forward(
   }
 
   // WebSocket upgrades: hand back the upstream response untouched so its socket stays attached.
-  if (upstream.status === 101) return upstream;
+  if (upstream.status === 101) return worker === null ? upstream : plain(502, "Preview origin unreachable.");
 
   const response = new Response(upstream.body, upstream);
   const location = response.headers.get("location");
@@ -1057,6 +1059,9 @@ async function handleWorkerPreview(
 ): Promise<Response> {
   const originHost = workerOriginHostFor(parsed, worker);
   if (originHost === null) return notFound();
+  // A 101 goes back to the visitor untouched (its socket must stay attached), so whatever Access adds to it, such as
+  // its session cookie for the preview application, couldn't be taken off. No upgrades to a Worker preview.
+  if (request.headers.has("upgrade")) return plain(501, "WebSockets aren't available on this preview.");
   if (parsed.kind === "share") {
     const email = await authorizeGuest(request, incoming.hostname, env, fetchImpl, now);
     if (email === null) return forbidden();
@@ -1066,6 +1071,8 @@ async function handleWorkerPreview(
   const aud = ownerAud(env);
   const token = request.headers.get("cf-access-jwt-assertion");
   if (team === null || aud === null || token === null) return plain(403, "Forbidden.");
+  // The application's AUD is the whole check, as in access-guard: the owner, or the screenshot job's service token,
+  // which is a policy of that same application.
   if ((await verifyAccessJwt(token, { team, aud, checkIss: true, now, fetchImpl })) === null) return plain(403, "Forbidden.");
   return forward(request, incoming, originHost, fetchImpl, null, worker);
 }

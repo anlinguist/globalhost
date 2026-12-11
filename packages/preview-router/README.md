@@ -96,7 +96,13 @@ session cookie in their place; that session opens only previews of the same Work
 from the response. The Worker needs the `global_fetch_strictly_public` compatibility flag to reach a `workers.dev`
 address in its own account.
 
-A part in both maps, a malformed entry, or an entry without a secret serves nothing (404).
+A part in both maps, a malformed entry, an entry without a secret, or a host that isn't a `-preview` Worker serves
+nothing (404). WebSocket upgrades are refused (501): a 101 response can't be filtered, and Access's session cookie
+for the preview application must not reach a visitor.
+
+The hourly cleanup doesn't probe a Worker part's share records (there is no guard health path to ask), so such a
+record lasts until it expires or is revoked, not until its PR closes. The preview workflow's teardown will remove
+them.
 
 ## Guest hosts (ADR-0026)
 

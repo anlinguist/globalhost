@@ -109,6 +109,9 @@ Per `workerPreviews` entry (`product`, `repo`, `part`, `worker`), needing the `c
 A stack without `workerPreviews` is unchanged. The identity and token that upload previews come with the preview
 workflow.
 
+A preview's `workers.dev` address is public unless that Access application is in front of it. Before removing an
+entry, delete the Worker's previews (`wrangler preview delete`), and check after the apply that the Worker is gone.
+
 ```yaml
 globalhost-factory:workerPreviews:
   - product: example

@@ -48,11 +48,14 @@ describe("the preview-only Worker", () => {
     expect(ofType(rs, T.worker)).toHaveLength(1);
   });
 
-  it("gets no route, custom domain or script from this stack", () => {
-    for (const r of rs) {
-      if (r.type === T.worker || r.name === "preview-router" || !r.type.startsWith("cloudflare:")) continue;
-      if (/Route|CustomDomain|WorkersScript$|WorkerVersion|WorkersDeployment/.test(r.type)) expect(JSON.stringify(r.inputs)).not.toContain("related-site-preview");
-    }
+  it("is named by nothing else in the stack but its Access application, token, policy and the router's map", () => {
+    const naming = rs.filter((r) => r.type !== T.worker && JSON.stringify(r.inputs).includes("related-site-preview"));
+    expect(naming.map((r) => `${r.type.split(":").pop()} ${r.name}`).sort()).toEqual([
+      "WorkersScript preview-router",
+      "ZeroTrustAccessApplication related-site-preview-origin",
+      "ZeroTrustAccessPolicy related-site-preview-origin",
+      "ZeroTrustAccessServiceToken related-site-preview-origin",
+    ]);
   });
 });
 
@@ -111,6 +114,8 @@ describe("what the router is given", () => {
   it("is unchanged for a stack with no Worker previews", () => {
     const script = one(plain, T.script, "preview-router");
     expect(script.inputs.compatibilityFlags).toBeUndefined();
+    expect(Object.keys(script.inputs).sort()).toEqual(["accountId", "bindings", "compatibilityDate", "content", "mainModule", "observability", "scriptName"]);
+    expect(script.inputs.bindings).toHaveLength(1);
     expect((script.inputs.bindings as Binding[]).map((b) => b.name).filter((n) => /WORKER|OWNER_ACCESS_AUD/.test(n))).toEqual([]);
     expect(ofType(plain, T.worker)).toEqual([]);
   });
@@ -129,6 +134,12 @@ describe("workerPreviews config", () => {
     const numu = NUMU_PREVIEW;
     expect(() => parse([{ product: numu.product, repo: numu.repo, part: numu.parts[0], worker: "numu-site" }], WITH_PREVIEWS)).toThrow(/also a `previews` part/);
     expect(() => parse([{ product: numu.product, repo: RELATED, part: "site", worker: "numu-site" }], WITH_PREVIEWS)).toThrow(/two repos/);
+  });
+
+  it("refuses a preview Worker name that is another Worker's", () => {
+    expect(() => parse([SITE, { ...SITE, part: "docs", worker: "related-site-preview" }])).toThrow(/another Worker's name/);
+    expect(() => parse([SITE], { workerReleases: [{ product: "other", repo: NUMU, worker: "related-site-preview" }] })).toThrow(/another Worker's name/);
+    expect(() => parse([{ ...SITE, product: "re--lated" }])).toThrow();
   });
 
   it("refuses names that can't be a preview host or would leave the closed pattern", () => {

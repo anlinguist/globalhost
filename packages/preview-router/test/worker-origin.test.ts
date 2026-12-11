@@ -8,6 +8,7 @@ beforeEach(() => resetCaches());
 
 const KEY = "numu-know-site";
 const BASE = "numu-know-site-preview.acct.workers.dev";
+const OK_HOST = "a-preview.b.workers.dev";
 const CLIENT_ID = `${"ab".repeat(16)}.access`;
 const CLIENT_SECRET = `cfast_${"x".repeat(40)}`;
 const HOST = "numu-know-site-pr-58.globalhost.ai";
@@ -46,13 +47,16 @@ describe("Worker previews: the map", () => {
       ["evil-web", { host: "x.a.b.workers.dev", clientId: CLIENT_ID }],
       ["evil-web", { host: "A.b.workers.dev", clientId: CLIENT_ID }],
       ["evil-web", { host: "a--b.c.workers.dev", clientId: CLIENT_ID }],
-      ["evil-web", { host: `${"a".repeat(53)}.b.workers.dev`, clientId: CLIENT_ID }],
-      ["evil-web", { host: "a.b.workers.dev", clientId: "nope" }],
-      ["evil-web", { host: "a.b.workers.dev", clientId: `${CLIENT_ID}\r\nx-evil: 1` }],
-      ["evil-web", "a.b.workers.dev"],
+      ["evil-web", { host: `${"a".repeat(45)}-preview.b.workers.dev`, clientId: CLIENT_ID }],
+      // Not a preview-only Worker: the token must never go to a name that could be production's.
+      ["evil-web", { host: "numu-know-site.acct.workers.dev", clientId: CLIENT_ID }],
+      ["evil-web", { host: "preview.acct.workers.dev", clientId: CLIENT_ID }],
+      ["evil-web", { host: OK_HOST, clientId: "nope" }],
+      ["evil-web", { host: OK_HOST, clientId: `${CLIENT_ID}\r\nx-evil: 1` }],
+      ["evil-web", OK_HOST],
       ["evil-web", null],
-      ["Evil-web", { host: "a.b.workers.dev", clientId: CLIENT_ID }],
-      ["__proto__", { host: "a.b.workers.dev", clientId: CLIENT_ID }],
+      ["Evil-web", { host: OK_HOST, clientId: CLIENT_ID }],
+      ["__proto__", { host: OK_HOST, clientId: CLIENT_ID }],
     ];
     for (const [key, value] of bad) {
       const raw = `{${JSON.stringify(key)}:${JSON.stringify(value)}}`;
@@ -73,7 +77,10 @@ describe("Worker previews: the map", () => {
     expect(workerOriginHostFor(parseHost(HOST)!, w)).toBe(ORIGIN);
     expect(workerOriginHostFor(parseHost(SHARE_HOST)!, w)).toBe(ORIGIN);
     expect(workerOriginHostFor(parseHost("numu-know-site-dev.globalhost.ai")!, w)).toBeNull();
-    expect(`pr-1234567-${"a".repeat(52)}`.length).toBe(63);
+    // The longest name the map accepts still makes a 63-character label.
+    const longest = `${"a".repeat(44)}-preview.b.workers.dev`;
+    const kept = parseWorkerMap(JSON.stringify({ [KEY]: { host: longest, clientId: CLIENT_ID } }), secrets()).get(KEY)!;
+    expect(workerOriginHostFor(parseHost("numu-know-site-pr-1234567.globalhost.ai")!, kept)!.split(".")[0]).toHaveLength(63);
   });
 });
 
@@ -135,6 +142,36 @@ describe("Worker previews: the owner host", () => {
     }
   });
 
+  it("admits the screenshot job's service token, a policy of the owner's application, as the guard does", async () => {
+    const { res, origin } = await get(HOST, workerEnv(), { token: ownerJwt({ email: undefined, common_name: "ci.access", type: "app" }) });
+    expect(res.status).toBe(200);
+    expect(origin).toHaveLength(1);
+  });
+
+  it("takes the JWT from the header only, never from a cookie", async () => {
+    const { res, origin } = await get(HOST, workerEnv(), { token: null, headers: { cookie: `CF_Authorization=${ownerJwt()}` } });
+    expect(res.status).toBe(403);
+    expect(origin).toEqual([]);
+  });
+
+  it("refuses a WebSocket upgrade, and never passes a 101 back", async () => {
+    const { res, origin } = await get(HOST, workerEnv(), { headers: { upgrade: "websocket", connection: "Upgrade" } });
+    expect(res.status).toBe(501);
+    expect(origin).toEqual([]);
+    // Even if the origin answered 101 to a plain request, its headers (Access's cookie among them) don't go back.
+    const f = fakeFetch(() => Object.defineProperty(new Response(null, { headers: { "set-cookie": "CF_Authorization=abc" } }), "status", { value: 101 }));
+    const r = await handle(new Request(`https://${HOST}/`, { headers: { "cf-access-jwt-assertion": ownerJwt() } }), workerEnv(), f.fetch, () => NOW * 1000);
+    expect(r.status).toBe(502);
+    expect(r.headers.getSetCookie()).toEqual([]);
+  });
+
+  it("drops Access's own response cookies whatever their case", async () => {
+    const f = fakeFetch(() => new Response("x", { headers: [["set-cookie", "cf_appsession=abc; Path=/"], ["set-cookie", "CF_Binding=abc"]] }));
+    const r = await handle(new Request(`https://${HOST}/`, { headers: { "cf-access-jwt-assertion": ownerJwt() } }), workerEnv(), f.fetch, () => NOW * 1000);
+    expect(r.status).toBe(200);
+    expect(r.headers.getSetCookie()).toEqual([]);
+  });
+
   it("404s a -dev host, an unknown part, and a part listed as both a service and a Worker", async () => {
     expect((await get("numu-know-site-dev.globalhost.ai", workerEnv())).res.status).toBe(404);
     expect((await get("numu-know-other-pr-58.globalhost.ai", workerEnv())).res.status).toBe(404);
@@ -173,6 +210,13 @@ describe("Worker previews: the guest host", () => {
     expect(h.get("cf-access-client-secret")).toBe(CLIENT_SECRET);
     expect(h.get("cf-access-jwt-assertion")).toBeNull();
     expect(h.get("x-globalhost-share")).toBeNull();
+  });
+
+  it("403s once the share epoch is raised", async () => {
+    const e = { ...(await shared()), SHARE_EPOCH: "4" };
+    const { res, origin } = await get(SHARE_HOST, e, { token: guestJwt() });
+    expect(res.status).toBe(403);
+    expect(origin).toEqual([]);
   });
 
   it("403s a guest without a share, a guest of another PR, and the owner's JWT", async () => {
