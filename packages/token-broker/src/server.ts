@@ -10,6 +10,7 @@
  */
 import http from "node:http";
 import { GITHUB_OIDC_ISSUER, type BrokerConfig } from "./config.js";
+import { ClaimError, RUN_KEY, type ClaimResult, type ClaimRun } from "./gcs-once.js";
 import { MintError, mintInstallationToken, type MintedToken, type MintOptions } from "./github.js";
 import type { KeySource } from "./jwks.js";
 import { verifyGitHubOidc } from "./jwt.js";
@@ -23,6 +24,8 @@ export interface BrokerDeps {
   config: BrokerConfig;
   keys: KeySource;
   appPrivateKey: string;
+  /** Records a run's one `target` token (gcs-once.ts); jobs with a target are refused (mint_failed) without it. */
+  claimRun?: ClaimRun;
   /** The merge App's key; jobs with `app: merge` are refused (mint_failed) without it. */
   mergeAppPrivateKey?: string;
   log?: Logger;
@@ -181,18 +184,42 @@ export function createBroker(deps: BrokerDeps): Broker {
       log("ERROR", "mint failed", { reason: "app_not_configured", job, status: 502, ...who });
       return send(res, 502, { error: "mint_failed" });
     }
+    // The token is for the caller's own repository, unless its job has a read-only `target` (the security audit).
+    const forRepo = decision.job.target ?? decision.repository;
+    const targetField = decision.job.target ? { target_repository_id: decision.job.target.id } : {};
+    if (decision.job.target) {
+      // At most one target token per workflow run and attempt, whichever target it asks for. Claimed before the mint,
+      // so a failed mint still uses it up: the owner re-runs. No store configured, or a store error: refuse.
+      const key = `${String(verified.claims.run_id)}-${String(verified.claims.run_attempt)}`;
+      if (!RUN_KEY.test(key)) {
+        log("WARNING", "refused", { reason: "bad_run_claims", job, status: 403, ...who });
+        return send(res, 403, { error: "not_allowed" });
+      }
+      let claim: ClaimResult;
+      try {
+        if (!deps.claimRun) throw new ClaimError("not_configured");
+        claim = await deps.claimRun(key);
+      } catch (err) {
+        log("ERROR", "mint failed", { reason: err instanceof ClaimError ? err.reason : "claim_error", job, status: 502, ...who, ...targetField });
+        return send(res, 502, { error: "mint_failed" });
+      }
+      if (claim !== "claimed") {
+        log("WARNING", "refused", { reason: "run_already_minted", job, status: 403, ...who, ...targetField });
+        return send(res, 403, { error: "not_allowed" });
+      }
+    }
     let minted: MintedToken;
     try {
       minted = await mint({
         appId,
         privateKey,
-        repository: decision.repository,
+        repository: { id: forRepo.id, name: forRepo.name },
         permissions: decision.job.permissions,
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
       });
     } catch (err) {
       const reason = err instanceof MintError ? err.reason : err instanceof Error ? err.name : "unknown";
-      log("ERROR", "mint failed", { reason, job, status: 502, ...who });
+      log("ERROR", "mint failed", { reason, job, status: 502, ...who, ...targetField });
       return send(res, 502, { error: "mint_failed" });
     }
 
@@ -200,6 +227,7 @@ export function createBroker(deps: BrokerDeps): Broker {
       job,
       app: decision.job.app,
       ...who,
+      ...targetField,
       permissions: Object.entries(minted.permissions)
         .map(([k, v]) => `${k}:${v}`)
         .sort()
@@ -210,7 +238,7 @@ export function createBroker(deps: BrokerDeps): Broker {
       token: minted.token,
       expires_at: minted.expiresAt,
       permissions: minted.permissions,
-      repository_id: decision.repository.id,
+      repository_id: forRepo.id,
       job,
     });
   }

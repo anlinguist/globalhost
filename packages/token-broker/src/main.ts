@@ -1,6 +1,7 @@
 /** Container entrypoint: validate env, listen, drain on SIGTERM. */
 import { readFileSync } from "node:fs";
 import { ConfigError, GITHUB_OIDC_JWKS_URL, loadRuntimeConfig, type RuntimeConfig } from "./config.js";
+import { gcsClaimRun } from "./gcs-once.js";
 import { JwksCache } from "./jwks.js";
 import { jsonLogger } from "./log.js";
 import { createBroker } from "./server.js";
@@ -23,6 +24,7 @@ const broker = createBroker({
   config: config.broker,
   keys,
   appPrivateKey: config.appPrivateKey,
+  ...(config.broker.oncePerRun ? { claimRun: gcsClaimRun(config.broker.oncePerRun) } : {}),
   ...(config.mergeAppPrivateKey === undefined ? {} : { mergeAppPrivateKey: config.mergeAppPrivateKey }),
   log: jsonLogger,
 });

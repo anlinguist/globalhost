@@ -221,6 +221,13 @@ export const FactoryConfigSchema = z
     /** GitHub environment the ship job must run in to get a merge token. Never the dispatch or review environment. */
     mergeEnvironment: z.string().regex(/^[A-Za-z0-9_-]+$/).default("globalhost-merge"),
     /**
+     * Private repos the on-demand security audit may read (ADR-0012 amendment 2026-12-11): the factory repo's
+     * `security-audit.yml` `audit` job, on main in environment `security-audit`, gets a contents: read token for one of
+     * them from the broker (job `audit-<id>`). Each must also be in `.github/security-audit-targets.txt`, and the factory
+     * App must be installed on it. Public targets need no entry.
+     */
+    auditRepos: z.array(z.object({ name: DispatchRepoSchema.shape.name, id: numericId }).strict()).default([]),
+    /**
      * GitHub user IDs whose PR events may deploy previews: the owner and the factory App's bot user.
      * Enforced in the WIF provider condition, so a PR from anyone else gets no GCP credentials at all.
      */
@@ -350,6 +357,10 @@ export function parseFactoryConfig(input: unknown): FactoryConfig {
   if (config.mergeEnvironment === config.dispatchEnvironment || config.mergeEnvironment === config.reviewEnvironment) {
     throw new Error("mergeEnvironment must differ from dispatchEnvironment and reviewEnvironment");
   }
+  const auditIds = config.auditRepos.map((r) => r.id);
+  if (new Set(auditIds).size !== auditIds.length) throw new Error("auditRepos: duplicate repo id");
+  if (config.auditRepos.some((r) => r.id === config.factoryRepoId)) throw new Error("auditRepos: the factory repo is public and needs no token");
+  if (config.auditRepos.length > 0 && !config.tokenBroker) throw new Error("auditRepos needs tokenBroker: audit read tokens come only from the broker");
   if (config.removeDirectAppKeyAccess && !config.tokenBroker) {
     throw new Error("removeDirectAppKeyAccess needs tokenBroker: without it nothing could mint App tokens");
   }

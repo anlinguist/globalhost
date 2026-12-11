@@ -1,13 +1,26 @@
 name: security-audit
 
-# On-demand LLM security audit of this repo with the vendored skills/security-audit (ADR-0012).
-# Run it with `gh workflow run security-audit.yml --ref main` (no schedule: a run is long and costly).
+# On-demand LLM security audit of this repo, or of a listed product repo, with the vendored
+# skills/security-audit (ADR-0012 and its 2026-12-11 amendments).
+# Run it with `gh workflow run security-audit.yml --ref main [-f repo=owner/name] [-f ref=<branch|tag|sha>]`
+# (no schedule: a run is long and costly). `repo` must be listed in .github/security-audit-targets.txt.
 # This repo is public and so are its Actions logs and artifacts: the agent's output never goes to the
 # log or to an artifact. Reports go to a private GCS bucket, and a separate job with no checkout files
-# them as an issue in the private globalhost-ops repo.
+# them as an issue in the private globalhost-ops repo. Nothing is ever written to the audited repo.
 
 on:
   workflow_dispatch:
+    inputs:
+      repo:
+        description: Repo to audit (owner/name, listed in .github/security-audit-targets.txt)
+        type: string
+        required: true
+        default: anlinguist/globalhost
+      ref:
+        description: Branch, tag or commit to audit (empty = the repo's default branch)
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -20,65 +33,203 @@ env:
   # Matches the registry's sha512 integrity for this tarball.
   CLAUDE_CODE_SHA256: eef5a2e2b09a5e7d2ce784d1b3ba335ae7fc6c7f6256c802a0ebf2c21e4fd0e1
   AUDIT_MODEL: claude-opus-5-5
-  AUDIT_MAX_USD: "15"
-  # Runs are written under runs/ (auditor SA, create-only there). Only the publisher SA can write
-  # published/latest, which names the last run that produced a report; the next run reads its prior
-  # results from there, never by listing what earlier (possibly compromised) runs created. Each run
-  # name ends in a random nonce, so no run can pre-create objects under a later run's name.
-  RUNS_PREFIX: globalhost/runs
-  LATEST_POINTER: globalhost/published/latest
+  # Unit review starts one reviewer per unit (54 units at 2026-12) plus the second check and the cross-unit pass,
+  # about 65 agents and 1-2 hours: the six-phase quick profile's $15 and 60 minutes would stop it a quarter of the way.
+  AUDIT_EFFORT: medium
+  AUDIT_MAX_USD: "100"
+  # Bucket layout (keys come from .github/scripts/audit-target.sh): runs are written under
+  # globalhost/runs/ (auditor SA, create-only there), the factory repo's directly and any other target's
+  # under globalhost/runs/<owner>/<name>/. Only the publisher SA can write a target's published/…/latest,
+  # which names the last run that produced a report; the next run reads its prior results from there,
+  # never by listing what earlier (possibly compromised) runs created. Each run name ends in a random
+  # nonce, so no run can pre-create objects under a later run's name.
 
 jobs:
   audit:
     name: audit (no write credentials)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     # The WIF binding for sa:globalhost-auditor accepts only this environment.
     environment: security-audit
     permissions:
-      contents: read # checkout
-      id-token: write # WIF to sa:globalhost-auditor and to Anthropic (no API key)
+      contents: read # checkout; read a public target's metadata
+      id-token: write # WIF to sa:globalhost-auditor and to Anthropic (no API key); a private target's read token from the broker
     outputs:
       run_prefix: ${{ steps.paths.outputs.run_prefix }}
+      target_repo: ${{ steps.target.outputs.repo }}
+      target_sha: ${{ steps.paths.outputs.sha }}
+      latest_pointer: ${{ steps.target.outputs.latest_pointer }}
     steps:
+      # The factory repo first, for the target check, the skill, the wrapper and the tool installer. It's replaced
+      # by the target below, so the agent sees only the target.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      # The inputs reach the script only through env, and leave it only as values that passed a fixed
+      # pattern and the checked-in allowlist (ADR-0012 amendment 2026-12-11).
+      - id: target
+        name: Check the target against the allowlist
+        env:
+          TARGET_REPO: ${{ inputs.repo }}
+          TARGET_REF: ${{ inputs.ref }}
+          TARGETS_FILE: .github/security-audit-targets.txt
+        run: |
+          .github/scripts/audit-target.sh > "$RUNNER_TEMP/target.out"
+          cat "$RUNNER_TEMP/target.out" >> "$GITHUB_OUTPUT"
+
+      # Looked up by the listed id, so a renamed or re-created repo doesn't pass for the listed one. This job's
+      # GITHUB_TOKEN can read only public repos besides this one: a 404 means private (or gone).
+      - id: visibility
+        name: Check whether the target is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ steps.target.outputs.repo }}
+          REPO_ID: ${{ steps.target.outputs.id }}
+        run: |
+          meta="$RUNNER_TEMP/target-meta.json"
+          code="$(curl -sS -o "$meta" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' "https://api.github.com/repositories/${REPO_ID}")"
+          if [ "$code" = 200 ] && [ "$(jq -r .private "$meta")" = false ]; then
+            if [ "$(jq -r .full_name "$meta")" != "$REPO" ]; then
+              echo "::error::The listed id is now named differently on GitHub; update .github/security-audit-targets.txt."
+              exit 1
+            fi
+            echo "private=false" >> "$GITHUB_OUTPUT"
+          elif [ "$code" = 404 ] || [ "$code" = 200 ]; then
+            echo "private=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::GitHub answered ${code} for the target's metadata."
+            exit 1
+          fi
+
+      - name: Install Claude Code
+        run: .github/scripts/install-tool.sh "$CLAUDE_CODE_URL" "$CLAUDE_CODE_SHA256" package/claude 1
+
+      # The skill and the wrapper that runs its scripts come only from the factory repo, never from the target.
+      # They are made read-only, with the wrapper's paths file, before the agent starts (below).
+      - name: Keep the skill and the wrapper, then empty the workspace for the target
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          cp -R skills/security-audit "$RUNNER_TEMP/factory/"
+          cp .github/scripts/audit-skill.mjs "$RUNNER_TEMP/factory/audit-skill.mjs"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+
+      # A private target needs a token: contents: read on that one repo, minted by the token broker for this
+      # job only (job `audit-<id>`: factory repo, main, workflow_dispatch, environment security-audit; infra
+      # `auditRepos`; one per run). It's used by the checkout below and revoked right after, before the agent starts.
+      - id: token
+        name: Get a read-only token for a private target
+        if: steps.visibility.outputs.private == 'true'
+        env:
+          BROKER_URL: ${{ vars.GLOBALHOST_TOKEN_BROKER_URL }}
+          JOB: ${{ steps.target.outputs.broker_job }}
+          REPO_ID: ${{ steps.target.outputs.id }}
+        run: |
+          if ! [[ "$BROKER_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]]; then
+            echo "::error::The target is private (or gone). Private targets need the repo variable GLOBALHOST_TOKEN_BROKER_URL (the token broker's https URL)."
+            exit 1
+          fi
+          oidc="$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=globalhost-token-broker" | jq -r .value)"
+          echo "::add-mask::$oidc"
+          resp="$RUNNER_TEMP/broker.json"
+          code="$(curl -sS -o "$resp" -w '%{http_code}' -X POST -H "Authorization: Bearer $oidc" \
+            -H 'Content-Type: application/json' --data "{\"job\":\"${JOB}\"}" "${BROKER_URL%/}/token")"
+          case "$code" in
+            200) ;;
+            403) echo "::error::The broker refused: the target isn't in infra/factory auditRepos, this run already had its token, or this run isn't main, workflow_dispatch, environment security-audit."; rm -f "$resp"; exit 1 ;;
+            502) echo "::error::The broker couldn't mint a token: is the factory GitHub App installed on the target? (Or the target doesn't exist.)"; rm -f "$resp"; exit 1 ;;
+            *) echo "::error::The broker answered ${code}."; rm -f "$resp"; exit 1 ;;
+          esac
+          token="$(jq -r .token "$resp")"
+          echo "::add-mask::$token"
+          # Trust but verify: the token is for the listed id and grants nothing but reads of contents and metadata.
+          ok="$(jq -r --arg id "$REPO_ID" '(.repository_id == $id) and (.permissions | to_entries | all((.key == "contents" or .key == "metadata") and .value == "read"))' "$resp")"
+          rm -f "$resp"
+          if [ "$ok" != true ] || ! [[ "$token" =~ ^[A-Za-z0-9_]{20,255}$ ]]; then
+            echo "::error::The broker's token isn't a read-only token for the target."
+            exit 1
+          fi
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.target.outputs.repo }}
+          ref: ${{ steps.target.outputs.ref }}
+          # Public targets: this job's read-only GITHUB_TOKEN (any token can read a public repo).
+          token: ${{ steps.token.outputs.token || github.token }}
           fetch-depth: 0
           persist-credentials: false
 
+      # A token that can't be revoked stops the run here, before the agent starts.
+      - name: Revoke the read token
+        if: always() && steps.token.outputs.token != ''
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          if ! curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/installation/token; then
+            echo "::error::Couldn't revoke the read token; not starting the audit."
+            exit 1
+          fi
+
+      # The audited commit must be on one of the target's own branches or tags (fetch-depth 0 fetched them all).
       - id: paths
         name: Name this run
+        env:
+          RUNS_PREFIX: ${{ steps.target.outputs.runs_prefix }}
         run: |
-          run_id="$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_SHA::7}-$(openssl rand -hex 8)"
+          sha="$(git rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No commit checked out."; exit 1; }
+          if [ -z "$(git for-each-ref --count=1 --contains "$sha" refs/remotes/origin refs/tags)" ]; then
+            echo "::error::The commit isn't on a branch or tag of the target."
+            exit 1
+          fi
+          run_id="$(date -u +%Y%m%dT%H%M%SZ)-${sha::7}-$(openssl rand -hex 8)"
           echo "run_prefix=${RUNS_PREFIX}/${run_id}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # GCP access before the agent is only for fetching the prior run. The credentials are removed again before
+      # the agent starts (next steps), and the upload authenticates afresh after it ends.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_AUDITOR_SA }}
 
-      - name: Install Claude Code
-        run: .github/scripts/install-tool.sh "$CLAUDE_CODE_URL" "$CLAUDE_CODE_SHA256" package/claude 1
-
       - name: Fetch the previous run for prior-run comparison
         env:
           BUCKET: ${{ vars.AUDIT_BUCKET }}
+          RUNS_PREFIX: ${{ steps.target.outputs.runs_prefix }}
+          LATEST_POINTER: ${{ steps.target.outputs.latest_pointer }}
         run: |
           mkdir -p "$RUNNER_TEMP/prior"
           if ! last="$(gcloud storage cat "gs://${BUCKET}/${LATEST_POINTER}" 2>/dev/null)"; then
             echo "No published prior run; auditing without one."
             exit 0
           fi
-          # The nonce is optional only so the last run before nonces still counts as prior.
-          if ! [[ "$last" =~ ^globalhost/runs/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}(-[0-9a-f]{16})?$ ]]; then
+          # Only a run of this target. The nonce is optional only so the last run before nonces still counts as prior.
+          run_name="${last#"${RUNS_PREFIX}/"}"
+          if [ "$run_name" = "$last" ] || ! [[ "$run_name" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}(-[0-9a-f]{16})?$ ]]; then
             echo "::warning::Ignoring malformed ${LATEST_POINTER}."
             exit 0
           fi
-          if ! gcloud storage cp --recursive --no-user-output-enabled "gs://${BUCKET}/${last}/audit" "$RUNNER_TEMP/prior/"; then
-            echo "::warning::Couldn't fetch the prior run; auditing without one."
+          # Only the file the run uses: the last unit review's baseline.
+          mkdir -p "$RUNNER_TEMP/prior/audit/report"
+          if ! gcloud storage cp --no-user-output-enabled "gs://${BUCKET}/${last}/audit/report/baseline.json" "$RUNNER_TEMP/prior/audit/report/"; then
+            echo "No baseline in the prior run; auditing without one."
             rm -rf "$RUNNER_TEMP/prior/audit"
           fi
+
+      # The agent needs no GCP access: delete the credentials file (it sits in the checkout, where the agent can
+      # read it) and gcloud's cached tokens. The run step also unsets the GCP environment variables.
+      - name: Remove GCP credentials before the agent
+        run: |
+          if [ -n "${GOOGLE_GHA_CREDS_PATH:-}" ]; then rm -f "$GOOGLE_GHA_CREDS_PATH"; fi
+          rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
+          rm -rf "$HOME/.config/gcloud"
+          if compgen -G "$GITHUB_WORKSPACE/gha-creds-*.json" > /dev/null; then echo "::error::GCP credentials still present."; exit 1; fi
 
       # The agent gets no git command: several git options write files or run programs (--output,
       # grep -O, --ext-diff), so trusted code exports the history it needs as text instead.
@@ -94,27 +245,39 @@ jobs:
       # the working directories and blocks writes to git/settings files; --tools names the only tools it gets; dontAsk refuses
       # every Bash command not on the allowlist (including chained ones). The checkout, skill, git export and
       # prior run are made read-only, so the only writable path is the output directory.
+      # The skill's scripts write wherever their arguments say and run git on --repo, so the agent runs them only
+      # through the factory's copy of .github/scripts/audit-skill.mjs, which checks every path against the paths
+      # file written beside it here.
       - name: Make inputs read-only
         run: |
           mkdir -p "$HOME/.claude/skills" "$RUNNER_TEMP/audit"
-          cp -R skills/security-audit "$HOME/.claude/skills/"
-          chmod -R a-w "$GITHUB_WORKSPACE" "$HOME/.claude/skills/security-audit" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior"
+          cp -R "$RUNNER_TEMP/factory/security-audit" "$HOME/.claude/skills/"
+          skill="$HOME/.claude/skills/security-audit"
+          paths="$RUNNER_TEMP/factory/security-audit-paths.json"
+          jq -n --arg checkout "$GITHUB_WORKSPACE" --arg out "$RUNNER_TEMP/audit" --arg skill "$skill" \
+            --arg git "$RUNNER_TEMP/git" --arg prior "$RUNNER_TEMP/prior" \
+            '{checkout: $checkout, out: $out, skill: $skill, read: [$git, $prior, $skill]}' > "$paths"
+          chmod -R a-w "$GITHUB_WORKSPACE" "$skill" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" "$RUNNER_TEMP/factory"
 
       - name: Run the audit (output to files only)
         env:
           # Anthropic Workload Identity Federation: the CLI exchanges this job's GitHub OIDC token for a
           # short-lived token on the security-audit service account (globalhost-runners workspace).
-          # There's no API key to steal; the agent can at most mint ~10-minute tokens while the job runs,
-          # and use the auditor SA. It can't reach the publisher SA: its OIDC token's environment claim is
-          # security-audit, not security-audit-publish (ADR-0012).
+          # There's no API key to steal; the agent can at most mint ~10-minute tokens while the job runs.
+          # It can't reach the publisher SA: its OIDC token's environment claim is security-audit, not
+          # security-audit-publish (ADR-0012).
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           DISABLE_TELEMETRY: "1"
+          TARGET_REPO: ${{ steps.target.outputs.repo }}
+          TARGET_SHA: ${{ steps.paths.outputs.sha }}
         run: |
           # GitHub OIDC tokens last ~5 minutes and each can be exchanged once, so keep a fresh one in the
           # file the CLI re-reads whenever it refreshes its Anthropic token.
+          # No GCP credentials or settings for the agent (the auth step above exported these for the whole job).
+          for v in $(compgen -e | grep -E '^(GOOGLE_|CLOUDSDK_|GCLOUD_|GCP_)' || true); do unset "$v"; done
           export ANTHROPIC_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/anthropic-oidc.jwt"
           fetch_jwt() {
             curl --fail --silent --show-error -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -127,32 +290,58 @@ jobs:
           refresher=$!
 
           skill="$HOME/.claude/skills/security-audit"
+          out="$RUNNER_TEMP/audit"
+          # The only command that runs the skill's scripts: the factory's read-only copy of the wrapper, never a
+          # file of the audited repo. It checks every path argument (see the step above).
+          run="node $RUNNER_TEMP/factory/audit-skill.mjs"
+          # In this repo the vendored skill is not part of the audit, and its THREAT-MODEL.md (upstream's guide to
+          # writing one) is not this repo's threat model. plan-units picks a threat model from every tracked file,
+          # --exclude or not, so trusted code picks it here with the skill's own rule, the vendored copy left out.
+          # Other targets have no vendored copy: nothing is excluded.
+          vendored="skills/security-audit"
+          if [ "$TARGET_REPO" = anlinguist/globalhost ]; then
+            exclude=" Give advise and plan-units --exclude $vendored (the vendored skill is not audited)."
+            files="$(git ls-files | grep -v "^$vendored/" || true)"
+          else
+            exclude=""
+            files="$(git ls-files)"
+          fi
+          tm="$(printf '%s\n' "$files" | node -e 'const { findThreatModelPath } = require(process.argv[1]); const paths = require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean); process.stdout.write(findThreatModelPath(paths) || "")' "$skill/diff-review/build-packet.cjs")"
+          if [ -n "$tm" ]; then tmarg="--threat-model $tm"; else tmarg="--no-threat-model"; fi
           prior=""
-          if [ -d "$RUNNER_TEMP/prior/audit" ]; then prior=" Prior run (read its coverage-ledger.json and findings.json per the skill): $RUNNER_TEMP/prior/audit."; fi
-          prompt="Read $skill/SKILL.md and follow it (its companion files are in the same directory) in full audit mode on target $GITHUB_WORKSPACE (repo anlinguist/globalhost, commit $GITHUB_SHA). Profile: quick. Budget: 14 agent invocations. Output directory: $RUNNER_TEMP/audit (already created; write run files directly there, not in a run-N subdirectory). There is no git command; the full history is exported read-only in $RUNNER_TEMP/git (log.txt with changed files per commit, log-patch.txt with diffs, ls-files.txt).$prior This is an unattended CI run: do not ask questions. The OS sandbox controls the skill requires are not available here, so do not execute any target code; record the run as source-only. Run all six phases, both validators, and write REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md. The public-repo rule in docs/ONBOARDING.md section 8 applies: these reports are private, but never quote credential values."
+          if [ -f "$RUNNER_TEMP/prior/audit/report/baseline.json" ]; then prior=" The last unit review's baseline is $RUNNER_TEMP/prior/audit/report/baseline.json: give it as --baseline to plan-units and to the first merge (not --stale-only: review every unit)."; fi
+          prompt="Read $skill/SKILL.md and $skill/UNIT-REVIEW.md (companion files are in $skill) and run a full audit in unit review mode, following the Quick start and 'In an agent session' of UNIT-REVIEW.md, on target $GITHUB_WORKSPACE (repo $TARGET_REPO, commit $TARGET_SHA). OUT is $out (already created; write every file inside it). This is an unattended CI run: there is no user, so ask nothing. The owner has approved these steps only: advise; plan; one reviewer subagent per packet; merge; the second check of every finding (--check-severity low); cross-unit pass round 1 and the second check of its new findings; then final-report. Do not run any other pass (dependency check, round 2, lifecycle, entry-point, dependency parsers, history lens, variant search, chain step, second unit pass) or the six-phase audit: the final report names them as not run. Run the skill's scripts only as '$run <step> <args>', where <step> is advise, plan-units, merge-units, cross-unit or final-report and <args> are the script's own arguments; run it from $GITHUB_WORKSPACE (do not cd), give --repo $GITHUB_WORKSPACE, and keep every output path inside $out.$exclude Give plan-units $tmarg (the workflow chose it; ignore the threat model that advise names). Running node on a skill file directly is refused, and so is any path outside the checkout, $out, $skill, $RUNNER_TEMP/git and $RUNNER_TEMP/prior. There is no git command and no network; the scripts read the history themselves, and an exported copy is in $RUNNER_TEMP/git (log.txt, log-patch.txt, ls-files.txt). Start reviewers, checkers and cross-unit agents with the Agent tool, agent type general-purpose, in groups of at most 10, with the prompt of UNIT-REVIEW.md step 2; this CLI's permission settings already deny them a shell, writes outside $out and the network, so skip the DELEGATION.md self-test. Give the merge --model $AUDIT_MODEL --effort $AUDIT_EFFORT. Save each reply with the Write tool, once and unchanged.$prior Do not execute any target code. Finish with final-report.cjs --out $out, so that $out/FINAL-REPORT.md exists. These reports are private, but never quote credential values."
           set +e
           claude -p "$prompt" \
             --model "$AUDIT_MODEL" \
+            --effort "$AUDIT_EFFORT" \
             --max-budget-usd "$AUDIT_MAX_USD" \
             --output-format json \
             --restricted \
             --permission-mode dontAsk \
             --tools "Bash,Read,Write,Edit,Glob,Grep,Agent" \
-            --add-dir "$RUNNER_TEMP/audit" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" "$skill" \
+            --add-dir "$out" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" "$skill" \
             --allowedTools "Read" "Grep" "Glob" "Write" "Edit" "Agent" \
-              "Bash(node $skill/validate-findings.cjs:*)" "Bash(node $skill/validate-coverage-ledger.cjs:*)" \
-              "Bash(mkdir:*)" "Bash(ls:*)" \
-            > "$RUNNER_TEMP/audit/claude-result.json" 2> "$RUNNER_TEMP/audit/claude-stderr.log"
+              "Bash($run:*)" "Bash(mkdir:*)" "Bash(ls:*)" \
+            > "$out/claude-result.json" 2> "$out/claude-stderr.log"
           status=$?
           kill "$refresher" 2>/dev/null || true
           set -e
           echo "claude exited with $status; output kept out of this public log."
-          test -f "$RUNNER_TEMP/audit/REPORT.md" || echo "::warning::No REPORT.md was produced."
+          # The publisher files REPORT.md. In unit review mode the skill's report is FINAL-REPORT.md (final-report.cjs).
+          rm -f "$out/REPORT.md"
+          if [ -f "$out/FINAL-REPORT.md" ]; then cp "$out/FINAL-REPORT.md" "$out/REPORT.md"; fi
+          test -f "$out/REPORT.md" || echo "::warning::No FINAL-REPORT.md was produced."
           exit 0
 
       - name: Restore write access for cleanup
         if: always()
-        run: chmod -R u+w "$GITHUB_WORKSPACE" "$HOME/.claude/skills" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" 2>/dev/null || true
+        run: chmod -R u+w "$GITHUB_WORKSPACE" "$HOME/.claude/skills" "$RUNNER_TEMP/git" "$RUNNER_TEMP/prior" "$RUNNER_TEMP/factory" 2>/dev/null || true
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_AUDITOR_SA }}
 
       - name: Upload the report to the private bucket
         env:
@@ -163,7 +352,8 @@ jobs:
   publish:
     name: file report in globalhost-ops
     needs: audit
-    # Also runs when the audit job failed, so a failure still files an issue.
+    # Also runs when the audit job failed after naming its run, so an audit failure still files an issue.
+    # A failure before that (bad target, broker refusal, checkout) files nothing; its run log says why.
     if: ${{ !cancelled() && needs.audit.outputs.run_prefix != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -190,19 +380,37 @@ jobs:
           BUCKET: ${{ vars.AUDIT_BUCKET }}
           RUN_PREFIX: ${{ needs.audit.outputs.run_prefix }}
           AUDIT_RESULT: ${{ needs.audit.result }}
+          # Set by the audit job's trusted steps (the allowlist check and the checkout), before the agent ran.
+          TARGET_REPO: ${{ needs.audit.outputs.target_repo }}
+          TARGET_SHA: ${{ needs.audit.outputs.target_sha }}
+          LATEST_POINTER: ${{ needs.audit.outputs.latest_pointer }}
         run: |
+          if ! [[ "$TARGET_REPO" =~ ^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Malformed audit job outputs."
+            exit 1
+          fi
           src="gs://${BUCKET}/${RUN_PREFIX}/audit"
           body="$RUNNER_TEMP/body.md"
           # Trust the report only when the audit job, including its upload, succeeded.
           if [ "$AUDIT_RESULT" = success ] && gcloud storage cp --no-user-output-enabled "${src}/REPORT.md" "$RUNNER_TEMP/REPORT.md" 2>/dev/null; then
-            title="Security audit: globalhost ${GITHUB_SHA::7}"
-            { echo "Full run files: \`${src}/\`"; echo; head -c 60000 "$RUNNER_TEMP/REPORT.md"; } > "$body"
+            title="Security audit: ${TARGET_REPO} ${TARGET_SHA::7}"
+            { echo "Target: \`${TARGET_REPO}\` at \`${TARGET_SHA}\`. Full run files: \`${src}/\`"; echo; head -c 60000 "$RUNNER_TEMP/REPORT.md"; } > "$body"
             # Only a run that produced a report becomes the next run's prior. RUN_PREFIX comes from the
-            # audit job's first step, before the agent ran.
-            printf %s "$RUN_PREFIX" | gcloud storage cp --no-user-output-enabled - "gs://${BUCKET}/${LATEST_POINTER}"
+            # audit job's steps before the agent ran. A product target's pointer needs the publisher's
+            # grant on globalhost/published/ (infra/bootstrap/security-audit.sh); without it, no prior.
+            printf %s "$RUN_PREFIX" | gcloud storage cp --no-user-output-enabled - "gs://${BUCKET}/${LATEST_POINTER}" ||
+              echo "::warning::Couldn't update the prior-run pointer; the next run of this target audits without one."
           else
-            title="Security audit FAILED: globalhost ${GITHUB_SHA::7}"
+            title="Security audit FAILED: ${TARGET_REPO} ${TARGET_SHA::7}"
             echo "The audit job ended with \`${AUDIT_RESULT}\` or produced no REPORT.md. Its report, if any, is not trusted. See \`${src}/claude-result.json\` and \`claude-stderr.log\`." > "$body"
           fi
-          gh issue create --repo anlinguist/globalhost-ops --title "$title" --body-file "$body" > /dev/null
+          # Label each issue with its target (labels are at most 50 characters). Filing goes ahead without one.
+          label="${TARGET_REPO:0:50}"
+          labels=()
+          if gh label create "$label" --repo anlinguist/globalhost-ops --color 5319e7 --description "Security audit target" --force > /dev/null 2>&1; then
+            labels=(--label "$label")
+          else
+            echo "::warning::Couldn't create the target label; filing without it."
+          fi
+          gh issue create --repo anlinguist/globalhost-ops --title "$title" --body-file "$body" "${labels[@]}" > /dev/null
           echo "Filed: $title"

@@ -12,6 +12,10 @@
     "test": {
       "dependsOn": ["^build"]
     },
+    "@globalhost/infra-factory#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/scripts/**"]
+    },
     "@globalhost/core#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/schemas/**", "$TURBO_ROOT$/eslint.config.js"]
