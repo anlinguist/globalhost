@@ -64,6 +64,8 @@ A failed or cancelled build, no build found, or a 401/403/404 from Cloud Build l
 
 **Observing a `gce-vm-pull` part:** `observe` polls the part's `healthUrl` (`https://<host>/api/health`, exactly `{"commit":"<sha>"}`) every `OBSERVE_POLL_SECONDS` until it reports the merged commit, then says "Deployed to prod: the VM reports this commit ✅" and closes a factory issue. If it hasn't after 15 minutes it fails the job with a fixed-text ❌ (the VM may have rolled back). If the endpoint couldn't be read at the end it says so with the HTTP status. It never follows a redirect, never quotes the body, and needs no GCP identity.
 
+**Observing a `cloudflare-workers` part** (ADR-0035): the same health poll as `gce-vm-pull`, for up to 5 minutes, then "Deployed to prod: the Worker reports this commit ✅". No cloud identity is used. `GLOBALHOST_DEPLOY_RESULT` is not read for it: that variable is the cloud-run workflow's deploy job. No release workflow deploys a Worker yet (ADR-0035 stage 2).
+
 **Ship** (P2-04, ADR-0025): `globalhost dispatch ship` in the installed `globalhost-ship.yml` (`step: ship`), environment `globalhost-merge`. Env and inputs:
 - `GLOBALHOST_TOKEN_BROKER_URL`. Required: the merge App's token comes only from the broker, job `merge`. Unset means the step logs "not configured" and does nothing.
 - The action's `owner-ids` and `factory-app-slug`, written in the workflow file.

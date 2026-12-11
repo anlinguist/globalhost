@@ -115,6 +115,15 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  packages/adapters/cloudflare-workers:
+    dependencies:
+      '@globalhost/adapter-gce-vm-pull':
+        specifier: workspace:*
+        version: link:../gce-vm-pull
+      '@globalhost/core':
+        specifier: workspace:*
+        version: link:../../core
+
   packages/adapters/gce-vm-pull:
     dependencies:
       '@globalhost/core':
@@ -180,6 +189,9 @@ importers:
       '@globalhost/adapter-cloud-run':
         specifier: workspace:*
         version: link:../adapters/cloud-run
+      '@globalhost/adapter-cloudflare-workers':
+        specifier: workspace:*
+        version: link:../adapters/cloudflare-workers
       '@globalhost/adapter-gce-vm-pull':
         specifier: workspace:*
         version: link:../adapters/gce-vm-pull
@@ -232,6 +244,9 @@ importers:
       '@globalhost/adapter-cloud-run':
         specifier: workspace:*
         version: link:../adapters/cloud-run
+      '@globalhost/adapter-cloudflare-workers':
+        specifier: workspace:*
+        version: link:../adapters/cloudflare-workers
       '@globalhost/adapter-gce-vm-pull':
         specifier: workspace:*
         version: link:../adapters/gce-vm-pull

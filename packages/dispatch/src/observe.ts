@@ -7,6 +7,9 @@
 // until it reports the merged commit, and calls the release failed after HEALTH_WAIT_MINUTES (15). It needs no GCP
 // identity for that.
 //
+// A `cloudflare-workers` part (ADR-0035) is watched the same way, for WORKER_HEALTH_WAIT_MINUTES (5), with no cloud
+// identity either. Until that adapter renders its own release workflow, nothing sets a deploy result for it.
+//
 // A `cloud-run` part (ADR-0033) has no build to watch either: its release workflow's deploy job pushed the image and
 // ran the staged rollout (rolling back on failure) before this job runs. The observer only confirms, with the
 // read-only observer identity, that the service serves this commit's image by digest. The cloud-run workflow runs this
@@ -31,6 +34,7 @@ import {
   STATUS_MAP,
   createCloudBuildTriggerAdapter,
 } from "@globalhost/adapter-cloud-build-trigger";
+import { ADAPTER_ID as CLOUDFLARE_WORKERS, WORKER_HEALTH_WAIT_MINUTES, createCloudflareWorkersAdapter } from "@globalhost/adapter-cloudflare-workers";
 import { ADAPTER_ID as CLOUD_RUN, RunApiError, createCloudRunAdapter } from "@globalhost/adapter-cloud-run";
 import {
   ADAPTER_ID as GCE_VM_PULL,
@@ -86,6 +90,8 @@ export interface ObserveDeps {
   adapterFactory?: (accessToken: AccessToken) => DeployAdapter;
   /** Builds the adapter that watches a `gce-vm-pull` part's health endpoint; default: the real one. */
   vmAdapterFactory?: () => DeployAdapter;
+  /** Builds the adapter that watches a `cloudflare-workers` part's health endpoint; default: the real one. */
+  workerAdapterFactory?: () => DeployAdapter;
   /** Builds the adapter that reads a `cloud-run` part's service; default: the real one. */
   runAdapterFactory?: (accessToken: AccessToken) => DeployAdapter;
   sleep?: (ms: number) => Promise<void>;
@@ -122,8 +128,11 @@ export interface PartResult {
   httpStatus?: number;
   /** For "not-live": which check failed. */
   reason?: ReleaseNotLiveReason;
-  /** "health": a gce-vm-pull part, confirmed by the app's health endpoint. "rollout": a cloud-run part, by its service. */
-  kind?: "health" | "rollout";
+  /**
+   * "health": a gce-vm-pull part, confirmed by the app's health endpoint. "rollout": a cloud-run part, by its service.
+   * "worker": a cloudflare-workers part, by the Worker's health endpoint.
+   */
+  kind?: "health" | "rollout" | "worker";
 }
 
 export interface ObserveResult {
@@ -230,6 +239,20 @@ function healthLine(r: PartResult, sha: string, p: string): string[] {
   }
 }
 
+/** A cloudflare-workers part's line: fixed text only, since the health endpoint's answer is never quoted. */
+function workerLine(r: PartResult, sha: string, p: string): string[] {
+  switch (r.outcome) {
+    case "succeeded":
+      return [`${p}Deployed to prod: the Worker reports this commit ✅`];
+    case "not-live":
+      return [`${p}❌ The Worker didn't report ${sha.slice(0, 7)} within ${WORKER_HEALTH_WAIT_MINUTES} min; prod serves another commit. See the workflow run.`];
+    case "verify-error":
+      return [`${p}⚠️ The Worker's health endpoint couldn't be read${r.httpStatus ? ` (HTTP ${r.httpStatus})` : ""}, so the deploy isn't confirmed.`];
+    default:
+      return [`${p}⏳ The Worker hasn't reported ${sha.slice(0, 7)} yet.`];
+  }
+}
+
 /** A cloud-run part's line: fixed text only. */
 function rolloutLine(r: PartResult, sha: string, p: string): string[] {
   switch (r.outcome) {
@@ -256,6 +279,7 @@ export function statusLine(r: PartResult, sha: string, minutes: number, prefix: 
   const p = prefix ? `**${r.label}:** ` : "";
   if (r.kind === "health") return healthLine(r, sha, p);
   if (r.kind === "rollout") return rolloutLine(r, sha, p);
+  if (r.kind === "worker") return workerLine(r, sha, p);
   const id = r.buildId ? `\`${r.buildId}\`` : "(unknown id)";
   const url = consoleUrl(r.url);
   const link = (text: string) => (url ? [`[${text}](${url})`] : []);
@@ -354,6 +378,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
   const env0 = config.environments.prod ?? { gcpProject: "", region: "" };
 
   const makeVmAdapter = deps.vmAdapterFactory ?? (() => createGceVmPullAdapter({ fetch: deps.fetchImpl }));
+  const makeWorkerAdapter = deps.workerAdapterFactory ?? (() => createCloudflareWorkersAdapter({ fetch: deps.fetchImpl }));
   // The cloud-run workflow's deploy job result (success, failure, cancelled, skipped). Unset: an older workflow, which
   // only ran this job after a successful deploy. Anything else unknown counts as not successful.
   const deployResult = env.GLOBALHOST_DEPLOY_RESULT;
@@ -375,6 +400,23 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
         handle,
         result: { label, outcome: "still-running", kind: "health" },
         verifyUntil: now() + HEALTH_WAIT_MINUTES * 60_000,
+      });
+    }
+    const workers = p.release.filter((t) => t.adapter === CLOUDFLARE_WORKERS);
+    for (const [i, t] of workers.entries()) {
+      const label = workers.length > 1 ? `${part}[${i}]` : part;
+      const adapter = makeWorkerAdapter();
+      // The deploy job finished before this one started, so only liveness is left to check. No cloud identity is used.
+      const handle = await adapter.release({ product: config.product, part, sha, environment: env0 }, t.config);
+      targets.push({
+        label,
+        part,
+        config: t.config,
+        adapter,
+        handle,
+        result: { label, outcome: "still-running", kind: "worker" },
+        verifyUntil: now() + WORKER_HEALTH_WAIT_MINUTES * 60_000,
+        // Not `deployFailed`: GLOBALHOST_DEPLOY_RESULT is the cloud-run workflow's deploy job, another part's deploy.
       });
     }
     const run = p.release.filter((t) => t.adapter === CLOUD_RUN);
@@ -401,7 +443,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
     }
   }
   if (targets.length === 0) {
-    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER}, ${GCE_VM_PULL} or ${CLOUD_RUN}` });
+    ev("skip", { reason: `no part releases through ${CLOUD_BUILD_TRIGGER}, ${GCE_VM_PULL}, ${CLOUD_RUN} or ${CLOUDFLARE_WORKERS}` });
     return { outcome: "no-release", parts: [], pulls: [], closedIssues: [] };
   }
 
