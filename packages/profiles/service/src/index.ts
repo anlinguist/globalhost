@@ -67,7 +67,8 @@ export const service: Profile<ServiceConfig, ServiceDetection> = {
   },
   release: {
     defaultAdapter: "cloud-build-trigger",
-    allowedAdapters: ["cloud-build-trigger", "cloud-run", "gce-vm-pull"],
+    // Not gce-vm-pull: it packs node_modules and runs node, so it fits only some Node services; add it when one needs it.
+    allowedAdapters: ["cloud-build-trigger", "cloud-run"],
   },
   guardrails: {
     immutable: [...ENV_FILE_GLOBS],

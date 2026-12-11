@@ -8,8 +8,11 @@ type Part = PartCtx<ServiceConfig, ServiceDetection>;
 /** Step ids in run order. Steps the part has nothing for are left out. Build comes before tests: a test may need it. */
 export const VERIFY_STEP_IDS = ["install", "typecheck", "lint", "build", "test"] as const;
 
-/** `--locked`: install exactly uv.lock, and fail if it's out of date with pyproject.toml. */
-export const UV_INSTALL = "uv sync --locked";
+/**
+ * `--locked`: install exactly uv.lock, and fail if it's out of date with pyproject.toml. Every extra and group, since
+ * detection counts a tool declared in any of them (pytest in a `test` group).
+ */
+export const UV_INSTALL = "uv sync --locked --all-extras --all-groups";
 const uvRun = (cmd: string) => `uv run --locked ${cmd}`;
 
 export function serviceInstall(part: Part): string {
@@ -68,6 +71,8 @@ export const PYTHON_RUNNER_GLOBS = [
   "**/uv.lock",
   "**/uv.toml",
   "**/.python-version",
+  "**/pytest.toml",
+  "**/.pytest.toml",
   "**/pytest.ini",
   "**/.pytest.ini",
   "**/tox.ini",

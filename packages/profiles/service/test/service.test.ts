@@ -92,7 +92,7 @@ describe("detect: Python uv service", () => {
     const d = await detectService(rabbit(), ".");
     const steps = verifySteps(part(d, { build: "cd web && bun install --frozen-lockfile && bun run build", env: { RABBIT_FAKE_GARMIN: "1" } }));
     expect(steps.map((s) => [s.id, s.run])).toEqual([
-      ["install", "uv sync --locked"],
+      ["install", "uv sync --locked --all-extras --all-groups"],
       ["lint", "uv run --locked ruff check ."],
       ["build", "cd web && bun install --frozen-lockfile && bun run build"],
       ["test", "uv run --locked pytest"],
@@ -114,26 +114,32 @@ describe("detect: Python uv service", () => {
     const d = await detectService(repo({ "pyproject.toml": RABBIT_PYPROJECT }), ".");
     expect(d.packageManager).toBe("none");
     expect(d.confidence).toBeLessThan(0.8);
-    expect(d.evidence).toContain("no uv.lock; only uv projects are supported, so set config.install");
+    expect(d.evidence).toContain("no uv.lock; only uv projects are supported, so set config.install and config.test");
   });
 
   it("gives a Python library without a server framework low confidence", async () => {
-    const d = await detectService(repo({ "pyproject.toml": '[project]\ndependencies = ["httpx", "flask-cors"]\n', "uv.lock": "" }), ".");
+    const d = await detectService(repo({ "pyproject.toml": '[project]\ndescription = "Flask helpers"\ndependencies = ["httpx", "flask-cors"]\n', "uv.lock": "" }), ".");
     expect(d.framework).toBe("none");
     expect(d.confidence).toBeLessThan(0.5);
   });
 
-  it("matches dependency names, not prefixes, comments or other text", () => {
-    expect(declaresPythonDep('deps = ["Flask>=3"]', "flask")).toBe(true);
-    expect(declaresPythonDep('deps = ["uvicorn[standard]"]', "uvicorn")).toBe(true);
-    expect(declaresPythonDep('deps = ["flask-cors"]', "flask")).toBe(false);
-    expect(declaresPythonDep('deps = ["mypy-extensions"]', "mypy")).toBe(false);
-    expect(declaresPythonDep('# "fastapi"\ndeps = []', "fastapi")).toBe(false);
-    expect(declaresPythonDep("about fastapi", "fastapi")).toBe(false);
+  it("matches dependency names in dependency arrays only, not prefixes, comments or other strings", () => {
+    const deps = (body: string) => `[project]\nname = "x"\ndependencies = [${body}]\n`;
+    expect(declaresPythonDep(deps('"Flask>=3"'), "flask")).toBe(true);
+    expect(declaresPythonDep(deps('\n  "uvicorn[standard]>=0.30",  # comment ]\n  "httpx",\n'), "uvicorn")).toBe(true);
+    expect(declaresPythonDep(deps('\n  "uvicorn[standard]>=0.30",  # comment ]\n  "httpx",\n'), "httpx")).toBe(true);
+    expect(declaresPythonDep(deps('"flask-cors"'), "flask")).toBe(false);
+    expect(declaresPythonDep(deps('"mypy-extensions"'), "mypy")).toBe(false);
+    expect(declaresPythonDep(deps('# "fastapi"\n'), "fastapi")).toBe(false);
+    expect(declaresPythonDep('[project]\ndescription = "Flask helpers"\ndependencies = []\n', "flask")).toBe(false);
+    expect(declaresPythonDep('[tool.poe.tasks]\ntest = "pytest -x"\n', "pytest")).toBe(false);
+    expect(declaresPythonDep('[tool.other]\ndependencies = ["fastapi"]\n', "fastapi")).toBe(false);
+    expect(declaresPythonDep('[project.optional-dependencies]\ntest = ["pytest"]\n', "pytest")).toBe(true);
+    expect(declaresPythonDep('[dependency-groups]\nlint = [\n  "ruff",\n]\n', "ruff")).toBe(true);
   });
 
   it("ignores an oversized pyproject.toml", async () => {
-    const d = await detectService(repo({ "pyproject.toml": `"fastapi"${" ".repeat(MAX_MANIFEST_CHARS)}`, "uv.lock": "" }), ".");
+    const d = await detectService(repo({ "pyproject.toml": `[project]\ndependencies = ["fastapi"]\n${" ".repeat(MAX_MANIFEST_CHARS)}`, "uv.lock": "" }), ".");
     expect(d.language).toBe("none");
     expect(d.evidence).toContain("pyproject.toml is too large to read; ignored");
   });
@@ -233,13 +239,13 @@ describe("tests-first", () => {
   it("Python: install and build, then fixed pytest text; Python test globs; pyproject, lock and conftest pinned", async () => {
     const d = await detectService(rabbit(), ".");
     const spec = serviceTestsFirst(part(d, { build: "cd web && bun run build", env: { RABBIT_FAKE_GARMIN: "1" } }))!;
-    expect(spec.install).toBe("uv sync --locked && cd web && bun run build");
+    expect(spec.install).toBe("uv sync --locked --all-extras --all-groups && cd web && bun run build");
     expect(spec.test).toBe("uv run --locked pytest");
     expect(spec.env).toEqual({ RABBIT_FAKE_GARMIN: "1" });
     for (const g of [...spec.testGlobs, ...spec.runnerFiles]) expect(g).toMatch(GLOB_PATTERN);
     const pinned = (f: string) => spec.runnerFiles.some((g) => globMatch(g, f));
     const isTest = (f: string) => spec.testGlobs.some((g) => globMatch(g, f));
-    for (const f of ["pyproject.toml", "uv.lock", "tests/conftest.py", "web/package.json", "web/bun.lock", ".python-version"]) expect(pinned(f)).toBe(true);
+    for (const f of ["pyproject.toml", "pytest.toml", ".pytest.toml", "uv.lock", "tests/conftest.py", "web/package.json", "web/bun.lock", ".python-version"]) expect(pinned(f)).toBe(true);
     for (const f of ["src/rabbit/app.py", "tests/test_app.py"]) expect(pinned(f)).toBe(false);
     expect(isTest("tests/test_app.py")).toBe(true);
     expect(isTest("src/rabbit/app_test.py")).toBe(true);
@@ -268,6 +274,7 @@ describe("profile object", () => {
   });
 
   it("reaches package registries only (PyPI included), so reviews aren't tainted by extra egress", () => {
+    expect(service.release.allowedAdapters).not.toContain("gce-vm-pull");
     expect(service.environment).toEqual({ name: "globalhost-service", allowedHosts: [] });
   });
 

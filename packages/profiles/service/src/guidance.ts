@@ -19,10 +19,11 @@ export function serviceGuidance(part: PartCtx<ServiceConfig, ServiceDetection>):
   const { config, detection } = part;
   const where = part.path === "." ? "the repo root" : `\`${part.path}/\``;
   const framework = detection.framework === "none" ? "" : ` (${detection.framework})`;
+  const using = detection.packageManager === "none" ? "with no lockfile (the owner sets the commands in factory.yaml)" : `using ${detection.packageManager}`;
   const lines = [
     `## Part \`${part.name}\` (service)`,
     "",
-    `A ${LANGUAGE_LABEL[detection.language]} service${framework} at ${where}, using ${detection.packageManager}. Follow the service skill. Run every command from ${where}.`,
+    `A ${LANGUAGE_LABEL[detection.language]} service${framework} at ${where}, ${using}. Follow the service skill. Run every command from ${where}.`,
     "",
     "Before you finish, run these in order and fix what fails (environment shown before each command where it matters):",
     "",

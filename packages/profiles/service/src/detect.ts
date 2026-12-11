@@ -66,9 +66,62 @@ async function readCapped(repo: RepoSnapshot, path: string, evidence: string[]):
  * string starts with the name, and PEP 503 treats `-`, `_` and `.` alike. Comments are dropped first.
  */
 export function declaresPythonDep(pyproject: string, name: string): boolean {
-  const text = pyproject.replace(/#[^\n]*/g, "");
-  const pattern = name.split(/[-_.]/).map(escapeRe).join("[-_.]");
-  return new RegExp(`["']${pattern}(?![A-Za-z0-9_.-])`, "i").test(text);
+  const pattern = new RegExp(`^${name.split(/[-_.]/).map(escapeRe).join("[-_.]")}(?![A-Za-z0-9_.-])`, "i");
+  return dependencyStrings(pyproject).some((d) => pattern.test(d.trim()));
+}
+
+/** Arrays of dependency strings: `[project] dependencies`, and every array in `[project.optional-dependencies]` and `[dependency-groups]`. */
+const DEP_TABLES: ReadonlyArray<readonly [string, RegExp]> = [
+  ["project", /^dependencies$/],
+  ["project.optional-dependencies", /^.+$/],
+  ["dependency-groups", /^.+$/],
+];
+
+/**
+ * The quoted strings inside dependency arrays only (not descriptions, scripts or tool config). A small string-aware
+ * scan, bounded by the manifest cap: a string's `]` (`uvicorn[standard]`) doesn't end its array, `#` outside a
+ * string starts a comment. Anything it can't follow just yields fewer strings.
+ */
+export function dependencyStrings(pyproject: string): string[] {
+  const out: string[] = [];
+  let table = "";
+  const lines = pyproject.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const header = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      table = header[1]!.trim().replace(/\s+/g, "").replace(/"/g, "");
+      continue;
+    }
+    const assign = /^\s*("?)([A-Za-z0-9_.-]+)\1\s*=\s*\[/.exec(line);
+    const rule = DEP_TABLES.find(([t]) => t === table);
+    if (!assign || !rule || !rule[1].test(assign[2]!)) continue;
+    // Scan from just after `[` to the matching `]`, across lines.
+    let text = line.slice(assign[0].length);
+    let depth = 1;
+    let quote: string | undefined;
+    let current = "";
+    for (;;) {
+      for (let j = 0; j < text.length && depth > 0; j++) {
+        const c = text[j]!;
+        if (quote) {
+          if (c === quote) {
+            out.push(current);
+            current = "";
+            quote = undefined;
+          } else current += c;
+        } else if (c === '"' || c === "'") quote = c;
+        else if (c === "#") break;
+        else if (c === "[") depth++;
+        else if (c === "]") depth--;
+      }
+      if (depth === 0 || i + 1 >= lines.length) break;
+      text = lines[++i]!;
+      quote = undefined;
+      current = "";
+    }
+  }
+  return out;
 }
 
 const noScripts = (): Record<KnownScript, boolean> => Object.fromEntries(KNOWN_SCRIPTS.map((s) => [s, false])) as Record<KnownScript, boolean>;
@@ -85,7 +138,7 @@ async function detectPythonService(repo: RepoSnapshot, path: string, pyproject: 
   if (lock) evidence.push(`lockfile ${lock} → uv`);
   else {
     confidence -= 0.2;
-    evidence.push("no uv.lock; only uv projects are supported, so set config.install");
+    evidence.push("no uv.lock; only uv projects are supported, so set config.install and config.test");
   }
   const pythonTools = Object.fromEntries(PYTHON_TOOLS.map((t) => [t, declaresPythonDep(pyproject, t)])) as Record<PythonTool, boolean>;
   if (pythonTools.pytest) {
