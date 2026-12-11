@@ -270,6 +270,8 @@ describe("the screen's source", () => {
     expect(card).toMatch(/if \(!live\) \{[\s\S]*return card;/);
     // A saved ship link never becomes a button.
     expect(src).toMatch(/if \(kind && link && live\) append\(handoffCard/);
+    // "Plan it" under a filed idea is offered in saved history too: it can't go stale, the owner confirms on the sheet.
+    expect(src).toMatch(/const filed = !e\.isError && e\.name === "file_idea" \? filedIssueOf\(e\.text\) : null;/);
   });
 
   it("frees the composer when a confirmation can't be sent, and queues Confirm behind the running stream", async () => {

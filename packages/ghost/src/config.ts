@@ -92,7 +92,7 @@ export const DEFAULT_LIMITS: Limits = {
   sessionMaxTurns: 20,
   sessionMaxTokens: 600_000,
   idleMinutes: 15,
-  toolCallsPerTurn: 12,
+  toolCallsPerTurn: 20,
   turnSeconds: 240,
   maxConversations: 3,
 };
