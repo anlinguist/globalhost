@@ -73,7 +73,7 @@ pnpm + Turborepo monorepo:
 | `packages/dispatch` | Dispatcher + publisher behind the installed `globalhost.yml` workflow |
 | `packages/assess` | Onboarding assessment: deterministic checks (GitHub, git, gitleaks, gcloud), readiness score, proposed `factory.yaml`, onboarding issue body |
 | `packages/roles` | Role prompts + tool policies (planner, builder, reviewer, triager, …) |
-| `packages/profiles/*` | `web-app` and `service` (v0: Python uv or Node; no previews) are built, `chrome-extension` is planned (see PROFILES.md); `toolchains` is shared tool-version detection for profiles, not a profile |
+| `packages/profiles/*` | `web-app`, `service` (v0: Python uv or Node; no previews) and `worker` (v0: a Cloudflare Worker; ADR-0035, previews not built) are built, `chrome-extension` is planned (see PROFILES.md); `toolchains` is shared tool-version detection for profiles, not a profile |
 | `packages/adapters/*` | Deploy adapters (`cloud-run`, `cloud-build-trigger`, `gce-vm-pull`, `cloudflare-workers`, `chrome-web-store`, …) |
 | `packages/sanitize` | Untrusted-input sanitizer (vendored from gp-foundry, MIT; ADR-0001) |
 | `packages/token-broker` | Cloud Run service `globalhost-token-broker` (ADR-0022 §2): verifies a job's GitHub OIDC token and mints that one repository's App installation token with the job's permissions; the only reader of the App key once the owner flips the flag |
@@ -295,7 +295,7 @@ owner files issue ──▶ label factory:plan ──▶ planner run ──▶ p
 | `factory:review` | re-review the factory PR's current head (P2-01, shadow); removed once acted on | owner (removed by the review job) |
 | `factory:fix-review` | one builder round on the structured findings of the review of the factory PR's current head (ADR-0027); removed once acted on or refused. Still on with no comment: the queued job was cancelled before it started; remove and re-apply | owner (removed by the dispatch job) |
 | `needs:owner-approval` | a guardrail tripped (permissions, breaking API, immutable path), or the merge policy escalated (ADR-0015) | CI guardrail check; merge policy |
-| `approved:<guardrail>` | owner acknowledges one guardrail on the current head (`approved:deps`, `approved:visual`, `approved:load-bearing`); never clears an instruction surface, the prod-credential paths, the release execution set, an immutable path, provenance or taint | owner |
+| `approved:<guardrail>` | owner acknowledges one guardrail on the current head (`approved:deps`, `approved:visual`, `approved:worker-config`, `approved:load-bearing`); never clears an instruction surface, the prod-credential paths, the release execution set, an immutable path, provenance or taint | owner |
 | `factory:autofix` | (P4) eligible for auto-fix run | triager |
 | `factory:paused` | per-repo pause | owner |
 

@@ -40,6 +40,15 @@ describe("proposeFactoryYaml", () => {
     expect(p.text).toMatch(/prod:\n\s+gcpProject: numu-know\n\s+region: us-east1/);
   });
 
+  it("proposes no GCP environments for a part whose previews run outside them", () => {
+    const elsewhere = profiles.map((p) => ({ ...p, preview: { ...p.preview, needsEnvironments: false } }));
+    const p = proposeFactoryYaml({ facts: baseFacts(), profiles: elsewhere, registry: createRegistry(elsewhere, []) });
+    expect(p.errors).toEqual([]);
+    expect(p.text).not.toContain("environments:");
+    expect(p.text).not.toContain("enabled: false");
+    expect(p.notes.join("\n")).not.toMatch(/environments|gcp-project/);
+  });
+
   it("reports validation errors instead of hiding them", () => {
     const f = baseFacts();
     f.stack.proposed = [{ ...f.stack.proposed[0]!, suggestedConfig: { port: "not a port" } }];
