@@ -155,6 +155,22 @@ describe("the per-turn tool-call cap", () => {
     expect(JSON.stringify(logs)).not.toContain("Answer the owner");
   });
 
+  it("logs a refused write once, at WARNING", async () => {
+    const logs: Array<{ sev: string; message: string; fields?: LogFields }> = [];
+    const s = setup(
+      (input) => {
+        if (input.kind === "message") return [use("item", { repo: "owner/secret-app", number: 1 }, "r"), needs("r")];
+        if (input.id === "r") return [use("file_idea", { repo: "owner/pub-app", title: "x" }, "w"), needs("w")];
+        return [endTurn()];
+      },
+      { log: (sev, message, fields) => void logs.push({ sev, message, ...(fields ? { fields } : {}) }) },
+    );
+    await s.harness.chat(undefined, "go", s.sink);
+    const refusals = logs.filter((l) => l.fields?.outcome === "refused");
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]).toMatchObject({ sev: "WARNING", message: "tool", fields: { tool: "file_idea", outcome: "refused" } });
+  });
+
   it("logs any refusal with a reason code, and an unknown tool's name never reaches the log", async () => {
     const logs: LogFields[] = [];
     const s = setup((input) => (input.kind === "message" ? [use("rm -rf /", {}, "a"), use("read_file", { repo: "owner/pub-app", path: "../x" }, "b"), needs("a", "b")] : [endTurn()]), {

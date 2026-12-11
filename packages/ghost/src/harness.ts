@@ -927,9 +927,10 @@ export class Harness {
   private async one(conv: Conversation, call: Extract<GhostEvent, { type: "tool_use" }>, sink: Sink, reply: (text: string, isError: boolean) => Promise<void>, state: { write?: PendingWrite }): Promise<void> {
     const L = this.d.cfg.limits;
     const known = isReadTool(call.name) || isWriteTool(call.name) || isLocalTool(call.name) ? call.name : "unknown";
-    // Every refusal is logged with a reason code (never its text), and the model is told why, so it can go on.
-    const refuse = async (text: string, reason: string) => {
-      this.d.log("INFO", "tool", { tool: known, outcome: "refused", reason });
+    // Every refusal is logged once, with a reason code (never its text); refused writes and briefing refusals at
+    // WARNING. The model is told why, so it can go on.
+    const refuse = async (text: string, reason: string, severity: "INFO" | "WARNING" = "INFO") => {
+      this.d.log(severity, "tool", { tool: known, outcome: "refused", reason });
       sink({ type: "tool_result", call: call.id, name: call.name.slice(0, 40), text, isError: true });
       await reply(text, true);
     };
@@ -958,8 +959,7 @@ export class Harness {
       const own = conv.subject && repo !== undefined && repo.toLowerCase() === conv.subject.repo.toLowerCase();
       const allowed = checked.tool === "status" || ((checked.tool === "item" || checked.tool === "memory_read" || isCodeTool(checked.tool)) && own);
       if (!allowed) {
-        this.d.log("WARNING", "brief", { tool: checked.tool, outcome: "refused" });
-        return refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary and code, or status.", "briefing");
+        return refuse(isWriteTool(checked.tool) ? "Not during a briefing: it authorizes no action. The owner acts with the buttons, or asks you." : "Not during a briefing: read only this item, its product's summary and code, or status.", "briefing", "WARNING");
       }
     }
     sink({ type: "tool", call: call.id, name: checked.tool, phase: "start" });
@@ -968,14 +968,10 @@ export class Harness {
       if (state.write) return refuse("One write at a time: wait for the owner's answer to the first, then ask again.", "one_write");
       // In an item's conversation a steer goes to that item, unless the owner's own latest message names another.
       if (checked.tool === "steer" && conv.subject && !steerTargetOk(conv.subject, String(repo), Number(args.number), lastOwnerText(conv.items))) {
-        this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: "other_item" });
-        return refuse(`In this conversation a steer goes to ${conv.subject.repo}#${conv.subject.number}. To steer another item, the owner has to name it (for example ${String(repo)}#${Number(args.number)}).`, "other_item");
+        return refuse(`In this conversation a steer goes to ${conv.subject.repo}#${conv.subject.number}. To steer another item, the owner has to name it (for example ${String(repo)}#${Number(args.number)}).`, "other_item", "WARNING");
       }
       const ok = conv.taint.checkWrite(String(repo));
-      if (!ok.ok) {
-        this.d.log("WARNING", "write", { tool: checked.tool, outcome: "refused", reason: ok.code });
-        return refuse(ok.text, ok.code);
-      }
+      if (!ok.ok) return refuse(ok.text, ok.code, "WARNING");
       state.write = { action: id(), toolUseId: call.id, tool: checked.tool, args };
       return;
     }
