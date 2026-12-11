@@ -116,11 +116,12 @@ config:
     secure: v1:4Zt4CkbrZN3zEAmq:tXWzgX0KNkhcNbJ4jSpT0BI0SQU9CxlES/Cb+m5l1dDTPfn5udgf3SDIdgy1NJAl9lMYAcCDbVqLKcA5VCEVmgan3lyY
   globalhost-factory:previewSeatCleanup: apply
   globalhost-factory:ghostApp: on
+  globalhost-factory:site: on
   globalhost-factory:bucketPrincipals: per-repo
   globalhost-factory:removeDirectAppKeyAccess: "true"
   globalhost-factory:ghost:
     enabled: "on"
-    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:9b88c1eee7d1fa51f841c63e64bdeb7047b134514ca98c6af00b5c1cb27d712b
+    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:e273d5a8936791f2346d609b00c1d9ba35ca46a8fea44ca5849b047ab41cddd1
   globalhost-factory:ghostPrivate:
     secure: v1:myzI/9njHUgHbUMB:OnBwUG/iOxwq0cxIvGkq9kkvzGSYDfnH9+AdOXhWXCKYV/e+SKS24fIrssYO2LhY66mCBfbzY1riVm5a/ETJnq1xrjtgHcizBjnm0pVzVMDCwF+XOsQsTyUkdogfDhBX3hkqFy7OwLfugOrGOrwqldy/WIWnzKlLRlw+ISW2fctODestbemRfpP/1TeLIx7y+kHU1NyU5Na5CCN4gvpjnBVVYR/CUKNHxFZi5GrPxtKiXBkgGUwfdaeOX4Zjge07OxOT/A/k2WcMiGE12HuI0CP7fehQv10sKlfXs4LbGpMtGcnnXzSz5uyGP3s9SOThb0cj3zXUgjGpkA8B+CDSUcAQb8Isst6LYkAK68omL5vKPqBeq7YKdPuGvA2odHjkAycVKwYRTEntKahDBdhFcJ81etcPtNlwE+NfCrwX
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
