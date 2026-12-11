@@ -1,11 +1,14 @@
 // `cloudflare-workers` deploy adapter (docs/PROFILES.md §3, ADR-0035): a Cloudflare Worker, with or without static
 // assets. This module is what the factory calls: config validation, the release execution set, and the observer's view
 // of a release. The observer holds no Cloudflare credential: `status`/`verifyLive` read the Worker's public health
-// endpoint until it reports the merged commit (the contract `gce-vm-pull` uses, ADR-0022 §10). The release workflow
-// that deploys the Worker is ADR-0035 stage 2 and isn't rendered from here yet.
+// endpoint until it reports the merged commit (the contract `gce-vm-pull` uses, ADR-0022 §10). That proves what the
+// Worker says it is, as for a VM: the Worker's code is trusted to report the variable the deploy set. The release
+// workflow that deploys the Worker is ADR-0035 stage 2 and isn't rendered from here yet, and no profile allows this
+// adapter until the `worker` profile (stage 4).
+import { GLOB_PATTERN } from "@globalhost/core";
 import type { DeployAdapter, ReleaseCtx, ReleaseExecutionSet, ReleaseHandle, ReleaseLiveness, ReleaseStatus } from "@globalhost/core";
 import { HealthCheckError, SHA_PATTERN, isHealthUrl, readHealthCommit } from "@globalhost/adapter-gce-vm-pull";
-import { cloudflareWorkersConfigSchema, type CloudflareWorkersConfig } from "./config.js";
+import { cloudflareWorkersConfigSchema, WRANGLER_CONFIG_NAMES, type CloudflareWorkersConfig } from "./config.js";
 
 export * from "./config.js";
 
@@ -15,15 +18,20 @@ export const RELEASE_WORKFLOW = ".github/workflows/globalhost-release.yml";
 export const WORKER_HEALTH_WAIT_MINUTES = 5;
 
 /**
- * What runs with the deploy credential or decides what it does: the release workflow, and the Wrangler configuration
- * (routes, custom domains and bindings are whatever it says). The Worker's own code is built without credentials and
- * isn't in the set.
+ * What runs with the deploy credential or decides what it does: the release workflow, and every Wrangler configuration
+ * file name in the configured file's directory (routes, custom domains and bindings are whatever Wrangler reads, and a
+ * sibling `wrangler.json` beside a `wrangler.toml` must not slip in unescalated). The Worker's own code is built
+ * without credentials and isn't in the set. Throws when a glob wouldn't be one the guardrails accept (a part path too
+ * deep for it), so a set is never silently dropped.
  */
 export function cloudflareWorkersReleaseSet(part: { name: string; path: string }, cfg: CloudflareWorkersConfig): ReleaseExecutionSet {
   const config = cloudflareWorkersConfigSchema.parse(cfg);
-  const dir = part.path.replace(/^\.\/+/, "").replace(/\/+$/, "");
-  const wrangler = dir === "" || dir === "." ? config.wranglerConfig : `${dir}/${config.wranglerConfig}`;
-  return { globs: [...new Set([RELEASE_WORKFLOW, wrangler, ...(config.releaseInputs ?? [])])] };
+  const partDir = part.path.replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const cut = config.wranglerConfig.lastIndexOf("/");
+  const dir = [partDir === "." ? "" : partDir, cut === -1 ? "" : config.wranglerConfig.slice(0, cut)].filter((s) => s !== "").join("/");
+  const wrangler = WRANGLER_CONFIG_NAMES.map((f) => (dir === "" ? f : `${dir}/${f}`));
+  for (const g of wrangler) if (!GLOB_PATTERN.test(g)) throw new Error("the part's path is too deep for its Wrangler configuration to be a release-set glob");
+  return { globs: [...new Set([RELEASE_WORKFLOW, ...wrangler, ...(config.releaseInputs ?? [])])] };
 }
 
 export interface CloudflareWorkersDeps {

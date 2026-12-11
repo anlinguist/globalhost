@@ -7,6 +7,9 @@
 // until it reports the merged commit, and calls the release failed after HEALTH_WAIT_MINUTES (15). It needs no GCP
 // identity for that.
 //
+// A `cloudflare-workers` part (ADR-0035) is watched the same way, for WORKER_HEALTH_WAIT_MINUTES (5), with no cloud
+// identity either. Until that adapter renders its own release workflow, nothing sets a deploy result for it.
+//
 // A `cloud-run` part (ADR-0033) has no build to watch either: its release workflow's deploy job pushed the image and
 // ran the staged rollout (rolling back on failure) before this job runs. The observer only confirms, with the
 // read-only observer identity, that the service serves this commit's image by digest. The cloud-run workflow runs this
@@ -214,7 +217,7 @@ interface Target {
   result: PartResult;
   /** Set once the build succeeded: until when to wait for prod to serve it. */
   verifyUntil?: number;
-  /** A cloud-run or cloudflare-workers part whose deploy job didn't succeed: read once and report failed. */
+  /** A cloud-run part whose deploy job didn't succeed: read once and report failed. */
   deployFailed?: boolean;
   /** The last verify attempt's failure, reported if the wait runs out. */
   lastVerify?: { reason: ReleaseNotLiveReason } | { httpStatus?: number };
@@ -245,9 +248,6 @@ function workerLine(r: PartResult, sha: string, p: string): string[] {
       return [`${p}❌ The Worker didn't report ${sha.slice(0, 7)} within ${WORKER_HEALTH_WAIT_MINUTES} min; prod serves another commit. See the workflow run.`];
     case "verify-error":
       return [`${p}⚠️ The Worker's health endpoint couldn't be read${r.httpStatus ? ` (HTTP ${r.httpStatus})` : ""}, so the deploy isn't confirmed.`];
-    case "failed":
-      if (r.reason !== undefined) return [`${p}❌ The deploy of ${sha.slice(0, 7)} didn't finish (refused, failed or cancelled); prod serves another commit. See the workflow run.`];
-      return [`${p}⚠️ The deploy job of ${sha.slice(0, 7)} failed, but the Worker reports this commit. Check the workflow run.`];
     default:
       return [`${p}⏳ The Worker hasn't reported ${sha.slice(0, 7)} yet.`];
   }
@@ -416,7 +416,7 @@ export async function observeStep(deps: ObserveDeps): Promise<ObserveResult> {
         handle,
         result: { label, outcome: "still-running", kind: "worker" },
         verifyUntil: now() + WORKER_HEALTH_WAIT_MINUTES * 60_000,
-        deployFailed,
+        // Not `deployFailed`: GLOBALHOST_DEPLOY_RESULT is the cloud-run workflow's deploy job, another part's deploy.
       });
     }
     const run = p.release.filter((t) => t.adapter === CLOUD_RUN);

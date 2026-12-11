@@ -99,10 +99,11 @@ async function observe(fake: Fake, extraEnv: Record<string, string> = {}) {
   fake.issues.set(12, { state: "open", labels: new Set(["factory:in-review"]) });
   let t = 0;
   let gcpCalls = 0;
+  const logs: string[] = [];
   const out = await observeStep({
     env: { GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_TOKEN: "ghs_workflowtoken", GITHUB_REF: "refs/heads/main", GLOBALHOST_APP_SLUG: "globalhost-ai", ...extraEnv },
     registry,
-    log: () => undefined,
+    log: (l) => logs.push(l),
     fetchImpl: fake.fetch,
     gcpToken: async () => {
       gcpCalls++;
@@ -113,7 +114,7 @@ async function observe(fake: Fake, extraEnv: Record<string, string> = {}) {
     },
     now: () => t,
   });
-  return { out, elapsedMs: t, gcpCalls };
+  return { out, elapsedMs: t, gcpCalls, logs };
 }
 
 const commit = (sha: string) => () => Response.json({ commit: sha });
@@ -149,11 +150,12 @@ describe("observe: cloudflare-workers parts", () => {
   it("reports an unreadable health endpoint as unconfirmed, without quoting it", async () => {
     const fake = new Fake();
     fake.health = [() => new Response("<html>secret stack trace</html>", { status: 503 })];
-    const { out } = await observe(fake);
+    const { out, logs } = await observe(fake);
     expect(out.outcome).toBe("failed");
     expect(out.parts[0]).toMatchObject({ outcome: "verify-error", httpStatus: 503 });
     expect(prComment(fake)).toContain("⚠️ The Worker's health endpoint couldn't be read (HTTP 503), so the deploy isn't confirmed.");
     expect(prComment(fake)).not.toContain("secret");
+    expect(logs.join("\n")).not.toContain("secret");
   });
 
   it("never treats a body that isn't exactly {commit} as confirmation", async () => {
@@ -164,15 +166,36 @@ describe("observe: cloudflare-workers parts", () => {
     expect(out.parts[0]!.outcome).toBe("verify-error");
   });
 
-  it("reads once and reports failed when the deploy job didn't succeed", async () => {
+  it("ignores another adapter's deploy result: it still polls, and still needs the Worker's own report", async () => {
+    const stale = new Fake();
+    stale.health = [commit(OTHER)];
+    const a = await observe(stale, { GLOBALHOST_DEPLOY_RESULT: "failure" });
+    expect(a.out.parts).toEqual([{ label: "web", outcome: "not-live", kind: "worker", reason: "not-updated" }]);
+    expect(a.elapsedMs).toBeGreaterThan(4 * 60_000);
+    expect(stale.issues.get(12)).toMatchObject({ state: "open" });
+
+    const live = new Fake();
+    live.health = [commit(SHA)];
+    const b = await observe(live, { GLOBALHOST_DEPLOY_RESULT: "cancelled" });
+    expect(b.out.parts).toEqual([{ label: "web", outcome: "succeeded", kind: "worker" }]);
+  });
+
+  it.each([
+    ["an Access sign-in page served as 200", () => new Response("<html>Sign in</html>", { status: 200, headers: { "content-type": "text/html" } })],
+    ["a redirect to a sign-in page", () => new Response(null, { status: 302, headers: { location: "https://login.example/" } })],
+    [
+      "a network error",
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+  ])("never confirms on %s, and puts none of it in a comment or a log", async (_name, answer) => {
     const fake = new Fake();
-    fake.health = [commit(OTHER)];
-    const { out, elapsedMs } = await observe(fake, { GLOBALHOST_DEPLOY_RESULT: "failure" });
+    fake.health = [answer as () => Response];
+    const { out, logs } = await observe(fake);
     expect(out.outcome).toBe("failed");
-    expect(out.parts).toEqual([{ label: "web", outcome: "failed", kind: "worker", reason: "not-updated" }]);
-    expect(elapsedMs).toBe(0);
-    expect(fake.healthCalls).toBe(1);
-    expect(prComment(fake)).toContain(`❌ The deploy of ${SHA.slice(0, 7)} didn't finish`);
+    expect(out.parts[0]!.outcome).toBe("verify-error");
     expect(fake.issues.get(12)).toMatchObject({ state: "open" });
+    expect(prComment(fake) + logs.join("\n")).not.toMatch(/Sign in|login\.example/);
   });
 });

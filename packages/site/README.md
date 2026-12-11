@@ -18,7 +18,7 @@ The Worker holds no factory credential and reaches nothing else of the factory: 
 | `GET /index.md`, `/llms.txt`, `/robots.txt`, `/sitemap.xml` | the text copies and crawler files |
 | `GET /api/contact` | `{ "sitekey": … }` for the form, or `null` until the form is configured |
 | `POST /api/contact` | takes a message (below) |
-| `GET /api/health` | `200 {"commit":"<sha>"}` when the deploy set `GLOBALHOST_RELEASE_COMMIT` (the factory's release job will, ADR-0035); `503` otherwise, so a hand deploy never looks like a factory release |
+| `GET /api/health` | `200 {"commit":"<sha>"}` when the deploy set `GLOBALHOST_RELEASE_COMMIT` (the factory's release job will, ADR-0035); `503` otherwise, so a hand deploy that doesn't set that variable never looks like a factory release |
 
 Brand: Ghost's mark, palette and type (`docs/BRAND.md`), with "globalhost" as the name the page is about. The images (`og.png`, the icons, the two marks) are rendered from `docs/brand/` at build time.
 

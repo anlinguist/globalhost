@@ -165,6 +165,12 @@ describe("health", () => {
     expect(await res.text()).toBe(JSON.stringify({ error: "unknown" }));
   });
 
+  it("answers HEAD with the same status and no cached copy", async () => {
+    const res = await get({ GLOBALHOST_RELEASE_COMMIT: SHA }, "HEAD");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
   it("isn't served to other methods", async () => {
     expect((await get({ GLOBALHOST_RELEASE_COMMIT: SHA }, "POST")).status).toBe(404);
   });

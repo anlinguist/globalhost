@@ -1,3 +1,4 @@
+import { GLOB_PATTERN } from "@globalhost/core";
 import { describe, expect, it } from "vitest";
 import { HealthCheckError } from "@globalhost/adapter-gce-vm-pull";
 import { ADAPTER_ID, cloudflareWorkers, cloudflareWorkersConfigSchema, createCloudflareWorkersAdapter, type CloudflareWorkersConfig } from "../src/index.js";
@@ -31,7 +32,19 @@ describe("config", () => {
     ["a Worker name with uppercase", { worker: "Example" }],
     ["a Worker name that is a flag", { worker: "--name" }],
     ["a Worker name with shell syntax", { worker: "a$(id)" }],
-    ["a Worker name of 64 characters", { worker: "a".repeat(64) }],
+    ["a Worker name of 51 characters", { worker: "a".repeat(51) }],
+    ["a health host with shell syntax", { healthUrl: "https://a$(id).example.com/api/health" }],
+    ["a health host with a workflow expression", { healthUrl: "https://${{secrets.x}}.example.com/api/health" }],
+    ["a health host with a backtick", { healthUrl: "https://a`b.example.com/api/health" }],
+    ["a health URL with a port", { healthUrl: "https://example.com:8443/api/health" }],
+    ["a health URL on an IP address", { healthUrl: "https://169.254.169.254/api/health" }],
+    ["a health URL on a single-label host", { healthUrl: "https://localhost/api/health" }],
+    ["a health URL with an uppercase host", { healthUrl: "https://Example.com/api/health" }],
+    ["a generated Wrangler file", { wranglerConfig: "dist/wrangler.json" }],
+    ["a Wrangler file in node_modules", { wranglerConfig: "node_modules/x/wrangler.toml" }],
+    ["a Wrangler file three directories down", { wranglerConfig: "a/b/c/wrangler.toml" }],
+    ["a Wrangler file in a hidden directory", { wranglerConfig: ".wrangler/wrangler.json" }],
+    ["a Wrangler directory, not a file", { wranglerConfig: "wrangler.toml/x" }],
     ["a Wrangler file outside the part", { wranglerConfig: "../wrangler.jsonc" }],
     ["an absolute Wrangler file", { wranglerConfig: "/etc/wrangler.toml" }],
     ["a Wrangler file that is some other file", { wranglerConfig: "deploy.sh" }],
@@ -45,16 +58,27 @@ describe("config", () => {
 
 describe("release execution set", () => {
   const set = (path: string, cfg: CloudflareWorkersConfig = config) => cloudflareWorkers.releaseExecutionSet!({ name: "site", path }, cfg).globs;
+  const W = ".github/workflows/globalhost-release.yml";
 
-  it("is the release workflow and the part's Wrangler configuration", () => {
-    expect(set(".")).toEqual([".github/workflows/globalhost-release.yml", "wrangler.jsonc"]);
-    expect(set("packages/site")).toEqual([".github/workflows/globalhost-release.yml", "packages/site/wrangler.jsonc"]);
-    expect(set("./packages/site/")).toContain("packages/site/wrangler.jsonc");
+  it("is the release workflow and every Wrangler configuration name in the part", () => {
+    expect(set(".")).toEqual([W, "wrangler.json", "wrangler.jsonc", "wrangler.toml"]);
+    expect(set("packages/site")).toEqual([W, "packages/site/wrangler.json", "packages/site/wrangler.jsonc", "packages/site/wrangler.toml"]);
   });
 
-  it("follows a configured Wrangler file and adds release inputs", () => {
+  it.each(["./packages/site/", "packages/site/", "./packages/site"])("normalizes the part path %s", (path) => {
+    expect(set(path)).toContain("packages/site/wrangler.jsonc");
+    for (const g of set(path)) expect(GLOB_PATTERN.test(g)).toBe(true);
+  });
+
+  it("follows a configured Wrangler file's directory and adds release inputs", () => {
     const cfg = cloudflareWorkersConfigSchema.parse({ ...SAMPLE, wranglerConfig: "deploy/wrangler.toml", releaseInputs: ["scripts/release/**"] });
-    expect(set("apps/web", cfg)).toEqual([".github/workflows/globalhost-release.yml", "apps/web/deploy/wrangler.toml", "scripts/release/**"]);
+    expect(set("apps/web", cfg)).toEqual([W, "apps/web/deploy/wrangler.json", "apps/web/deploy/wrangler.jsonc", "apps/web/deploy/wrangler.toml", "scripts/release/**"]);
+  });
+
+  it("throws rather than return a glob the guardrails would drop", () => {
+    const cfg = cloudflareWorkersConfigSchema.parse({ ...SAMPLE, wranglerConfig: "x/y/wrangler.toml" });
+    expect(() => set("a/b/c/d/e/f/g/h", cfg)).toThrow(/too deep/);
+    expect(set("a/b/c/d/e/f/g", cfg).every((g) => GLOB_PATTERN.test(g))).toBe(true);
   });
 });
 
