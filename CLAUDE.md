@@ -28,6 +28,7 @@ packages/preview-router  Cloudflare Worker routing preview hosts to Cloud Run ta
 packages/token-broker  Cloud Run service: the only App-key reader; mints per-repo, per-job tokens from GitHub OIDC
 packages/ghost       Cloud Run service: G.Host chat backend (ADR-0024); Managed Agents sessions, custom tools only
 packages/mcp         Cloudflare Worker: the owner's MCP server (phone and other agents), passkey-gated
+packages/site        Cloudflare Worker: the public landing page at globalhost.ai and its contact form
 ship-page/           static ship confirmation page (GitHub Pages, ship.globalhost.ai)
 skills/              Claude skills mounted into runs
 templates/           files rendered into product repos

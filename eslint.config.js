@@ -46,6 +46,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
   },
   {
+    // The landing page's form script (packages/site): a plain browser module served as-is.
+    files: ["packages/site/public/**/*.js"],
+    languageOptions: { globals: globals.browser },
+  },
+  {
     files: ["packages/core/**"],
     // An inline eslint-disable could switch the boundary off; core gets no inline config at all.
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },

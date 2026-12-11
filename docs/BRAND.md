@@ -1,10 +1,12 @@
 # Brand: Ghost
 
-> Status: chosen by the owner, 2026-10-30; renamed and recolored by the owner, 2026-12-04. Covers the Phase 3 app and its agent; nothing in Phase 1–2 depends on it.
+> Status: chosen by the owner, 2026-10-30; renamed and recolored by the owner, 2026-12-04. Covers the Phase 3 app and its agent; nothing in Phase 1–2 depends on it. Since 2026-12-11 (owner) the public landing page at `globalhost.ai` (`packages/site`) uses it too.
 
 ## Name
 
 **Ghost** is the app and the chat agent the owner talks to: the home-screen name, the page title, the header and every sentence the app shows. (It was "G.Host" until 2026-12-04; older docs and code comments may still say so.) The factory itself, the repo, the CLI, package names and domains stay `globalhost`, and the app stays at `app.globalhost.ai`. The GitHub App identity (`globalhost-ai`) is the factory's bot and doesn't change.
+
+On the landing page the mark, palette, type and Avoid list below all apply, but the wordmark is the word "globalhost", which folds to "ghost" a beat after the page loads ("lobal" closes up; owner, 2026-12-11) and opens again when pointed at. The page is about the product, and introduces Ghost as the agent you talk to. The name it explains is the counterpart to `localhost` (development moving to the cloud).
 
 ## Mark
 

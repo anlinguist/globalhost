@@ -59,6 +59,15 @@
       "dependsOn": ["^build", "build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/mcp/src/**", "$TURBO_ROOT$/packages/mcp/wrangler.jsonc", "$TURBO_ROOT$/docs/brand/**"]
     },
+    "@globalhost/site#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["src/**", "public/**", "scripts/**", "tsconfig*.json", "package.json", "$TURBO_ROOT$/docs/brand/**"],
+      "outputs": ["dist/**"]
+    },
+    "@globalhost/site#test": {
+      "dependsOn": ["^build", "build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/BRAND.md"]
+    },
     "@globalhost/assess#test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/profiles/web-app/test/fixtures/**"]
