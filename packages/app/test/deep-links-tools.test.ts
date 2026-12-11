@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { toolResult } from "../src/client/chat-blocks.js";
 import { filedIssueOf, parseChatEvent, toolGroupLine, toolLine } from "../src/client/chat-model.js";
-import { chatLinkAction, chatRoute, followConversation, parseRoute, routeHash } from "../src/client/routes.js";
+import { chatLinkAction, chatRoute, followConversation, linkOutcomeHash, parseRoute, routeHash } from "../src/client/routes.js";
 import { doc, type FakeElement } from "./fakedom.js";
 
 const ID = "AbCdEfGhIjKlMnOpQrStUv-_"; // 24 base64url characters, as the backend makes them
@@ -46,6 +46,19 @@ describe("a conversation's route", () => {
   });
 });
 
+describe("after a link's conversation didn't open", () => {
+  it("sets the chat's URL, but never under a sheet opened meanwhile", () => {
+    expect(linkOutcomeHash(`#/chat/${ID}`, "failed", OTHER)).toBe(`#/chat/${OTHER}`);
+    expect(linkOutcomeHash(`#/chat/${ID}`, "busy", undefined)).toBe("#/chat");
+    expect(linkOutcomeHash(`#/chat/${ID}`, "gone", OTHER)).toBe("#/chat");
+    expect(linkOutcomeHash(`#/chat/${ID}`, "ok", ID)).toBeNull();
+    expect(linkOutcomeHash(`#/chat/${ID}`, "stale", OTHER)).toBeNull();
+    for (const sheet of ["#/chats", "#/inbox", "#/notifications", "#/details/owner/app/7", "#/item/owner/app/7"]) {
+      for (const r of ["failed", "gone", "busy"] as const) expect(linkOutcomeHash(sheet, r, OTHER), `${sheet} ${r}`).toBeNull();
+    }
+  });
+});
+
 describe("a run of tool calls", () => {
   const calls = (spec: Array<[string, number, ("done" | "failed" | "running")?]>) => spec.flatMap(([name, n, state]) => Array.from({ length: n }, () => ({ name, state: state ?? ("done" as const) })));
 
@@ -73,7 +86,9 @@ describe("a run of tool calls", () => {
   });
 
   it("a failed call's own line says so, and its expanded box gives the reason as text", () => {
-    expect(toolLine("read_file", "failed")).toBe("read_file didn't run or failed");
+    expect(toolLine("read_file", "failed")).toBe("Couldn't read a file");
+    expect(toolLine("search_code", "done")).toBe("Searched code");
+    expect(toolLine("list_files", "running")).toBe("Listing a folder");
     const reason = "Not run: this turn's limit of 20 tool calls is used up. Answer the owner now from what you've read so far.";
     const box = toolResult(doc, "read_file", reason, true) as FakeElement;
     expect((box.children[0] as FakeElement).textContent).toBe("Why read_file didn't run or failed. It can quote other people.");

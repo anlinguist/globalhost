@@ -187,8 +187,18 @@ const TOOL_NOUN: Record<string, string> = {
   share_preview: "the share page",
 };
 
+/** Tools with their own verb: [running, done, failed]. */
+const TOOL_VERB: Record<string, [string, string, string]> = {
+  read_file: ["Reading a file", "Read a file", "Couldn't read a file"],
+  list_files: ["Listing a folder", "Listed a folder", "Couldn't list a folder"],
+  search_code: ["Searching code", "Searched code", "Couldn't search code"],
+  memory_read: ["Reading the product summary", "Read the product summary", "Couldn't read the product summary"],
+  file_idea: ["Filing the idea", "Filed the idea", "Couldn't file the idea"],
+};
+
 /** The one quiet line a tool call gets: "Checking the inbox" while it runs, "Checked the inbox" after. */
 export function toolLine(name: string, state: "running" | "done" | "failed"): string {
+  if (Object.hasOwn(TOOL_VERB, name)) return TOOL_VERB[name]![state === "running" ? 0 : state === "done" ? 1 : 2];
   const noun = Object.hasOwn(TOOL_NOUN, name) ? TOOL_NOUN[name] : undefined;
   if (name === "ship" || name === "share_preview") return state === "running" ? `Asking for ${noun}` : state === "done" ? `Asked for ${noun}` : `Couldn't get ${noun}`;
   if (noun) return state === "running" ? `Checking ${noun}` : state === "done" ? `Checked ${noun}` : `Couldn't check ${noun}`;

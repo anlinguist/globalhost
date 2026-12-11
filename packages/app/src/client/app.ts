@@ -47,7 +47,7 @@ import { confirmSummary, confirmTitle, findConfirmLink, type ConfirmKind } from 
 import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item, type Product, type Scope } from "./model.js";
 import { conversationProject, homeSummary, inScope, projectOf, readScope, scopeTitle, titleFromId, writeScope, type KeyValue } from "./project.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
-import { chatLinkAction, chatRoute, followConversation, itemKind, parseRoute, routeHash, type Route } from "./routes.js";
+import { chatLinkAction, chatRoute, followConversation, itemKind, linkOutcomeHash, parseRoute, routeHash, type Route } from "./routes.js";
 import { Sheet } from "./sheet.js";
 import { headerStatus, needsStaleNote, RECONNECT_LABEL, STALE_NOTE } from "./status.js";
 import { ACTION_LABEL, homeView, inboxView, itemView } from "./view.js";
@@ -391,9 +391,9 @@ function syncChat(): void {
   if (act === "new") return newChat();
   void openLinked(act.open).then((r) => {
     // Busy or unreadable: the URL goes back to the chat still showing. Not found: the entry becomes a new chat's, so
-    // what the owner types there follows from #/chat. Stale: a newer navigation already set both.
-    if (r === "busy" || r === "failed") keep();
-    else if (r === "gone") history.replaceState(null, "", "#/chat");
+    // what the owner types there follows from #/chat. Stale, or a sheet opened meanwhile: the URL is left alone.
+    const to = linkOutcomeHash(location.hash, r, currentConversation());
+    if (to && to !== location.hash) history.replaceState(null, "", to);
   });
 }
 

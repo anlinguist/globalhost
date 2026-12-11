@@ -60,6 +60,17 @@ export function chatLinkAction(hash: string, showing: string | undefined): { ope
   return hash === "#/chat" && showing ? "new" : null;
 }
 
+/**
+ * Where the URL goes after a link's conversation didn't open: busy or unreadable, back to the chat still showing; not
+ * found, `#/chat`. Null when it opened, a newer navigation won ("stale"), or a sheet is open now (its URL isn't touched).
+ */
+export function linkOutcomeHash(hash: string, result: "ok" | "gone" | "busy" | "failed" | "stale", showing: string | undefined): string | null {
+  if (parseRoute(hash).screen !== "chat") return null;
+  if (result === "busy" || result === "failed") return routeHash(chatRoute(showing));
+  if (result === "gone") return "#/chat";
+  return null;
+}
+
 /** The first line of `item`'s text says what it is: `owner/repo#n: pull request, open`. */
 export function itemKind(text: string): "pull request" | "issue" | null {
   const m = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}: (pull request|issue), /.exec(text);
