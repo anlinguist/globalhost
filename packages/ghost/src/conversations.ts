@@ -37,6 +37,14 @@ export const SEED_MAX_ITEMS = 40;
 export const SEED_MAX_CHARS = 60_000;
 
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * The current project a conversation was started under in the app (ADR-0030 amendment 2026-12-11): a scope's name and
+ * its repos. The name is a products slug or a repo's name, so only letters, digits, `.`, `_` and `-`.
+ */
+export const PROJECT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+export const ProjectSchema = z.strictObject({ label: z.string().regex(PROJECT_LABEL), repos: z.array(z.string().regex(REPO_RE)).min(1).max(20) });
+export type Project = z.infer<typeof ProjectSchema>;
 const text = z.string().max(ITEM_TEXT_MAX + 200);
 const AttachmentRef = z.strictObject({ id: z.string().regex(ID_RE), name: z.string().min(1).max(100), type: z.enum(ALLOWED_TYPES), size: z.number().int().nonnegative() });
 
@@ -94,6 +102,8 @@ export const TranscriptSchema = z.strictObject({
   attachmentIds: z.array(z.string().regex(ID_RE)).max(1000).default([]),
   /** The inbox item this conversation is about (briefings), and the buttons last offered under its briefing. */
   subject: z.strictObject({ repo: z.string().regex(REPO_RE), number: z.number().int().min(1), offered: z.array(z.enum(BRIEF_ACTIONS)).max(MAX_OFFERED) }).optional(),
+  /** The project picked in the app when the conversation started; absent for older ones and for "All products". */
+  project: ProjectSchema.optional(),
   items: z.array(ItemSchema).max(ITEMS_MAX),
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
@@ -117,7 +127,14 @@ export function dropRetired(raw: unknown): unknown {
 }
 export type TranscriptInput = z.input<typeof TranscriptSchema>;
 
-const IndexEntry = z.strictObject({ id: z.string().regex(ID_RE), title: z.string().max(TITLE_MAX + 1), updatedAt: z.string(), preview: z.string().max(PREVIEW_MAX + 1) });
+const IndexEntry = z.strictObject({
+  id: z.string().regex(ID_RE),
+  title: z.string().max(TITLE_MAX + 1),
+  updatedAt: z.string(),
+  preview: z.string().max(PREVIEW_MAX + 1),
+  /** What it's about, for the app's per-project list: the project it started under, or a briefing's repo. */
+  project: ProjectSchema.optional(),
+});
 const IndexSchema = z.strictObject({ version: z.literal(1), conversations: z.array(IndexEntry).max(INDEX_MAX) });
 export type Summary = z.infer<typeof IndexEntry>;
 
@@ -189,6 +206,14 @@ export function previewOf(items: readonly Item[]): string {
   return "";
 }
 
+/** What the index says a conversation is about: the project it started under, else a briefing's repo. */
+export function projectOf(t: Pick<Transcript, "project" | "subject">): Project | undefined {
+  if (t.project) return t.project;
+  if (!t.subject) return undefined;
+  const name = t.subject.repo.slice(t.subject.repo.indexOf("/") + 1);
+  return PROJECT_LABEL.test(name) ? { label: name, repos: [t.subject.repo] } : undefined;
+}
+
 /** Keeps a transcript under its caps: oldest items go first, then old tool results lose their text. */
 function fit(t: Transcript): Transcript {
   let items = t.items.slice(-ITEMS_MAX);
@@ -223,7 +248,8 @@ export class Conversations {
   async save(t: Transcript): Promise<void> {
     const next = fit({ ...t, updatedAt: new Date(this.now()).toISOString() });
     await this.store.write(transcriptObject(t.id), `${JSON.stringify(next)}\n`);
-    await this.updateIndex((list) => [{ id: next.id, title: next.title, updatedAt: next.updatedAt, preview: previewOf(next.items) }, ...list.filter((e) => e.id !== next.id)]);
+    const project = projectOf(next);
+    await this.updateIndex((list) => [{ id: next.id, title: next.title, updatedAt: next.updatedAt, preview: previewOf(next.items), ...(project ? { project } : {}) }, ...list.filter((e) => e.id !== next.id)]);
   }
 
   async list(): Promise<Summary[]> {

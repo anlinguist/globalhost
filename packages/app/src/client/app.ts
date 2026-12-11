@@ -20,17 +20,18 @@ import {
   type ToolResult,
 } from "./api.js";
 import { briefActionLabel, briefActions, fallbackBrief, previewUrl, type BriefActionId } from "./briefing.js";
-import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, renderChat, type BriefContext } from "./chat.js";
+import { briefSubject, currentConversation, isBusy, newChat, onBusy, onSubjectDetails, openBriefing, openConversation, refreshBriefing, refreshHome, renderChat, setHome, setProject, type BriefContext } from "./chat.js";
 import { historySections, type ConversationSummary } from "./chat-model.js";
 import { deleteConversation, listConversations } from "./ghost-api.js";
 import { icon } from "./icons.js";
 import { confirmSummary, confirmTitle, findConfirmLink, type ConfirmKind } from "./links.js";
-import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item } from "./model.js";
+import { fallbackActions, parseInbox, parseItem, parseProducts, pickScope, scopes, type ActionId, type Inbox, type Item, type Product, type Scope } from "./model.js";
+import { conversationProject, homeSummary, inScope, projectOf, readScope, scopeTitle, titleFromId, writeScope, type KeyValue } from "./project.js";
 import { renderToolText, stripPreamble, type MiniDocument } from "./render.js";
 import { itemKind, parseRoute, routeHash, type Route } from "./routes.js";
 import { Sheet } from "./sheet.js";
 import { headerStatus, needsStaleNote, RECONNECT_LABEL, STALE_NOTE } from "./status.js";
-import { ACTION_LABEL, inboxView, itemView } from "./view.js";
+import { ACTION_LABEL, homeView, inboxView, itemView } from "./view.js";
 
 /** Must match TT_POLICY in the Worker's CSP (`trusted-types ghost-sw`). */
 const TT_POLICY = "ghost-sw";
@@ -200,21 +201,130 @@ function setBadge(n: number | null): void {
 
 const needsCount = (model: Inbox): number => scopes(model, null)[0]?.needs ?? 0;
 
+// ---- the current project (ADR-0030 amendment 2026-12-11) --------------------------------------------------------------
+// One of the inbox's scopes, picked from the header title (or the inbox's switcher: the same choice), kept on this
+// device. Its data is the inbox and products answers the app reads anyway; nothing here adds a model call.
+
+const storage = (): KeyValue | null => {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+};
+let scopeId: string | null = readScope(storage());
+/** The last inbox and products answers (products are read at most every 10 minutes: they change rarely). */
+let factory: { inbox: Inbox; products: Product[] | null } | null = null;
+let productsAt = 0;
 let badgeAt = 0;
+const PRODUCTS_TTL = 10 * 60_000;
+
+const scopeTitleEl = document.getElementById("scope-title") as HTMLElement;
+const pickerButton = document.getElementById("scope-picker") as HTMLButtonElement;
+
+/** The scopes and the picked one, once the inbox has come. A saved scope no longer offered reads as All (not saved). */
+function current(): { list: Scope[]; scope: Scope } | null {
+  if (!factory) return null;
+  const list = scopes(factory.inbox, factory.products);
+  return { list, scope: pickScope(list, scopeId) };
+}
+
+/** Header title, the new-conversation project and the empty chat, from the picked scope. */
+function applyScope(): void {
+  const c = current();
+  const title = c ? scopeTitle(c.scope) : titleFromId(scopeId);
+  scopeTitleEl.textContent = title;
+  pickerButton.setAttribute("aria-label", `Current project: ${title}. Change`);
+  setProject(c ? projectOf(c.scope) : null);
+  refreshHome();
+}
+
+function selectScope(id: string): void {
+  scopeId = id;
+  writeScope(storage(), id);
+  applyScope();
+}
+
+setHome(() => {
+  const c = current();
+  const title = c ? scopeTitle(c.scope) : titleFromId(scopeId);
+  return homeView(doc, title, c && factory ? homeSummary(c.scope, c.list, factory.inbox) : null) as unknown as Node;
+});
+
+/** Each inbox read's turn: an answer older than the one kept is dropped, so the counts never go backwards. */
+let factorySeq = 0;
+let factoryKept = 0;
+
+/** Keeps the answers for the header, the home and the picker (unless a newer read's answer is already kept). */
+function haveFactory(seq: number, inbox: Inbox, products: Product[] | null | undefined): void {
+  if (seq < factoryKept) return;
+  factoryKept = seq;
+  factory = { inbox, products: products === undefined ? (factory?.products ?? null) : products };
+  setBadge(needsCount(inbox));
+  badgeAt = Date.now();
+  applyScope();
+}
+
 let badgeRunning = false;
-/** Reads the inbox for the count: on start, when the app comes back to the front (at most once a minute) and on a push. */
+/**
+ * Reads the inbox (and, every 10 minutes, the products) for the count and the current project: on start, when the app
+ * comes back to the front (at most once a minute) and on a push.
+ */
 async function refreshBadge(force = false): Promise<void> {
   if (badgeRunning || (!force && Date.now() - badgeAt < 60_000)) return;
   badgeRunning = true;
   try {
-    const r = await callTool("inbox", { structured: true });
+    const wantProducts = !factory?.products || Date.now() - productsAt > PRODUCTS_TTL;
+    const seq = ++factorySeq;
+    const [r, p] = await Promise.all([callTool("inbox", { structured: true }), wantProducts ? callTool("products", { structured: true }) : Promise.resolve(null)]);
     badgeAt = Date.now();
     if (!r.ok) return setBadge(null);
     const model = r.isError ? null : parseInbox(r.structured);
-    if (model) setBadge(needsCount(model));
+    const products = p && p.ok && !p.isError ? parseProducts(p.structured) : undefined;
+    if (products) productsAt = Date.now();
+    if (model) haveFactory(seq, model, products ?? undefined);
   } finally {
     badgeRunning = false;
   }
+}
+
+/** The picker: All products, then each project or product with how many things in it need the owner. */
+async function openPicker(): Promise<void> {
+  if (!factory) {
+    openSheet(sheetBody("Projects", el("p", "muted", "Loading…")));
+    await refreshBadge(true);
+    if (!sheet.open) return;
+  }
+  const c = current();
+  if (!c) {
+    openSheet(sheetBody("Projects", el("p", "muted", "Couldn't read your products. Try again in a moment."), sheetButtons(button("Close", () => sheet.dismiss(), "btn quiet"))));
+    return;
+  }
+  const ul = el("ul", "list picker");
+  for (const s of c.list) {
+    const li = el("li", "picker-item");
+    const b = el("button", "picker-row");
+    b.type = "button";
+    const on = s.id === c.scope.id;
+    if (on) b.setAttribute("aria-current", "true");
+    const name = el("span", "picker-name");
+    name.append(el("span", "picker-title", scopeTitle(s)));
+    // A project's repos, under its name: a project groups several.
+    if (s.repos && s.repos.size > 1) name.append(el("span", "picker-repos", [...s.repos].map((r) => r.slice(r.indexOf("/") + 1)).sort().join(", ")));
+    b.append(name);
+    if (s.needs > 0) b.append(el("span", "picker-count", String(s.needs)));
+    b.setAttribute("aria-label", `${scopeTitle(s)}${s.needs > 0 ? `, ${s.needs} ${s.needs === 1 ? "needs" : "need"} you` : ""}`);
+    b.addEventListener("click", () => {
+      sheet.close();
+      selectScope(s.id);
+      // Picking a project starts from its home: the chat showing stays saved in Chats.
+      if (!isBusy() && (currentConversation() || briefSubject())) newChat();
+      go({ screen: "chat" });
+    });
+    li.append(b);
+    ul.append(li);
+  }
+  openSheet(sheetBody("Projects", ul));
 }
 
 // ---- navigation ------------------------------------------------------------------------------------------------------
@@ -228,28 +338,18 @@ function go(r: Route): void {
 
 const openItem = (repo: string, number: number) => go({ screen: "item", repo, number });
 
-/** The last product or project picked in the switcher, on this device only. Read back only if it's still a scope. */
-const SCOPE_KEY = "ghost.scope";
-const savedScope = (): string | null => {
-  try {
-    return localStorage.getItem(SCOPE_KEY);
-  } catch {
-    return null;
-  }
-};
-const saveScope = (id: string): void => {
-  try {
-    localStorage.setItem(SCOPE_KEY, id);
-  } catch {
-    // Private mode or storage off: the switcher still works, it just isn't remembered.
-  }
-};
-
 async function renderInbox(): Promise<void> {
   const mine = ++token;
   loading("Inbox");
   // Products (for the switcher) alongside the inbox; the inbox still shows if they don't come.
+  const seq = ++factorySeq;
   const [r, p] = await Promise.all([callTool("inbox", { structured: true }), callTool("products", { structured: true })]);
+  if (mine === token && r.ok && !r.isError) {
+    const fresh = parseInbox(r.structured);
+    const products = p.ok && !p.isError ? parseProducts(p.structured) : null;
+    if (products) productsAt = Date.now();
+    if (fresh) haveFactory(seq, fresh, products ?? undefined);
+  }
   if (mine !== token) return;
   if (!r.ok) return renderProblem("Inbox", r, () => void renderInbox());
   const model = r.isError ? null : parseInbox(r.structured);
@@ -259,15 +359,14 @@ async function renderInbox(): Promise<void> {
     markLive();
     return;
   }
-  setBadge(needsCount(model));
-  badgeAt = Date.now();
-  const list = scopes(model, p.ok && !p.isError ? parseProducts(p.structured) : null);
+  const list = scopes(model, factory?.products ?? null);
   const holder = el("div");
+  // Opens on the current project, with All one tap away; picking here picks the current project too.
   const draw = (id: string | null) => {
-    const view = inboxView(doc, model, { open: openItem, select: (next) => (saveScope(next), draw(next)) }, { scopes: list, selected: pickScope(list, id) });
+    const view = inboxView(doc, model, { open: openItem, select: (next) => (selectScope(next), draw(next)) }, { scopes: list, selected: pickScope(list, id) });
     holder.replaceChildren(view as unknown as Node);
   };
-  draw(savedScope());
+  draw(scopeId);
   show("Inbox", false, holder);
   markLive();
 }
@@ -398,7 +497,8 @@ function relativeTime(ms: number, now = Date.now()): string {
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function historyRow(c: ConversationSummary, list: HTMLElement): HTMLLIElement {
+/** One saved chat; `project`, when the list mixes projects, names the one it's about. */
+function historyRow(c: ConversationSummary, list: HTMLElement, project: string | null): HTMLLIElement {
   const li = el("li", "history-item");
   if (c.id === currentConversation()) li.classList.add("current");
   const open = el("button", "history-open");
@@ -407,6 +507,7 @@ function historyRow(c: ConversationSummary, list: HTMLElement): HTMLLIElement {
   top.append(el("span", "history-title", c.title), el("span", "history-time", relativeTime(c.updatedAt)));
   open.append(top);
   if (c.preview) open.append(el("span", "history-preview", c.preview));
+  if (project) open.append(el("span", "history-project", project));
   if (c.id === currentConversation()) open.setAttribute("aria-current", "true");
   open.addEventListener("click", () => {
     open.disabled = true;
@@ -464,7 +565,7 @@ function say(list: HTMLElement, text: string): void {
   if (live) live.textContent = text;
 }
 
-async function renderChats(): Promise<void> {
+async function renderChats(all = false): Promise<void> {
   const mine = ++token;
   const fresh = button("New chat", () => {
     newChat();
@@ -483,15 +584,27 @@ async function renderChats(): Promise<void> {
     p.append(el("p", "lead", r === "offline" ? "You're offline." : r === "access_expired" ? "Your Cloudflare Access session has ended." : "Couldn't load your chats."), button("Try again", () => void renderChats()));
     return show("Chats", false, fresh, p);
   }
+  // The current project's conversations, with every chat one tap away; "All products" lists them all.
+  const cur = current();
+  const picked = cur && cur.scope.repos ? cur.scope : null;
+  const filtered = picked && !all;
+  const shown = filtered ? r.filter((c) => inScope(c, picked)) : r;
   if (r.length === 0) list.append(el("p", "empty", "No saved chats yet. Each conversation is kept here."));
-  for (const s of historySections(r)) {
+  else if (shown.length === 0) list.append(el("p", "empty", `No chats about ${picked!.label} yet.`));
+  for (const s of historySections(shown)) {
     const sec = el("section", "history-section");
     const ul = el("ul", "list history-list");
     sec.append(el("h3", "group-title", s.title), ul);
-    for (const c of s.items) ul.append(historyRow(c, list));
+    for (const c of s.items) ul.append(historyRow(c, list, filtered ? null : conversationProject(c, cur?.list ?? [])));
     list.append(sec);
   }
-  show("Chats", false, fresh, live, list);
+  const parts: Child[] = [fresh];
+  if (picked && r.length > 0) {
+    const row = el("p", "history-scope");
+    row.append(el("span", undefined, filtered ? `About ${picked.label}` : "Every project"), button(filtered ? "Show all" : `Only ${picked.label}`, () => void renderChats(!filtered), "link-button"));
+    parts.push(row);
+  }
+  show("Chats", false, ...parts, live, list);
 }
 
 // ---- actions --------------------------------------------------------------------------------------------------------
@@ -936,6 +1049,8 @@ function registerServiceWorker(): void {
 function wireHeader(): void {
   onSubjectDetails((repo, number) => go({ screen: "details", repo, number }));
   inboxButton.addEventListener("click", () => go({ screen: "inbox" }));
+  pickerButton.addEventListener("click", () => void openPicker());
+  applyScope();
   (document.getElementById("open-chats") as HTMLButtonElement).addEventListener("click", () => go({ screen: "chats" }));
   (document.getElementById("open-settings") as HTMLButtonElement).addEventListener("click", () => go({ screen: "notifications" }));
   newButton.addEventListener("click", () => {
@@ -944,6 +1059,8 @@ function wireHeader(): void {
   });
   onBusy((b) => {
     newButton.disabled = b;
+    // Not while Ghost answers: the header would name another project than the conversation on screen.
+    pickerButton.disabled = b;
   });
 }
 

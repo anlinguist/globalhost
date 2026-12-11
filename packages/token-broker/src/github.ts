@@ -55,7 +55,8 @@ export function withinPermissions(granted: Record<string, string>, wanted: Permi
 export interface MintOptions {
   appId: string;
   privateKey: string;
-  repository: Repository;
+  /** The repository the token is for: the caller's own, or its job's read-only `target`. */
+  repository: Pick<Repository, "id" | "name">;
   permissions: Permissions;
   fetch?: typeof globalThis.fetch;
   now?: () => number;

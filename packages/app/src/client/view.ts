@@ -5,6 +5,7 @@
 // minimal DOM as render.ts, so the tests run it with a fake that has no HTML sinks.
 import { derive, filterInbox, groupInbox, itemActions, itemSituation, parseShares, type ActionId, type Card, type Chip, type Inbox, type Item, type Scope, type Text } from "./model.js";
 import { renderMarkdown } from "./markdown.js";
+import { statusLine, type HomeSummary } from "./project.js";
 import { safeLink, type MiniDocument, type MiniElement } from "./render.js";
 
 type Tag = Parameters<MiniDocument["createElement"]>[0];
@@ -359,5 +360,30 @@ export function itemView(doc: MiniDocument, item: Item, h: ItemHandlers): MiniEl
 
   const gh = link(doc, `https://github.com/${item.repo}/${isPr ? "pull" : "issues"}/${item.number}`, "Open on GitHub", "link github-link");
   if (gh) root.append(gh);
+  return root;
+}
+
+// ---- the empty chat: the current project's situation ------------------------------------------------------------------
+
+/**
+ * What the empty chat shows (ADR-0030 amendment 2026-12-11): the picked project's name, how many things need the owner
+ * and are in progress, and the week's last merge, all from the inbox answer the app already has. `summary` null (the
+ * inbox hasn't come, or failed): the name and a plain line. The merge's title is shown like an inbox row's. Text only:
+ * nothing here is a link or a button.
+ */
+export function homeView(doc: MiniDocument, title: string, summary: HomeSummary | null, now = Date.now()): MiniElement {
+  const root = make(doc, "div", "home");
+  root.append(make(doc, "h2", "chat-empty-title", title));
+  if (!summary) root.append(make(doc, "p", "chat-empty-note", "Ghost reads the factory's inbox and items. Anything that changes GitHub waits for you to confirm it here."));
+  else {
+    root.append(make(doc, "p", "home-line", statusLine(summary)));
+    const s = summary.lastShipped;
+    if (s) {
+      const p = make(doc, "p", "home-line home-shipped");
+      p.append("Last shipped: ", textInline(doc, s.title, "home-shipped-title", false), ` (${s.where ? `${s.where}, ` : ""}${shortDate(s.at, now)})`);
+      root.append(p);
+    }
+  }
+  // No button: the composer right below says "Message Ghost about <project>" (chat-model.ts composerPlaceholder).
   return root;
 }

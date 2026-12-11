@@ -6,12 +6,12 @@
  *   POST /api/ghost/connect          starts the MCP OAuth flow: {authorizeUrl} + the flow cookie
  *   GET  /api/ghost/oauth/callback   the MCP server's redirect; 303 to /#/chat
  *   POST /api/ghost/disconnect       forgets the grant and revokes it
- *   POST /api/ghost/chat             {conversation?, message} -> text/event-stream of ChatEvents
+ *   POST /api/ghost/chat             {conversation?, message, attachments?, project?} -> text/event-stream of ChatEvents
+ *   GET  /api/ghost/conversations    {conversations: [{id, title, updatedAt, preview, project?}]}, newest first, at most 50
  *   POST /api/ghost/brief            {repo, number} -> text/event-stream: a briefing on one inbox item (cached per state)
  *   POST /api/ghost/confirm          {conversation, action, approve} -> text/event-stream (the turn continues)
  *   POST /api/ghost/memory           {conversation, id, keep} -> {result}
  *   POST /api/ghost/end              {conversation}
- *   GET  /api/ghost/conversations    {conversations: [{id, title, updatedAt, preview}]}, newest first, at most 50
  *   GET  /api/ghost/conversations/:id  {id, title, updatedAt, items}
  *   DELETE /api/ghost/conversations/:id  204 (409 while a turn runs)
  *   POST /api/ghost/attachments      raw body, Content-Type + X-Filename -> {id, name, type, size}
@@ -26,6 +26,7 @@ import type { KeySource } from "@globalhost/access-guard";
 import { ACCESS_HEADER, checkAccess, checkOrigin } from "./access.js";
 import { declaredType, ID_RE, isImage, isText, MAX_ATTACHMENTS_PER_MESSAGE, maxBytesFor, type Attachments } from "./attachments.js";
 import type { GhostConfig } from "./config.js";
+import { ProjectSchema } from "./conversations.js";
 import type { McpGrant } from "./grant.js";
 import type { ChatEvent, Harness } from "./harness.js";
 import type { Logger } from "./log.js";
@@ -48,6 +49,8 @@ const ChatBody = z.strictObject({
   conversation: z.string().regex(/^[A-Za-z0-9_-]{24}$/).optional(),
   message: z.string().min(1).max(8000),
   attachments: z.array(z.string().regex(ID_RE)).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
+  // The project picked in the app (ADR-0030 amendment 2026-12-11). Used only to start a new conversation.
+  project: ProjectSchema.optional(),
 });
 const CONVERSATION_PATH = /^\/api\/ghost\/conversations\/([A-Za-z0-9_-]{24})$/;
 const ATTACHMENT_PATH = /^\/api\/ghost\/attachments\/([A-Za-z0-9_-]{24})$/;
@@ -260,7 +263,7 @@ function routes(d: ServerDeps): (req: IncomingMessage, res: ServerResponse) => P
           const b = ChatBody.safeParse(body);
           if (!b.success) return send(res, 400, { error: "bad_request" });
           const emit = sse(res);
-          await d.harness.chat(b.data.conversation, b.data.message, emit, b.data.attachments ?? []);
+          await d.harness.chat(b.data.conversation, b.data.message, emit, b.data.attachments ?? [], b.data.project);
           return void res.end();
         }
         case "/api/ghost/brief": {

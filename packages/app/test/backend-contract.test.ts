@@ -11,7 +11,9 @@ import { silentLogger } from "../../ghost/src/log.js";
 import { createHandler } from "../../ghost/src/server.js";
 import { endTurn, needs, say, setup, use, type Brain } from "../../ghost/test/fakes.js";
 import { filenameHeader, typeOf } from "../src/client/attachments.js";
-import { confirmExpired, errorAction, FILES_ONLY_MESSAGE, parseAttachment, parseConversation, parseConversationList, pendingConfirmOf, takeFrames, type ChatEvent } from "../src/client/chat-model.js";
+import { projectContext } from "../../ghost/src/harness.js";
+import { inScope } from "../src/client/project.js";
+import { chatBody, confirmExpired, errorAction, FILES_ONLY_MESSAGE, parseAttachment, parseConversation, parseConversationList, pendingConfirmOf, takeFrames, type ChatEvent } from "../src/client/chat-model.js";
 import { APP, makeHarness } from "./helpers.js";
 
 const BACKEND = "https://globalhost-ghost-abc123-uc.a.run.app";
@@ -169,5 +171,27 @@ describe("the app client against the real Ghost backend", () => {
     // No declared length: the proxy asks for one (a browser always sends it for a File).
     const chunked = await h.fetch("/api/ghost/attachments", { method: "POST", headers: { ...page, "content-type": "image/png" }, body: PNG });
     expect(chunked.status).toBe(411);
+  });
+
+  it("a new chat under a picked project: the project reaches the backend as data, and Chats lists it under that project", async () => {
+    const { s, h, json, events } = await world((input) => (input.kind === "message" ? [say("OK."), endTurn()] : [endTurn()]));
+    const project = { label: "pub-app", repos: ["owner/pub-app"] };
+    const text = "What's left before launch?";
+    const turn = await events(await h.fetch("/api/ghost/chat", json(chatBody(undefined, text, [], project))));
+    const id = (turn.find((e) => e.type === "conversation") as Extract<ChatEvent, { type: "conversation" }>).id;
+    // The model gets the backend's own note in a block of its own, and the owner's words exactly as typed.
+    const sent = s.api.sessions[0]!.inputs[0]!;
+    const blocks = sent.kind === "message" ? sent.blocks!.flatMap((b) => (b.type === "text" ? [b.text] : [])) : [];
+    expect(blocks).toEqual([projectContext({ label: "pub-app", repos: ["owner/pub-app"] }), text]);
+    // The saved owner message is the owner's text only.
+    const saved = parseConversation(await (await h.fetch(`/api/ghost/conversations/${id}`)).json())!;
+    expect(saved.items.find((i) => i.type === "owner")).toMatchObject({ text });
+    // An older chat with no project, then the list as the client reads it.
+    await events(await h.fetch("/api/ghost/chat", json(chatBody(undefined, "hello", [], null))));
+    const list = parseConversationList(await (await h.fetch("/api/ghost/conversations")).json())!;
+    const pub = { id: "repo:owner/pub-app", label: "pub-app", repos: new Set(["owner/pub-app"]), needs: 0 };
+    const all = { id: "all", label: "All", repos: null, needs: 0 };
+    expect(list.filter((c) => inScope(c, pub)).map((c) => c.id)).toEqual([id]);
+    expect(list.filter((c) => inScope(c, all))).toHaveLength(2);
   });
 });

@@ -7,7 +7,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js";
-import { createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
+import { AUDIT_ONCE_PREFIX, createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, ghostShotBuckets, type GhostPrivateConfig } from "./ghost.js";
@@ -362,9 +362,23 @@ export function createFactory({
         identity: brokerIdentity,
         appKeySecretId: appKey.secretId,
         ...(mergeAppKey ? { mergeAppKeySecretId: mergeAppKey.secretId } : {}),
+        factoryRepoName,
         dependsOn: [appKeyPolicy, ...(mergeAppKeyPolicy ? [mergeAppKeyPolicy] : [])],
       })
     : undefined;
+  // One audit target token per workflow run (ADR-0012 amendment 2026-12-11): the broker creates one object per run
+  // under this prefix, create-only (no read, overwrite or delete), and the bucket's 30-day rule removes it.
+  if (brokerIdentity && config.auditRepos.length > 0) {
+    new gcp.storage.BucketIAMMember("token-broker-audit-runs-create", {
+      bucket: runs.name,
+      role: "roles/storage.objectCreator",
+      member: brokerIdentity.member,
+      condition: {
+        title: "audit-run-records-only",
+        expression: pulumi.interpolate`resource.name.startsWith("projects/_/buckets/${runs.name}/objects/${AUDIT_ONCE_PREFIX}")`,
+      },
+    });
+  }
 
   // ── Budget → Pub/Sub → budget-pause function ───────────────────────────────────────────────────
   const budgetTopic = new gcp.pubsub.Topic(

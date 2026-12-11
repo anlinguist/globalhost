@@ -143,6 +143,13 @@ html.chat-mode main.screen {
   margin: 10px 0 0; font-family: var(--display); font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.015em;
 }
 .chat-empty-note { margin: 0; max-width: 36ch; font-size: 15px; line-height: 1.45; color: var(--muted); }
+/* The current project's situation: its name, then plain lines. */
+.home { display: grid; gap: 6px; justify-items: start; min-width: 0; max-width: 100%; }
+.home .chat-empty-title { overflow-wrap: anywhere; }
+.home-line { margin: 0; font-size: 16px; line-height: 1.45; color: var(--muted); }
+.home-line:first-of-type { color: var(--text); }
+.home-shipped-title { color: var(--text); }
+.home-shipped-title .from { margin-right: 4px; }
 
 /* ---- the composer, docked above the keyboard and the home indicator ---- */
 .chat-dock { position: relative; flex: none; padding: 6px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--ground); }

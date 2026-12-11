@@ -87,6 +87,27 @@ button, input, textarea { font: inherit; color: inherit; }
 .mark-paper { display: none !important; }
 @media (prefers-color-scheme: dark) { .mark-ink { display: none !important; } .mark-paper { display: block !important; } }
 .wordmark { font-family: var(--display); font-weight: 600; font-size: 21px; letter-spacing: -0.01em; line-height: 1; }
+/* The header title is the current project's picker: the mark, the project's name in the display serif, a small caret. */
+.scope-picker {
+  min-width: 0; padding: 0 8px 0 2px; border: 0; border-radius: 12px; background: none; color: var(--text); cursor: pointer;
+}
+.scope-picker:active { background: var(--press); }
+.scope-picker .wordmark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-bottom: 2px; }
+.scope-caret { flex: none; margin-left: -3px; color: var(--muted); }
+
+/* The picker sheet: one row per scope, its needs-you count a plain number at the end; the current one on sunk. */
+.picker-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 9px 16px; margin: 0;
+  border: 0; background: none; text-align: left; cursor: pointer; color: var(--text);
+}
+.picker-item + .picker-item .picker-row { border-top: 0.5px solid var(--line); }
+.picker-row:active { background: var(--press); }
+.picker-row[aria-current="true"] { background: var(--sunk); }
+.picker-name { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.picker-title { font-size: 17px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-row[aria-current="true"] .picker-title { font-weight: 650; }
+.picker-repos { font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-count { flex: none; font-size: 15px; font-weight: 600; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 
 /* The connection line under the header: empty (and gone) while all is well. */
 .status-line {
@@ -367,6 +388,10 @@ dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 .history-delete:active { color: var(--warn); background: var(--press); }
 .history-confirm { flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; }
 .history-ask { flex: 1; font-weight: 600; }
+/* Which project's chats are listed, and the way to the others. */
+.history-scope { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 4px; font-size: 15px; color: var(--muted); }
+.history-scope .link-button { min-height: 40px; font-size: 15px; }
+.history-project { font-size: 13px; color: var(--muted); }
 
 /* ---- loading: one quiet line ---- */
 .loading { margin: 8px 4px 0; color: var(--muted); }
