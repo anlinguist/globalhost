@@ -14,6 +14,9 @@ config:
     - name: anlinguist/numu-know
       id: "338675328"
       defaultBranch: main
+    - name: anlinguist/garmin-mcp
+      id: "1398507284"
+      defaultBranch: main
   # This repo: only its main-branch .github/workflows/access-guard-image.yml may publish images.
   globalhost-factory:factoryRepoName: anlinguist/globalhost
   globalhost-factory:factoryRepoId: "1437394155"
@@ -60,6 +63,9 @@ config:
   globalhost-factory:reviewRepos:
     - name: anlinguist/numu-know
       id: "338675328"
+      defaultBranch: main
+    - name: anlinguist/garmin-mcp
+      id: "1398507284"
       defaultBranch: main
   # Product repos whose default-branch globalhost-ship.yml `merge` job, in environment `globalhost-merge`, gets a
   # globalhost-merge App token from the broker (P2-04, ADR-0025). Public repos only: their ruleset enforces the check.
@@ -111,7 +117,7 @@ config:
   globalhost-factory:removeDirectAppKeyAccess: "true"
   globalhost-factory:ghost:
     enabled: "on"
-    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:c287613cd548e1cbde733b13b31f9957a2bc1d11a7605a2833c9162142da0bfe
+    image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:9b88c1eee7d1fa51f841c63e64bdeb7047b134514ca98c6af00b5c1cb27d712b
   globalhost-factory:ghostPrivate:
     secure: v1:myzI/9njHUgHbUMB:OnBwUG/iOxwq0cxIvGkq9kkvzGSYDfnH9+AdOXhWXCKYV/e+SKS24fIrssYO2LhY66mCBfbzY1riVm5a/ETJnq1xrjtgHcizBjnm0pVzVMDCwF+XOsQsTyUkdogfDhBX3hkqFy7OwLfugOrGOrwqldy/WIWnzKlLRlw+ISW2fctODestbemRfpP/1TeLIx7y+kHU1NyU5Na5CCN4gvpjnBVVYR/CUKNHxFZi5GrPxtKiXBkgGUwfdaeOX4Zjge07OxOT/A/k2WcMiGE12HuI0CP7fehQv10sKlfXs4LbGpMtGcnnXzSz5uyGP3s9SOThb0cj3zXUgjGpkA8B+CDSUcAQb8Isst6LYkAK68omL5vKPqBeq7YKdPuGvA2odHjkAycVKwYRTEntKahDBdhFcJ81etcPtNlwE+NfCrwX
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
