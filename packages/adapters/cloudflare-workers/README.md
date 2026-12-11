@@ -9,15 +9,65 @@ release:
       worker: example-site                         # the script name in the Wrangler configuration
       healthUrl: https://example.com/api/health    # 200 {"commit":"<40-hex sha>"}, nothing else
       wranglerConfig: wrangler.jsonc               # default; relative to the part's path
+      assets: dist/public                          # the built static assets, if the Worker has any
+      build: { scripts: [build] }                  # npm scripts the build job runs (default), nodeVersion 24
+      deploySecret: projects/globalhost-factory/secrets/example-worker-deploy   # from the stack output
 ```
 
-What exists today (stage 1): config validation, the release execution set (the release workflow and every Wrangler
-configuration file name in the configured file's directory), and the release observer's check, which polls `healthUrl`
-for up to 5 minutes and uses no Cloudflare or GCP identity. The Worker must report the commit it was deployed from,
-from a variable the deploy sets; the check trusts the Worker's code to report that variable honestly, as it does a VM's.
-
 `healthUrl` must be a public DNS name (lowercase, no port, no IP address). `wranglerConfig` must be a tracked file at
-most two directories below the part, never under `dist`, `build`, `out` or `node_modules`.
+most two directories below the part, never under `dist`, `build`, `out` or `node_modules`; the release workflow reads
+`wrangler.jsonc` or `wrangler.json`, not `wrangler.toml`.
 
-What doesn't exist yet: the release workflow that deploys the Worker (stage 2) and previews (stage 3). Until stage 2 the
-adapter declares no release-safety guarantees, so `autonomy: L3` is refused.
+| File | What it is |
+|---|---|
+| `src/config.ts` | the config schema; every value is a closed character set, since it ends up in a workflow file |
+| `src/index.ts` | the adapter: release execution set, release safety, the observer's health check |
+| `src/render.ts` | renders `.github/workflows/globalhost-release.yml` for a product |
+| `src/deploy.ts` | the deploy job (`globalhost dispatch worker-release-deploy`) |
+| `templates/cloudflare-workers/` | the workflow rendered for a sample product; a test keeps it identical to `render.ts`, and CI lints it |
+
+## The release workflow
+
+On a push to the default branch: `verify` (the commit is an owner's PR merge), `build`, `deploy`, `observe`.
+
+- **build** has no identity and no secrets. It runs `npm ci`, the configured npm scripts, and the product's own
+  Wrangler as a dry run (`wrangler deploy --dry-run --outdir`), which writes one bundled module. Wrangler must be a
+  devDependency of the product. The bundle and the assets directory are uploaded as the artifact.
+- **deploy** runs in the `release` environment as `<product>-worker-release` and runs no product code. It checks out
+  only the Wrangler configuration, reads the deploy token from Secret Manager, and then:
+  1. refuses a build output that holds anything but `worker/index.js` and `assets/`, or a symlink, a Wrangler
+     configuration, `.wrangler`, `.env*` or `.dev.vars*` anywhere in it;
+  2. rebuilds the Wrangler configuration from an allowlist of keys (`ALLOWED_CONFIG_KEYS`), setting `main`,
+     `assets.directory` and `no_bundle` itself. A `build` command, `env`, `alias`, `define`, `rules` or any other key
+     outside the list refuses the release. Add a key to the list when a product needs it and it names no file or command;
+  3. refuses a commit that GitHub's compare API doesn't report as ahead of the one the Worker reports;
+  4. uploads a version with the factory's pinned Wrangler (`packages/wrangler-pin`, installed without install
+     scripts), passing the commit as the `GLOBALHOST_RELEASE_COMMIT` variable, and deploys it at 100%;
+  5. waits up to 3 minutes for `healthUrl` to report the commit. If it doesn't, the version that served before is
+     deployed again and the job fails.
+- **observe** reports on the PR and closes the issue only when the Worker reports the commit.
+
+The Worker must serve the health contract (ADR-0022 §10): `GET /api/health` → `200 {"commit":"<sha>"}` from that
+variable. The check trusts the Worker's code to report it honestly, as it does a VM's.
+
+One deploy switches all traffic, so there is no staged rollout and `autonomy: L3` is refused (ADR-0033).
+
+## The token
+
+An account API token with "Individual Workers Editor" on the one Worker, created by the owner in the dashboard and
+stored in Secret Manager by the owner's Pulumi (`workerReleases`, `infra/factory/README.md`); only the deploy job's
+identity reads it.
+Checked live (ADR-0035 decision 3): it can upload and deploy versions of that Worker and change its settings and
+secrets; it is refused on every other Worker, on custom domains, KV and API tokens. So a release can't change routes or
+custom domains: the owner applies those with their own `wrangler deploy`, once, and again whenever they change.
+
+## Owner setup
+
+1. Deploy the Worker once by hand (`wrangler deploy`), so it exists with its routes and secrets.
+2. Create the Worker-scoped token, set it as `workerDeployTokens.<product>`, add the product to `workerReleases` in
+   `infra/factory/Pulumi.prod.yaml` and `pulumi up` (`infra/factory/README.md`).
+3. In the product repo: set the variables `GLOBALHOST_WORKER_RELEASE_WIF_PROVIDER` and `GLOBALHOST_WORKER_RELEASE_SA`
+   from the stack output, and `GLOBALHOST_APP_SLUG`. Create the `release` environment, limited to the default branch.
+4. Put `deploySecret` in `factory.yaml`, render the workflow (`renderReleaseWorkflow`) and merge it.
+
+Previews are stage 3 and don't exist yet.

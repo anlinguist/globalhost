@@ -44,6 +44,7 @@ const config = parseFactoryConfig({
   releaseObservers: cfg.getObject("releaseObservers") ?? [],
   vmReleases: cfg.getObject("vmReleases") ?? [],
   cloudRunReleases: cfg.getObject("cloudRunReleases") ?? [],
+  workerReleases: cfg.getObject("workerReleases") ?? [],
   reviewRepos: cfg.getObject("reviewRepos") ?? [],
   ...(cfg.get("reviewEnvironment") ? { reviewEnvironment: cfg.get("reviewEnvironment") } : {}),
   mergeRepos: cfg.getObject("mergeRepos") ?? [],
@@ -67,6 +68,7 @@ const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => Clou
 // Seat cleanup (ADR-0026 §9): emails and the seat token stay secret. The token is created and set by the owner.
 const previewSeatKeepEmails = cfg.getSecretObject<unknown>("previewSeatKeepEmails")?.apply((v) => SeatKeepEmailsSchema.parse(v));
 const previewSeatToken = cfg.getSecret("previewSeatToken");
+const workerDeployTokens = cfg.getSecretObject<Record<string, string>>("workerDeployTokens");
 // G.Host (ADR-0024): private repo names and the Anthropic federation IDs stay out of the public repo.
 const ghostPrivate = cfg.getSecretObject<unknown>("ghostPrivate")?.apply((v) => GhostPrivateConfigSchema.parse(v));
 
@@ -79,6 +81,7 @@ const out = createFactory({
   ...(cloudflare ? { cloudflare } : {}),
   ...(previewSeatKeepEmails ? { previewSeatKeepEmails } : {}),
   ...(previewSeatToken ? { previewSeatToken } : {}),
+  ...(workerDeployTokens ? { workerDeployTokens } : {}),
   ...(ghostPrivate ? { ghostPrivate } : {}),
 });
 
@@ -99,6 +102,8 @@ export const releaseObservers = out.releaseObservers;
 /** Per product: the publisher's WIF provider and service account (repo variables), the bucket, the key version and the public key to install on the VM. */
 export const vmReleases = out.vmReleases;
 export const cloudRunReleases = out.cloudRunReleases;
+/** Per product: the deploy job's WIF provider and service account (repo variables) and the secret's name (`deploySecret` in factory.yaml). */
+export const workerReleases = out.workerReleases;
 export const reviewServiceAccount = out.reviewServiceAccount;
 export const reviewWorkloadIdentityProvider = out.reviewWorkloadIdentityProvider;
 export const nightlyServiceAccount = out.nightlyServiceAccount;

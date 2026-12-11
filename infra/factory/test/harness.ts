@@ -1,7 +1,7 @@
 // Runs createFactory against Pulumi mocks for one config and returns what it registered. Each test file that uses
 // it gets its own module instance (vitest isolates files), so mocks set here don't leak into factory.test.ts.
 import * as pulumi from "@pulumi/pulumi";
-import { parseFactoryConfig, type FactoryConfigInput } from "../src/config.js";
+import { parseFactoryConfig, type CloudflareConfig, type FactoryConfigInput } from "../src/config.js";
 import { createFactory } from "../src/factory.js";
 
 export interface Registered {
@@ -79,7 +79,10 @@ pulumi.runtime.setMocks(
   false,
 );
 
-export async function runFactory(patch: Partial<FactoryConfigInput> = {}): Promise<{ resources: Registered[]; outputs: Record<string, unknown> }> {
+export async function runFactory(
+  patch: Partial<FactoryConfigInput> = {},
+  extra: { cloudflare?: CloudflareConfig; workerDeployTokens?: Record<string, string> } = {},
+): Promise<{ resources: Registered[]; outputs: Record<string, unknown> }> {
   resources = [];
   const config = parseFactoryConfig({ ...BASE, ...patch });
   const out = createFactory({
@@ -88,6 +91,8 @@ export async function runFactory(patch: Partial<FactoryConfigInput> = {}): Promi
     budgetPauseSource: { archive: new pulumi.asset.AssetArchive({ "index.js": new pulumi.asset.StringAsset("export {};") }), hash: "test" },
     factoryRepoName: "anlinguist/globalhost",
     routerScript: "export default {};",
+    ...(extra.cloudflare ? { cloudflare: pulumi.secret(extra.cloudflare) } : {}),
+    ...(extra.workerDeployTokens ? { workerDeployTokens: pulumi.secret(extra.workerDeployTokens) } : {}),
   });
   const outputs = await new Promise<Record<string, unknown>>((resolve) =>
     pulumi.all(out as unknown as Record<string, pulumi.Input<unknown>>).apply((v) => resolve(v as Record<string, unknown>)),

@@ -1,0 +1,9 @@
+{
+  "name": "@globalhost/wrangler-pin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pins the Wrangler the cloudflare-workers release job runs (ADR-0035). Nothing imports it; the deploy step installs it by itself.",
+  "dependencies": {
+    "wrangler": "4.162.0"
+  }
+}
