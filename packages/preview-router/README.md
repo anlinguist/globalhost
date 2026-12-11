@@ -44,6 +44,8 @@ The Worker route `*.globalhost.ai/*` catches every host, and the Worker 404s any
 
 The previews' Access application covers `*.globalhost.ai`, so a non-preview host also needs its own, more specific Access application. `mcp.globalhost.ai` has one with a bypass policy, because the MCP server authenticates callers itself (`infra/factory/src/previews.ts`). `ship.globalhost.ai` is a DNS-only CNAME to GitHub Pages, so neither Access nor this Worker sees it.
 
+The public landing page (`packages/site`) is on the apex, which neither this Worker's route nor the previews' Access application matches (`*.globalhost.ai` doesn't include `globalhost.ai`). `www.globalhost.ai` does match both, so the site Worker takes it with the route `www.globalhost.ai/*` and a bypass Access application (Pulumi flag `site`, `infra/factory/src/site.ts`), and only redirects it to the apex.
+
 `app.globalhost.ai` gets its own Cloudflare Access application, with a separate AUD (`ghostApp`, `infra/factory/src/ghost-app.ts`, ADR-0030), and its Worker's route `app.globalhost.ai/*` (`packages/app/wrangler.jsonc`). A preview-application JWT travels to Cloud Run next to untrusted code, so it must never be accepted by anything else: a separate AUD means a replayed preview JWT fails there.
 
 ## The service map

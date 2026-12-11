@@ -1,0 +1,8 @@
+# globalhost.ai is a public page, written to be read, quoted and indexed. Search crawlers, answer engines and AI
+# agents are all welcome.
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+Disallow: /api/
+
+Sitemap: https://globalhost.ai/sitemap.xml

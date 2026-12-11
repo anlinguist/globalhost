@@ -353,6 +353,19 @@ importers:
 
   packages/sanitize: {}
 
+  packages/site:
+    dependencies:
+      '@globalhost/sanitize':
+        specifier: workspace:*
+        version: link:../sanitize
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@resvg/resvg-wasm':
+        specifier: 2.6.2
+        version: 2.6.2
+
   packages/token-broker:
     dependencies:
       zod:
