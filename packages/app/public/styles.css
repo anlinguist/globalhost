@@ -228,7 +228,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .share-meta > * + *::before { content: "·"; margin-right: 6px; color: var(--faint); }
 .share-hosts { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .shares .note { margin-top: 8px; }
-.shares .empty { margin: 0; padding: 0; background: none; color: var(--muted); font-size: 15px; }
+.shares .empty { margin: 0; padding: 0; color: var(--muted); font-size: 15px; }
 .github-link { display: inline-flex; align-items: center; min-height: 44px; }
 .link-button {
   display: flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer;
@@ -335,7 +335,8 @@ dialog.sheet, dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
 .sheet-back:focus-visible, .sheet-done:focus-visible { border-radius: 10px; outline-offset: 0; }
 .panel-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; }
 .panel-frame { grid-template-columns: minmax(0, 1fr); }
-.panel-body > .panel + .group-title, .panel-body > .group-title:first-child { margin-top: 8px; }
+.panel-body > .group-title:first-child { margin-top: 8px; }
+.panel-body > .panel + .group-title { margin-top: 24px; }
 .sheet-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; margin-top: 4px; }
 @keyframes rise { from { transform: translateY(100%); } to { transform: none; } }
 
