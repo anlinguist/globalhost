@@ -37,6 +37,10 @@ describe("audit-skill check", () => {
     expect(check("cross-unit", ["--report", `${out}/report/findings.json`, "--plan", `${out}/plan/plan.json`, "--out", `${out}/cross-unit`, "--repo", ".", "--history"], co, paths)).toBeTruthy();
     expect(check("final-report", ["--out", out], co, paths)).toBeTruthy();
     expect(check("advise", ["--repo", co], co, paths)).toBe("advise.cjs");
+    // The workflow's own exclusions: the vendored skill copy, and the threat model it picks (or none).
+    expect(check("advise", ["--repo", co, "--exclude", "skills/security-audit"], co, paths)).toBe("advise.cjs");
+    expect(check("plan-units", ["--repo", co, "--exclude", "skills/security-audit", "--threat-model", "docs/THREAT-MODEL.md", "--out", `${out}/plan`], co, paths)).toBeTruthy();
+    expect(check("plan-units", ["--repo", co, "--exclude", "skills/security-audit", "--no-threat-model", "--out", `${out}/plan`], co, paths)).toBeTruthy();
   });
 
   it("refuses scripts that start agents, use the network, or write anywhere", () => {
@@ -60,6 +64,7 @@ describe("audit-skill check", () => {
     expect(() => check("plan-units", ["--out", `${out}/p`, "--threat-model", "../../../../../etc/passwd"], co, paths)).toThrow(/outside the read roots/);
     expect(() => check("cross-unit", ["--org-context", "link-out/passwd"], co, paths)).toThrow(/outside the read roots/);
     expect(() => check("cross-unit", ["--context", `${base}/home`], co, paths)).toThrow(/outside the read roots/);
+    expect(() => check("plan-units", ["--exclude", "../../..", "--out", `${out}/p`], co, paths)).toThrow(/outside the read roots/);
     expect(() => check("final-report", ["--out", out], "/", paths)).toThrow(/run it from the checkout/);
     // Relative paths: the wrapper and the scripts must resolve them against the same directory (the checkout).
     mkdirSync(`${out}/x/y`, { recursive: true });
