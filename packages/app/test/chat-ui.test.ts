@@ -272,6 +272,30 @@ describe("the screen's source", () => {
     expect(src).toMatch(/if \(kind && link && live\) append\(handoffCard/);
     // "Plan it" under a filed idea is offered in saved history too: it can't go stale, the owner confirms on the sheet.
     expect(src).toMatch(/const filed = !e\.isError && e\.name === "file_idea" \? filedIssueOf\(e\.text\) : null;/);
+    expect(src).toMatch(/if \(filed\) append\(filedCard\(filed, live\), false\);/);
+  });
+
+  it("follows a plan only while its card is on screen and the page is in the foreground; a write only on the owner's confirm", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("../src/client/chat.ts", import.meta.url), "utf8");
+    const follow = src.slice(src.indexOf("function followPlan"), src.indexOf("function filedCard"));
+    expect(follow).toMatch(/alive: \(\) => box\.isConnected,/);
+    expect(follow).toMatch(/visible: \(\) => document\.visibilityState === "visible",/);
+    // A newer watch for the same issue replaces the older one.
+    expect(follow).toMatch(/planWatches\.get\(key\)\?\.stop\(\);/);
+    const card = src.slice(src.indexOf("function filedCard"), src.indexOf("const conversationListeners"));
+    // Saved history: one read, dropped if the card is gone or the owner already asked from it.
+    expect(card).toMatch(/if \(!live && planHooks\)/);
+    expect(card).toMatch(/if \(!box\.isConnected \|\| box\.className !== "chat-filed"\) return;/);
+    // The status follows only the app's own confirmed write (onOk), never a read alone.
+    expect(card).toMatch(/planHooks\?\.run\("plan", issue\.repo, issue\.number, \(\) => followPlan\(box, issue, "plan"\)\)/);
+    // A settled answer from earlier in the session is shown without another read; a watch leaves the map when it ends.
+    expect(card.indexOf("planSettled.get(issueKey(issue))")).toBeLessThan(card.indexOf("planHooks.read("));
+    expect(card).toMatch(/if \(known\) showPlanStatus\(box, issue, known\);\s*else if \(!live && planHooks\)/);
+    expect(follow).toMatch(/onStop: \(\) => \{\s*if \(planWatches\.get\(key\) === watch\) planWatches\.delete\(key\);/);
+    expect(follow).toMatch(/planSettled\.delete\(key\);/);
+    const app = await readFile(new URL("../src/client/app.ts", import.meta.url), "utf8");
+    expect(app).toMatch(/if \(r\.ok && !r\.isError\) onOk\?\.\(\);/);
   });
 
   it("frees the composer when a confirmation can't be sent, and queues Confirm behind the running stream", async () => {
