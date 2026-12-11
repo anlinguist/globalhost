@@ -129,12 +129,14 @@ describe("the inbox", () => {
     }
   });
 
-  it("marks the bot's titles as the bot's, and the owner's as plain", () => {
+  it("marks someone else's titles, leaves the bot's rows untagged but untrusted, and the owner's plain", () => {
     const root = inboxView(doc, inbox(), { open: () => {} }) as FakeElement;
     const titles = root.all().filter((e) => e.className.startsWith("row-title"));
     expect(titles.map((t) => t.className.includes("t-owner"))).toContain(true);
     const marks = root.all().filter((e) => e.className === "from").map((e) => e.textContent);
-    expect(new Set(marks)).toEqual(new Set(["bot", "not you"]));
+    expect(new Set(marks)).toEqual(new Set(["not you"]));
+    // The bot's titles still render as untrusted text (plain, apart from the owner's), just without the tag.
+    expect(titles.filter((t) => t.className.includes("t-untrusted")).length).toBeGreaterThan(marks.length);
     expect(root.all().filter((e) => e.tag === "h2").map((h) => h.children[0])).toHaveLength(3);
   });
 });

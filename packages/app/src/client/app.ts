@@ -97,9 +97,7 @@ function show(title: string, back: boolean, ...children: Child[]): void {
 }
 
 function loading(title: string, back = false): void {
-  const skeleton = el("div", "skeleton");
-  for (let i = 0; i < 4; i++) skeleton.append(el("div", "skeleton-row"));
-  show(title, back, skeleton);
+  show(title, back, el("p", "loading", "Loading…"));
 }
 
 // ---- connection and errors ------------------------------------------------------------------------------------------
