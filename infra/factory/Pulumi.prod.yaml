@@ -116,6 +116,7 @@ config:
     secure: v1:4Zt4CkbrZN3zEAmq:tXWzgX0KNkhcNbJ4jSpT0BI0SQU9CxlES/Cb+m5l1dDTPfn5udgf3SDIdgy1NJAl9lMYAcCDbVqLKcA5VCEVmgan3lyY
   globalhost-factory:previewSeatCleanup: apply
   globalhost-factory:ghostApp: on
+  globalhost-factory:site: on
   globalhost-factory:bucketPrincipals: per-repo
   globalhost-factory:removeDirectAppKeyAccess: "true"
   globalhost-factory:ghost:
