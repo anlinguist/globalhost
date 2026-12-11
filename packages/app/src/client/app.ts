@@ -679,7 +679,8 @@ const ACTION_TEXT: Record<"plan" | "build" | "rebuild" | "fix_review" | "discard
   discard: (ref) => `Closes ${ref}. It can be reopened on GitHub.`,
 };
 
-function runAction(id: ActionId, repo: string, number: number, isPr: boolean): void {
+/** `onOk`: called once the write succeeded (the plan, build or rebuild was asked for), for a status that follows it. */
+function runAction(id: ActionId, repo: string, number: number, isPr: boolean, onOk?: () => void): void {
   const ref = `${repo}#${number}`;
   const label = ACTION_LABEL[id][isPr ? "pr" : "issue"].replace(/…$/, "");
   switch (id) {
@@ -687,9 +688,9 @@ function runAction(id: ActionId, repo: string, number: number, isPr: boolean): v
     case "build":
     case "fix_review":
     case "discard":
-      return confirmWrite(label, ACTION_TEXT[id](ref), id, { repo, number }, id === "discard" ? "Discard" : label, id === "discard");
+      return confirmWrite(label, ACTION_TEXT[id](ref), id, { repo, number }, id === "discard" ? "Discard" : label, id === "discard", onOk);
     case "rebuild":
-      return confirmWrite(label, ACTION_TEXT.rebuild(ref), "build", { repo, number }, label);
+      return confirmWrite(label, ACTION_TEXT.rebuild(ref), "build", { repo, number }, label, false, onOk);
     case "steer":
       return steerSheet(repo, number, isPr);
     case "ship":
@@ -720,13 +721,16 @@ function openSheet(content: HTMLElement): void {
 }
 
 /** A sheet asking to confirm a write, then showing the tool's answer. */
-function confirmWrite(title: string, detail: string, tool: ToolName, args: Record<string, unknown>, confirmLabel = "Confirm", danger = false): void {
+function confirmWrite(title: string, detail: string, tool: ToolName, args: Record<string, unknown>, confirmLabel = "Confirm", danger = false, onOk?: () => void): void {
   const confirm = button(
     confirmLabel,
     () => {
       confirm.disabled = true;
       confirm.textContent = "Working…";
-      void callTool(tool, args).then((r) => showResult(title, r));
+      void callTool(tool, args).then((r) => {
+        if (r.ok && !r.isError) onOk?.();
+        showResult(title, r);
+      });
     },
     danger ? "btn primary danger" : "btn primary",
   );
@@ -1120,8 +1124,16 @@ function wireHeader(): void {
     newChat();
     go(chatRoute(currentConversation()));
   });
-  // "Plan it" under an idea Ghost filed: the item screen's own plan action and confirm sheet.
-  onPlanIdea((repo, number) => runAction("plan", repo, number, false));
+  // "Plan it" under an idea Ghost filed: the item screen's own plan action and confirm sheet; then the item is read (never
+  // written) for the status line that replaces the buttons (plan-status.ts).
+  onPlanIdea({
+    run: (id, repo, number, onOk) => runAction(id, repo, number, false, onOk),
+    read: async (repo, number) => {
+      const r = await callTool("item", { repo, number, structured: true });
+      const model = r.ok && !r.isError ? parseItem(r.structured) : null;
+      return model && model.repo === repo && model.number === number && model.kind === "issue" ? model : null;
+    },
+  });
   onBusy((b) => {
     newButton.disabled = b;
     // Not while Ghost answers: the header would name another project than the conversation on screen.
