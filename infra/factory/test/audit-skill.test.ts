@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WRAPPER = path.join(ROOT, ".github/scripts/audit-skill.mjs");
@@ -87,28 +88,48 @@ describe("audit-skill check", () => {
 });
 
 describe("audit-skill end to end", () => {
-  // A copy of the wrapper in a fake checkout, with the paths file beside the checkout as the workflow writes it.
+  // The workflow's layout: the wrapper and its paths file in the factory's copy, outside the audited checkout.
   const fake = path.join(base, "e2e/work/repo/repo");
+  const factory = path.join(base, "e2e/temp/factory");
   const fakeOut = path.join(base, "e2e/temp/audit");
   const fakeSkill = path.join(base, "e2e/skill");
   mkdirSync(path.join(fake, ".github/scripts"), { recursive: true });
+  mkdirSync(factory, { recursive: true });
   mkdirSync(path.join(fakeSkill, "unit-review"), { recursive: true });
   mkdirSync(fakeOut, { recursive: true });
-  cpSync(WRAPPER, path.join(fake, ".github/scripts/audit-skill.mjs"));
+  cpSync(WRAPPER, path.join(factory, "audit-skill.mjs"));
   // A stand-in script that reports what it was given and what it can see of the environment.
   writeFileSync(
     path.join(fakeSkill, "unit-review/final-report.cjs"),
     'console.log(JSON.stringify({ args: process.argv.slice(2), token: process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? null, global: process.env.GIT_CONFIG_GLOBAL, tmp: process.env.TMPDIR }));\n',
   );
-  const pathsFile = path.join(base, "e2e/work/repo/security-audit-paths.json");
-  writeFileSync(pathsFile, JSON.stringify({ checkout: fake, out: fakeOut, skill: fakeSkill, read: [fakeSkill] }));
+  const pathsJson = JSON.stringify({ checkout: fake, out: fakeOut, skill: fakeSkill, read: [fakeSkill] });
+  const pathsFile = path.join(factory, "security-audit-paths.json");
+  writeFileSync(pathsFile, pathsJson);
   chmodSync(pathsFile, 0o444);
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, [path.join(fake, ".github/scripts/audit-skill.mjs"), ...args], {
+  // The same wrapper and paths file placed inside the audited checkout (a target could ship its own) and inside the
+  // output directory: both must refuse.
+  for (const dir of [path.join(fake, ".github/scripts"), path.join(fakeOut, "w")]) {
+    mkdirSync(dir, { recursive: true });
+    cpSync(WRAPPER, path.join(dir, "audit-skill.mjs"));
+    writeFileSync(path.join(dir, "security-audit-paths.json"), pathsJson);
+  }
+  const runAt = (wrapper: string, ...args: string[]) =>
+    spawnSync(process.execPath, [wrapper, ...args], {
       cwd: fake,
       encoding: "utf8",
       env: { ...process.env, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "secret-token" },
     });
+  const run = (...args: string[]) => runAt(path.join(factory, "audit-skill.mjs"), ...args);
+
+  it("refuses to run from a copy inside the checkout or the output directory", () => {
+    for (const wrapper of [path.join(fake, ".github/scripts/audit-skill.mjs"), path.join(fakeOut, "w/audit-skill.mjs")]) {
+      const r = runAt(wrapper, "final-report", "--out", fakeOut);
+      expect(r.status).toBe(2);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toMatch(/the wrapper must not run from inside the (checkout|output directory)/);
+    }
+  });
 
   it("runs an allowed step with a clean environment", () => {
     const r = run("final-report", "--out", fakeOut);
@@ -122,5 +143,30 @@ describe("audit-skill end to end", () => {
     expect(r.stdout).toBe("");
     expect(r.stderr).toMatch(/^audit-skill: refused: argument 2 is outside the read roots/);
     expect(readFileSync(pathsFile, "utf8")).toContain(fakeOut);
+  });
+});
+
+describe("security-audit.yml runs the wrapper from the factory's copy", () => {
+  const wf = parse(readFileSync(path.join(ROOT, ".github/workflows/security-audit.yml"), "utf8")) as {
+    jobs: { audit: { steps: { name?: string; run?: string }[] } };
+  };
+  const steps = wf.jobs.audit.steps;
+  const runStep = steps.find((s) => s.name === "Run the audit (output to files only)")!.run!;
+
+  it("names the wrapper under $RUNNER_TEMP/factory, never under the workspace, in the command and the allowlist", () => {
+    expect(runStep).toContain('run="node $RUNNER_TEMP/factory/audit-skill.mjs"');
+    expect(runStep).toContain('"Bash($run:*)"');
+    expect(runStep).not.toMatch(/GITHUB_WORKSPACE\/\.github\/scripts/);
+    expect(runStep).not.toMatch(/node \$GITHUB_WORKSPACE/);
+  });
+
+  it("copies the wrapper and writes its paths file before the workspace is emptied for the target, and locks them", () => {
+    const stage = steps.findIndex((s) => s.run?.includes("audit-skill.mjs") && s.run.includes('find "$GITHUB_WORKSPACE" -mindepth 1 -delete'));
+    const checkoutTarget = steps.findIndex((s) => (s as { with?: { repository?: string } }).with?.repository !== undefined);
+    expect(stage).toBeGreaterThan(-1);
+    expect(stage).toBeLessThan(checkoutTarget);
+    const lock = steps.find((s) => s.name === "Make inputs read-only")!.run!;
+    expect(lock).toContain('paths="$RUNNER_TEMP/factory/security-audit-paths.json"');
+    expect(lock).toMatch(/chmod -R a-w [^\n]*"\$RUNNER_TEMP\/factory"/);
   });
 });

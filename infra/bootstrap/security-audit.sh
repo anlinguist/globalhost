@@ -81,10 +81,15 @@ gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" \
 gcloud storage buckets remove-iam-policy-binding "gs://${BUCKET}" \
   --member="serviceAccount:${AUDITOR}@${PROJECT}.iam.gserviceaccount.com" --role=roles/storage.objectCreator \
   --condition=None >/dev/null 2>&1 || true
-# publisher: write (and overwrite) only the published/latest pointer.
+# publisher: write (and overwrite) only the prior-run pointers: globalhost/published/latest for this repo and
+# globalhost/published/<owner>/<name>/latest for each other audit target (ADR-0012 amendment 2026-12-11).
 gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" \
   --member="serviceAccount:${PUBLISHER}@${PROJECT}.iam.gserviceaccount.com" --role=roles/storage.objectUser \
-  --condition="title=latest-pointer-only,expression=resource.name == \"${OBJ}/globalhost/published/latest\"" >/dev/null
+  --condition="title=latest-pointers-only,expression=resource.name.startsWith(\"${OBJ}/globalhost/published/\") && resource.name.endsWith(\"/latest\")" >/dev/null
+# Drop the single-pointer grant it replaces, if present.
+gcloud storage buckets remove-iam-policy-binding "gs://${BUCKET}" \
+  --member="serviceAccount:${PUBLISHER}@${PROJECT}.iam.gserviceaccount.com" --role=roles/storage.objectUser \
+  --condition="title=latest-pointer-only,expression=resource.name == \"${OBJ}/globalhost/published/latest\"" >/dev/null 2>&1 || true
 # publisher: read reports and the globalhost-ops issues token. Nothing else.
 g secrets add-iam-policy-binding globalhost-ops-issues-token \
   --member="serviceAccount:${PUBLISHER}@${PROJECT}.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null

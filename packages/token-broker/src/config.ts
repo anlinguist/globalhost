@@ -36,6 +36,11 @@ const Permissions = z
   .refine((p) => !FORBIDDEN_PERMISSIONS.some((f) => f in p), `never grant ${FORBIDDEN_PERMISSIONS.join(", ")}`);
 export type Permissions = z.infer<typeof Permissions>;
 
+/** `contents: read` and at most GitHub's implicit `metadata: read`: all a cross-repository token may carry. */
+function readOnlyContents(p: Permissions): boolean {
+  return p.contents === "read" && Object.entries(p).every(([k, v]) => (k === "contents" || k === "metadata") && v === "read");
+}
+
 /** Events that run the default branch's workflow file over PR data: allowed only when a job lists them. */
 export const PR_DATA_EVENTS = ["pull_request_target", "workflow_run"] as const;
 /** A PR's own workflow runs carry `refs/pull/N/merge` and can never pass the `ref` check, so they aren't listable. */
@@ -63,8 +68,15 @@ export const JobSchema = z
      * ADR-0015 §10, ADR-0025), whose key is separate and which only the ship workflow's `merge` job may use.
      */
     app: z.enum(["factory", "merge"]).default("factory"),
+    /**
+     * Mint for this repository instead of the caller's own: the security audit reading a private product repo
+     * (ADR-0012 amendment 2026-12-11). Only `contents: read`, so a job with a target can never write anywhere.
+     */
+    target: z.object({ id: numericId, name: repoName }).strict().optional(),
   })
   .strict()
+  .refine((j) => j.target === undefined || readOnlyContents(j.permissions), "a job with a target gets contents: read only")
+  .refine((j) => j.target === undefined || j.app === "factory", "a job with a target mints with the factory App")
   .refine((j) => j.workflowRef.endsWith(`@${j.ref}`), "workflowRef must be the workflow at `ref`")
   .refine((j) => j.jobWorkflowRef.includes(".github/workflows/"), "jobWorkflowRef must name a workflow file");
 export type Job = z.infer<typeof JobSchema>;
@@ -81,8 +93,14 @@ export const RepositorySchema = z
       .refine((jobs) => new Set(jobs.map((j) => j.name)).size === jobs.length, "duplicate job name"),
   })
   .strict()
-  .refine((r) => r.jobs.every((j) => j.workflowRef.startsWith(`${r.name}/.github/workflows/`)), "workflowRef must be in this repository");
+  .refine((r) => r.jobs.every((j) => j.workflowRef.startsWith(`${r.name}/.github/workflows/`)), "workflowRef must be in this repository")
+  .refine((r) => r.jobs.every((j) => j.target === undefined || j.target.id !== r.id), "a target is another repository");
 export type Repository = z.infer<typeof RepositorySchema>;
+
+/** Whether any job mints for a `target` instead of its own repository. */
+export function usesTargets(c: { repositories: ReadonlyArray<{ jobs: ReadonlyArray<{ target?: unknown }> }> }): boolean {
+  return c.repositories.some((r) => r.jobs.some((j) => j.target !== undefined));
+}
 
 /** Whether any job mints with the merge App. */
 export function usesMergeApp(c: { repositories: ReadonlyArray<{ jobs: ReadonlyArray<{ app?: "factory" | "merge" }> }> }): boolean {
@@ -99,8 +117,20 @@ export const BrokerConfigSchema = z
     repositories: z
       .array(RepositorySchema)
       .refine((rs) => new Set(rs.map((r) => r.id)).size === rs.length, "duplicate repository id"),
+    /**
+     * Where the broker records that a workflow run has had its one `target` token (`gcs-once.ts`): an object per run
+     * (`<prefix><run_id>-<run_attempt>`), created only if absent. Required when any job has a target.
+     */
+    oncePerRun: z
+      .object({
+        bucket: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/),
+        prefix: z.string().regex(/^[a-z0-9-]+(\/[a-z0-9-]+)*\/$/),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
+  .refine((c) => c.oncePerRun !== undefined || !usesTargets(c), "jobs with a target need oncePerRun")
   .refine((c) => c.mergeAppId !== undefined || !usesMergeApp(c), "jobs with app: merge need mergeAppId")
   .refine((c) => c.mergeAppId === undefined || c.mergeAppId !== c.appId, "the merge App must be a separate App");
 export type BrokerConfig = z.infer<typeof BrokerConfigSchema>;

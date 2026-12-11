@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // The only way the security-audit agent runs the vendored skill's scripts (ADR-0012).
 //
-//   node <checkout>/.github/scripts/audit-skill.mjs <step> [args...]
+//   node $RUNNER_TEMP/factory/audit-skill.mjs <step> [args...]
+//
+// The workflow copies this file out of the factory repo, with the paths file beside it, before the audited repo
+// (which may be another repo) is checked out, and makes both read-only.
 //
 // The skill's scripts take their output paths and their --repo from the command line and check neither, and they
 // run git on --repo. Run directly, an agent could write outside the output directory (the Actions file-command
 // files, the step summary, which is public) or point git at a repository it wrote, whose config runs programs.
-// This wrapper is trusted code in the read-only checkout. Before it starts a script it checks that:
+// This wrapper is trusted code in that read-only copy. Before it starts a script it checks that:
 //   - the step is one of STEPS (no run-agents, scan-deps, build-packet or gate: they start agents, use the network,
 //     or write anywhere);
 //   - every argument, read as a path, resolves (symlinks followed) inside the read roots: the checkout, the output
@@ -70,12 +73,24 @@ export function check(step, args, cwd, paths) {
 export const withRepo = (step, args, checkout) =>
   (step === "advise" || step === "plan-units") && !args.includes("--repo") ? [...args, "--repo", checkout] : args;
 
+/**
+ * The wrapper's own directory must not be inside the checkout or any directory the agent can write: the audited
+ * repo could supply its own copy of this file. The workflow copies it out of the factory repo before the target is
+ * checked out.
+ */
+export function checkWrapperHome(here, paths) {
+  const home = realish(here);
+  for (const [name, root] of [["checkout", paths.checkout], ["output directory", paths.out]]) {
+    if (inside(home, realish(root))) throw new Error(`the wrapper must not run from inside the ${name}`);
+  }
+}
+
 function main() {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const checkout = path.resolve(here, "..", "..");
-  const pathsFile = path.join(path.dirname(checkout), "security-audit-paths.json");
+  // The paths file sits beside the wrapper, in the factory's read-only copy (not beside the checkout).
+  const pathsFile = path.join(here, "security-audit-paths.json");
   const paths = JSON.parse(readFileSync(pathsFile, "utf8"));
-  if (realish(paths.checkout) !== realish(checkout)) throw new Error(`${pathsFile} names another checkout`);
+  checkWrapperHome(here, paths);
   const [step, ...args] = process.argv.slice(2);
   const script = path.join(paths.skill, check(step, args, process.cwd(), paths));
   const tmp = path.join(paths.out, "tmp");

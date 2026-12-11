@@ -15,6 +15,9 @@ import { parseBrokerConfig, usesMergeApp, type BrokerConfig, type BrokerConfigIn
 import type { FactoryConfig } from "./config.js";
 import { REVIEW_WORKFLOW } from "./reviews.js";
 
+/** globalhost-runs (factory.ts); repeated here so this module doesn't import the stack. */
+const RUNS_BUCKET = "globalhost-runs";
+
 export const BROKER_SERVICE = "globalhost-token-broker";
 export const BROKER_ACCOUNT_ID = "globalhost-token-broker";
 export const BROKER_MAX_INSTANCES = 2;
@@ -47,6 +50,12 @@ export const REVIEW_PERMISSIONS: Permissions = { issues: "write", pull_requests:
 /** The installed ship workflow's `merge` job (P2-04, ADR-0025), minted with the merge App. */
 export const SHIP_WORKFLOW = ".github/workflows/globalhost-ship.yml";
 export const SHIP_EVENTS = ["pull_request_target", "workflow_run", "workflow_dispatch"] as const;
+/** The factory repo's on-demand security audit (ADR-0012): its `audit` job checks out a private target read-only. */
+export const AUDIT_WORKFLOW = ".github/workflows/security-audit.yml";
+export const AUDIT_ENVIRONMENT = "security-audit";
+export const AUDIT_PERMISSIONS: Permissions = { contents: "read" };
+/** Where the broker records each audit run's one target token (globalhost-runs, 30-day lifecycle). */
+export const AUDIT_ONCE_PREFIX = "token-broker/audit-runs/";
 /**
  * packages/dispatch MERGE_PERMISSIONS: post the merge-policy check, update and merge the PR, remove a stale ship label
  * and say why; read the PR's history, the factory issue, checks and statuses, and (actions read) the workflow run behind
@@ -59,9 +68,10 @@ export const MERGE_PERMISSIONS: Permissions = { contents: "write", pull_requests
  * `dispatchRepos` entry's `dispatch` job, each `reviewRepos` entry's `review` job and, once `tokenBroker.mergeAppId`
  * is set, each `mergeRepos` entry's `merge` job (minted with the merge App), on the repo's default branch, in their own
  * environments. The gate jobs, `unlabel` and the release observer use the run's GITHUB_TOKEN and aren't
- * listed.
+ * listed. Each `auditRepos` entry adds one `audit-<id>` job to the factory repo: its security audit's read token for
+ * that private repo (ADR-0012 amendment 2026-12-11).
  */
-export function brokerAllowlist(config: FactoryConfig, appId: string): BrokerConfig {
+export function brokerAllowlist(config: FactoryConfig, appId: string, factoryRepoName?: string): BrokerConfig {
   const repositories = config.dispatchRepos.map((repo) => {
     const ref = `refs/heads/${repo.defaultBranch}`;
     const at = (file: string) => `${repo.name}/${file}@${ref}`;
@@ -101,9 +111,30 @@ export function brokerAllowlist(config: FactoryConfig, appId: string): BrokerCon
     }
     return { id: repo.id, name: repo.name, ownerId: config.githubOwnerId, jobs };
   });
+  if (config.auditRepos.length > 0) {
+    if (!factoryRepoName) throw new Error("auditRepos needs the factory repo's name");
+    const ref = "refs/heads/main";
+    const wf = `${factoryRepoName}/${AUDIT_WORKFLOW}@${ref}`;
+    repositories.push({
+      id: config.factoryRepoId,
+      name: factoryRepoName,
+      ownerId: config.githubOwnerId,
+      jobs: config.auditRepos.map((target) => ({
+        name: `audit-${target.id}`,
+        workflowRef: wf,
+        jobWorkflowRef: wf,
+        ref,
+        events: ["workflow_dispatch"],
+        environment: AUDIT_ENVIRONMENT,
+        permissions: { ...AUDIT_PERMISSIONS },
+        target: { id: target.id, name: target.name },
+      })),
+    });
+  }
   // The broker's own schema, so a config it would refuse to start with fails at `pulumi preview` instead.
   const mergeAppId = config.tokenBroker?.mergeAppId;
-  return parseBrokerConfig({ appId, ...(mergeAppId ? { mergeAppId } : {}), repositories });
+  const once = config.auditRepos.length > 0 ? { oncePerRun: { bucket: RUNS_BUCKET, prefix: AUDIT_ONCE_PREFIX } } : {};
+  return parseBrokerConfig({ appId, ...(mergeAppId ? { mergeAppId } : {}), ...once, repositories });
 }
 
 export interface BrokerIdentity {
@@ -111,7 +142,7 @@ export interface BrokerIdentity {
   member: pulumi.Output<string>;
 }
 
-/** The broker's runtime identity. Its only grant is on the App key secret (factory.ts, the secret's policy). */
+/** The broker's runtime identity: the App key secret, and with `auditRepos` the audit run records (factory.ts). */
 export function createTokenBrokerIdentity(config: FactoryConfig, afterApis: pulumi.CustomResourceOptions): BrokerIdentity | undefined {
   if (!config.tokenBroker) return undefined;
   const sa = new gcp.serviceaccount.Account(
@@ -133,14 +164,16 @@ export interface BrokerServiceInputs {
   appKeySecretId: pulumi.Input<string>;
   /** The merge App's key secret; mounted only when a job uses the merge App (`mergeRepos`). */
   mergeAppKeySecretId?: pulumi.Input<string>;
+  /** The factory repo (`owner/name`): the audit jobs' workflow refs name it. */
+  factoryRepoName?: string;
   /** The secret's IAM policy: Cloud Run checks the runtime identity can read the secret when it deploys. */
   dependsOn: pulumi.Resource[];
 }
 
-export function createTokenBrokerService({ config, identity, appKeySecretId, mergeAppKeySecretId, dependsOn }: BrokerServiceInputs) {
+export function createTokenBrokerService({ config, identity, appKeySecretId, mergeAppKeySecretId, factoryRepoName, dependsOn }: BrokerServiceInputs) {
   const broker = config.tokenBroker!;
   const { project, region } = config;
-  const allowlist = brokerAllowlist(config, broker.appId);
+  const allowlist = brokerAllowlist(config, broker.appId, factoryRepoName);
   const mountMerge = usesMergeApp(allowlist);
   if (mountMerge && mergeAppKeySecretId === undefined) throw new Error("merge jobs need the github-merge-app-key secret");
   const mergeVolume = mountMerge
