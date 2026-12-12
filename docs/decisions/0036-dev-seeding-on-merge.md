@@ -17,7 +17,8 @@ A product's previews read its `<product>-dev` project, whose data comes from fix
 ## Consequences
 
 - Previews see new fixtures shortly after the PR that adds them merges; until then a PR adding a fixture previews without it.
-- The seed runs code from the default branch with dev write access, so what reaches dev data is what an owner merged. A leaked token could read, overwrite or delete dev Firestore documents and overwrite or delete objects in the dev bucket; it can't read or list Storage, or reach users, other buckets or prod.
+- The seed runs code from the default branch with dev write access, so what reaches dev data is what was merged (by an owner, or at L3 by the merge policy). A leaked token could read, overwrite or delete dev Firestore documents and overwrite or delete any object in the dev bucket (not only the seed's paths); it can't list the bucket or read objects it didn't write, or reach users, other buckets or prod. If the bucket uses fine-grained ACLs rather than uniform access, the seeder owns the objects it writes and could read them or change their ACLs, so the bucket should use uniform access.
+- The bucket binding needs the default bucket to exist: create it (Firebase console, Storage) before the first `pulumi up` with `seed: true`.
 - The product's seed script keeps its own refusal of non-`-dev` projects; the identity has no prod access either way.
 - The seed script must accept a workload identity federation credentials file. firebase-admin before 13 refuses one when the app is created, though its Firestore and Storage clients support it; numu-know's seed hides the file from firebase-admin for that one call.
 - Cost: none beyond a few Actions minutes per seed change.

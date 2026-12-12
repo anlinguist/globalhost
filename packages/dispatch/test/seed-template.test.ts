@@ -50,6 +50,7 @@ describe("globalhost-seed.yml template", () => {
     expect(seed).toBe(steps.length - 1);
     expect(seed).toBeGreaterThan(auth);
     expect(steps[auth]!.with).toEqual({
+      project_id: "example-dev",
       workload_identity_provider: "${{ vars.GLOBALHOST_SEED_WIF_PROVIDER }}",
       service_account: "${{ vars.GLOBALHOST_SEED_SA }}",
     });

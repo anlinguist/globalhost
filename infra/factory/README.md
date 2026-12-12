@@ -60,7 +60,7 @@ Off by default: per `previews` entry with `seed: true` (the product name at most
 | dev project | project grant | `roles/datastore.user` for `<product>-dev-seeder` |
 | dev project | custom role `globalhostDevSeederObjects` (`storage.objects.create`, `storage.objects.delete`) | granted on bucket `<dev project>.firebasestorage.app` only, never project-wide |
 
-No Firebase Auth role: the workflow seeds with `--skip-users`. After `pulumi up`, set the product repo's variables `GLOBALHOST_SEED_WIF_PROVIDER` and `GLOBALHOST_SEED_SA` from `pulumi stack output devSeeders`, then install `templates/.github/workflows/globalhost-seed.yml` (with the dev project in `SEED_PROJECT`).
+No Firebase Auth role: the workflow seeds with `--skip-users`. The bucket must exist before `pulumi up` (Firebase console → Storage creates it); prefer uniform bucket-level access, so the seeder can't read or re-ACL the objects it writes. After `pulumi up`, set the product repo's variables `GLOBALHOST_SEED_WIF_PROVIDER` and `GLOBALHOST_SEED_SA` from `pulumi stack output devSeeders`, then install `templates/.github/workflows/globalhost-seed.yml` (with the dev project in `SEED_PROJECT`).
 
 ### VM releases (ADR-0022 §8–12, `src/vm-releases.ts`, `packages/adapters/gce-vm-pull`)
 
