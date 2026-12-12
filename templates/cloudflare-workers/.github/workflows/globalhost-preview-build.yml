@@ -1,0 +1,55 @@
+# globalhost previews, step 1, cloudflare-workers adapter (ADR-0035 decision 5, ADR-0016). Rendered by the adapter.
+# Builds the pull request's code. It has no cloud identity, no secrets and a read-only token, so there is nothing
+# here for that code to take. globalhost-preview.yml (step 2, from main only) uploads what this builds.
+name: globalhost-preview-build
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: globalhost-preview-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install and build
+        working-directory: .
+        run: |
+          npm ci
+          npm run build
+      - name: Bundle the Worker
+        # The product's own Wrangler (a devDependency), with nothing to log in to: a dry run that writes one module.
+        working-directory: .
+        run: |
+          npx --no-install wrangler deploy --dry-run --config "wrangler.jsonc" --outdir "$RUNNER_TEMP/preview/worker"
+          # Wrangler names the bundle after the entry file; the deploy job takes exactly one module, worker/index.js.
+          cd "$RUNNER_TEMP/preview/worker"
+          rm -f -- *.map README.md
+          for f in *.js; do [ "$f" = index.js ] || mv -- "$f" index.js; done
+      - name: Static assets
+        working-directory: .
+        run: cp -R -- "dist/public" "$RUNNER_TEMP/preview/assets"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-worker
+          path: ${{ runner.temp }}/preview
+          if-no-files-found: error
+          retention-days: 1
+          # Static sites have dot-directories (.well-known). The deploy job refuses the ones that matter (.env, .wrangler).
+          include-hidden-files: true
+

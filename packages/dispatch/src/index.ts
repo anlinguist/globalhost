@@ -29,4 +29,5 @@ export * from "./tests-first-report-step.js";
 export * from "./vm-release.js";
 export * from "./cloud-run-deploy.js";
 export * from "./worker-release.js";
+export * from "./worker-preview.js";
 export * from "./notify.js";

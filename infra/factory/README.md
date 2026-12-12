@@ -106,8 +106,26 @@ Per `workerPreviews` entry (`product`, `repo`, `part`, `worker`), needing the `c
 - the preview router's entry for `<product>-<part>-pr-<n>.<zone>`, the token as a secret binding, the owner
   application's AUD, and the `global_fetch_strictly_public` compatibility flag.
 
-A stack without `workerPreviews` is unchanged. The identity and token that upload previews come with the preview
-workflow.
+A stack without `workerPreviews` is unchanged.
+
+For the preview workflow's deploy and teardown jobs, in the factory project:
+
+- per product, the service account `<product>-wpreview`, which only the default branch's `globalhost-preview.yml` can
+  impersonate, in the `preview-deploy` environment, for a build the owner or the factory bot caused or a PR's close
+  (`previewActorIds` is required);
+- per part, the secret `<product>-<part>-worker-preview`, read by that account alone.
+
+The token can only be made once the preview Worker exists, so this takes two applies:
+
+1. Add the `workerPreviews` entry and `pulumi up`.
+2. In the Cloudflare dashboard (Manage Account → Account API Tokens → Custom), create a token with Workers →
+   Specified Workers → `<worker>-preview` → Editor, and nothing else. Never include the production Worker.
+3. `pulumi config set --secret --path 'workerPreviewTokens.<product>-<part>' <token>`, add `<product>-<part>` to
+   `workerPreviewTokenKeys` (plain config: which parts have a token), and `pulumi up` again. The two must agree, or
+   the apply fails.
+4. `pulumi stack output workerPreviews` gives the repo variables `GLOBALHOST_WORKER_PREVIEW_WIF_PROVIDER` and
+   `GLOBALHOST_WORKER_PREVIEW_SA`, and the `previewSecret` the workflows are rendered with. Create the
+   `preview-deploy` environment in the repo, restricted to the default branch.
 
 A preview's `workers.dev` address is public unless that Access application is in front of it. Before removing an
 entry, delete the Worker's previews (`wrangler preview delete`), and check after the apply that the Worker is gone.

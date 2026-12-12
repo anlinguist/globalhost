@@ -16,6 +16,7 @@ import { GLOBAL_DAYS_PREFIX, createRepoBucketGrants } from "./principals.js";
 import { createReleaseObservers } from "./releases.js";
 import { createRunReleases } from "./run-releases.js";
 import { createVmReleases } from "./vm-releases.js";
+import { createWorkerPreviewDeployers } from "./worker-previews.js";
 import { createWorkerReleases } from "./worker-releases.js";
 import { createReviewer } from "./reviews.js";
 
@@ -74,6 +75,10 @@ export interface FactoryInputs {
   previewSeatToken?: pulumi.Input<string>;
   /** Secret config `workerDeployTokens` (ADR-0035): product → a token scoped to that product's one Worker, created by the owner. */
   workerDeployTokens?: pulumi.Input<Record<string, string>>;
+  /** Secret config `workerPreviewTokens` (ADR-0035 decision 5): `<product>-<part>` → a token scoped to that part's preview-only Worker. */
+  workerPreviewTokens?: pulumi.Input<Record<string, string>>;
+  /** The keys of `workerPreviewTokens` (not secret): which parts have a token yet. */
+  workerPreviewTokenKeys?: readonly string[];
   /** Secret config `ghostPrivate` (ADR-0024): G.Host's products and Anthropic federation IDs. */
   ghostPrivate?: pulumi.Output<GhostPrivateConfig>;
 }
@@ -113,6 +118,8 @@ export function createFactory({
   previewSeatKeepEmails,
   previewSeatToken,
   workerDeployTokens,
+  workerPreviewTokens,
+  workerPreviewTokenKeys,
   ghostPrivate,
 }: FactoryInputs) {
   const { project, region } = config;
@@ -575,6 +582,14 @@ export function createFactory({
   // ── Cloud Run releases (ADR-0033): deployer identity, release images, rights on one service. Off unless listed. ──
   const runReleases = createRunReleases({ config, pool, afterApis });
   // ── Workers releases (ADR-0035): deploy identity, a token scoped to one Worker, its secret. Off unless listed. ──
+  const workerPreviews = createWorkerPreviewDeployers({
+    config,
+    pool,
+    afterApis,
+    ...(cloudflare ? { cloudflare } : {}),
+    ...(workerPreviewTokens ? { workerPreviewTokens } : {}),
+    ...(workerPreviewTokenKeys ? { workerPreviewTokenKeys } : {}),
+  });
   const workerReleases = createWorkerReleases({ config, pool, afterApis, ...(cloudflare ? { cloudflare } : {}), ...(workerDeployTokens ? { workerDeployTokens } : {}) });
 
   const previews = createPreviews({
@@ -648,6 +663,7 @@ export function createFactory({
     vmReleases: vmReleases.vmReleases,
     cloudRunReleases: runReleases.cloudRunReleases,
     workerReleases: workerReleases.workerReleases,
+    workerPreviews: workerPreviews.workerPreviews,
     reviewServiceAccount: reviewer?.serviceAccount,
     reviewWorkloadIdentityProvider: reviewer?.workloadIdentityProvider,
     nightlyServiceAccount: nightly.serviceAccount,

@@ -2,7 +2,7 @@
 // belongs to the release execution set. `templates/cloudflare-workers/` holds it rendered for a sample product; a test
 // keeps that file byte-identical to this code, so CI's zizmor and actionlint check exactly what the adapter renders.
 import { fileURLToPath } from "node:url";
-import { cloudflareWorkersConfigSchema, type CloudflareWorkersConfigInput } from "./config.js";
+import { cloudflareWorkersConfigSchema, type CloudflareWorkersConfig, type CloudflareWorkersConfigInput } from "./config.js";
 import { DEPLOY_HEALTH_WAIT_MS } from "./deploy.js";
 
 export const RELEASE_WORKFLOW = ".github/workflows/globalhost-release.yml";
@@ -22,11 +22,11 @@ export const PINNED_ACTIONS = Object.freeze({
   googleAuth: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0",
 });
 
-const PRODUCT_PATTERN = /^[a-z][a-z0-9-]{0,18}[a-z0-9]$/;
-const BRANCH_PATTERN = /^[A-Za-z0-9._/-]{1,100}$/;
-const OWNER_ID_PATTERN = /^[1-9][0-9]{0,15}$/;
+export const PRODUCT_PATTERN = /^[a-z][a-z0-9-]{0,18}[a-z0-9]$/;
+export const BRANCH_PATTERN = /^[A-Za-z0-9._/-]{1,100}$/;
+export const OWNER_ID_PATTERN = /^[1-9][0-9]{0,15}$/;
 /** A part's path: `.` or a plain relative directory, at most four segments. */
-const PART_PATH_PATTERN = /^(?:\.|(?=.{1,100}$)[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_-]*){0,3})$/;
+export const PART_PATH_PATTERN = /^(?:\.|(?=.{1,100}$)[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_-]*){0,3})$/;
 
 export interface RenderInput {
   /** factory.yaml `product`: names the release identity. */
@@ -46,6 +46,52 @@ export const TEMPLATE_DIR = `${FACTORY_ROOT}templates/cloudflare-workers/`;
 /** The deploy job's time limit: setup, the upload, and the wait for the Worker to report the commit. */
 export const DEPLOY_JOB_MINUTES = 15 + Math.ceil(DEPLOY_HEALTH_WAIT_MS / 60_000);
 
+/**
+ * The credential-free build's steps, shared by the release and preview-build workflows: the product's npm build, its
+ * own Wrangler as a dry run that writes one bundled module, and the static assets, uploaded as one artifact holding
+ * `worker/index.js` and optionally `assets/`.
+ */
+export function renderBuildSteps(config: CloudflareWorkersConfig, partPath: string, dir: string, artifact: string): string {
+  // Wrangler resolves `main` and `assets.directory` against the configuration file's directory.
+  const assetsLine =
+    config.assets === undefined
+      ? ""
+      : `
+      - name: Static assets
+        working-directory: ${partPath}
+        run: cp -R -- "${config.assets}" "$RUNNER_TEMP/${dir}/assets"`;
+  return `      - uses: ${PINNED_ACTIONS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PINNED_ACTIONS.setupNode}
+        with:
+          node-version: ${config.build.nodeVersion}
+          package-manager-cache: false
+      - name: Install and build
+        working-directory: ${partPath}
+        run: |
+          npm ci
+${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
+      - name: Bundle the Worker
+        # The product's own Wrangler (a devDependency), with nothing to log in to: a dry run that writes one module.
+        working-directory: ${partPath}
+        run: |
+          npx --no-install wrangler deploy --dry-run --config "${config.wranglerConfig}" --outdir "$RUNNER_TEMP/${dir}/worker"
+          # Wrangler names the bundle after the entry file; the deploy job takes exactly one module, worker/index.js.
+          cd "$RUNNER_TEMP/${dir}/worker"
+          rm -f -- *.map README.md
+          for f in *.js; do [ "$f" = index.js ] || mv -- "$f" index.js; done${assetsLine}
+      - uses: ${PINNED_ACTIONS.uploadArtifact}
+        with:
+          name: ${artifact}
+          path: \${{ runner.temp }}/${dir}
+          if-no-files-found: error
+          retention-days: 1
+          # Static sites have dot-directories (.well-known). The deploy job refuses the ones that matter (.env, .wrangler).
+          include-hidden-files: true
+`;
+}
+
 export function renderReleaseWorkflow(input: RenderInput): string {
   const { product, defaultBranch } = input;
   if (!PRODUCT_PATTERN.test(product)) throw new Error("product must be lowercase letters, digits and hyphens");
@@ -62,15 +108,6 @@ export function renderReleaseWorkflow(input: RenderInput): string {
   const action = `anlinguist/globalhost/packages/action@${actionSha} # globalhost-action-sha (set by \`globalhost install\`)`;
   const configPath = partPath === "." ? config.wranglerConfig : `${partPath}/${config.wranglerConfig}`;
   const cut = config.wranglerConfig.lastIndexOf("/");
-  // Wrangler resolves `main` and `assets.directory` against the configuration file's directory.
-  const assetsLine =
-    config.assets === undefined
-      ? ""
-      : `
-      - name: Static assets
-        working-directory: ${partPath}
-        run: cp -R -- "${config.assets}" "$RUNNER_TEMP/release/assets"`;
-
   return `# globalhost release, cloudflare-workers adapter (ADR-0035, docs/PROFILES.md §3). Rendered by the adapter; part of the
 # release execution set (ADR-0015 §10), so any change to this file escalates to the owner.
 # On a push to the default branch:
@@ -124,36 +161,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: ${PINNED_ACTIONS.checkout}
-        with:
-          persist-credentials: false
-      - uses: ${PINNED_ACTIONS.setupNode}
-        with:
-          node-version: ${config.build.nodeVersion}
-          package-manager-cache: false
-      - name: Install and build
-        working-directory: ${partPath}
-        run: |
-          npm ci
-${config.build.scripts.map((s) => `          npm run ${s}`).join("\n")}
-      - name: Bundle the Worker
-        # The product's own Wrangler (a devDependency), with nothing to log in to: a dry run that writes one module.
-        working-directory: ${partPath}
-        run: |
-          npx --no-install wrangler deploy --dry-run --config "${config.wranglerConfig}" --outdir "$RUNNER_TEMP/release/worker"
-          # Wrangler names the bundle after the entry file; the deploy job takes exactly one module, worker/index.js.
-          cd "$RUNNER_TEMP/release/worker"
-          rm -f -- *.map README.md
-          for f in *.js; do [ "$f" = index.js ] || mv -- "$f" index.js; done${assetsLine}
-      - uses: ${PINNED_ACTIONS.uploadArtifact}
-        with:
-          name: release
-          path: \${{ runner.temp }}/release
-          if-no-files-found: error
-          retention-days: 1
-          # Static sites have dot-directories (.well-known). The deploy job refuses the ones that matter (.env, .wrangler).
-          include-hidden-files: true
-
+${renderBuildSteps(config, partPath, "release", "release")}
   deploy:
     needs: [verify, build]
     runs-on: ubuntu-24.04

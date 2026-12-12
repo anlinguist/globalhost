@@ -176,6 +176,8 @@ export function releaseConfig(raw: unknown, worker: string, hasAssets: boolean):
   }
   out.main = "worker/index.js";
   out.no_bundle = true;
+  // Otherwise Wrangler follows the module's `sourceMappingURL` comment and reads that path, wherever it points.
+  out.upload_source_maps = false;
   if (raw.assets === undefined) {
     if (hasAssets) throw new DeployRefusal("assets-mismatch", "the build has assets and the configuration has none");
   } else {
@@ -304,7 +306,8 @@ const DeploymentsSchema = z.object({
   }),
 });
 
-async function readSecret(deploySecret: string, deps: WorkerDeployDeps, doFetch: typeof globalThis.fetch): Promise<z.output<typeof SecretSchema>> {
+/** Reads `{accountId, token}` from Secret Manager as the job's identity. */
+export async function readSecret(deploySecret: string, deps: Pick<WorkerDeployDeps, "accessToken">, doFetch: typeof globalThis.fetch): Promise<z.output<typeof SecretSchema>> {
   let res: Response;
   try {
     res = await doFetch(`https://secretmanager.googleapis.com/v1/${deploySecret}/versions/latest:access`, {
@@ -356,6 +359,28 @@ async function checkDescendant(input: WorkerDeployInput, deps: WorkerDeployDeps,
   if (!status.success || status.data.status !== "ahead") throw new DeployRefusal("not-a-descendant");
 }
 
+/** The default branch's Wrangler configuration, parsed. A missing, large or non-plain file is refused. */
+export function readConfigFile(configPath: string): unknown {
+  let text: string;
+  try {
+    const st = lstatSync(configPath);
+    if (!st.isFile() || st.size > MAX_CONFIG_BYTES) throw new Error("not a small plain file");
+    text = readFileSync(configPath, "utf8");
+  } catch {
+    throw new DeployRefusal("bad-config", "the Wrangler configuration is missing");
+  }
+  return parseJsonc(text);
+}
+
+/** Fills the job's own empty directory: the one module, the assets, and the configuration this job wrote. */
+export function stageWorkDir(workDir: string, artifactDir: string, hasAssets: boolean, config: Record<string, unknown>): void {
+  if (readdirSync(workDir).length !== 0) throw new DeployRefusal("bad-input");
+  mkdirSync(join(workDir, "worker"));
+  copyFileSync(join(artifactDir, "worker", "index.js"), join(workDir, "worker", "index.js"));
+  if (hasAssets) cpSync(join(artifactDir, "assets"), join(workDir, "assets"), { recursive: true, errorOnExist: true, verbatimSymlinks: true });
+  writeFileSync(join(workDir, "wrangler.json"), JSON.stringify(config, null, 2));
+}
+
 export async function deployWorkerRelease(input: WorkerDeployInput, deps: WorkerDeployDeps): Promise<WorkerDeployResult> {
   const doFetch = deps.fetch ?? globalThis.fetch;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -374,24 +399,12 @@ export async function deployWorkerRelease(input: WorkerDeployInput, deps: Worker
   }
 
   // 1. Everything that can refuse, before any credential is read.
-  let configText: string;
-  try {
-    const st = lstatSync(input.configPath);
-    if (!st.isFile() || st.size > MAX_CONFIG_BYTES) throw new Error("not a small plain file");
-    configText = readFileSync(input.configPath, "utf8");
-  } catch {
-    throw new DeployRefusal("bad-config", "the Wrangler configuration is missing");
-  }
   const { hasAssets } = checkArtifact(input.artifactDir);
-  const config = releaseConfig(parseJsonc(configText), worker, hasAssets);
+  const config = releaseConfig(readConfigFile(input.configPath), worker, hasAssets);
   await checkDescendant(input, deps, doFetch);
 
   // 2. The working directory: this job's configuration, the one module, the static files. Nothing else.
-  if (readdirSync(input.workDir).length !== 0) throw new DeployRefusal("bad-input");
-  mkdirSync(join(input.workDir, "worker"));
-  copyFileSync(join(input.artifactDir, "worker", "index.js"), join(input.workDir, "worker", "index.js"));
-  if (hasAssets) cpSync(join(input.artifactDir, "assets"), join(input.workDir, "assets"), { recursive: true, errorOnExist: true, verbatimSymlinks: true });
-  writeFileSync(join(input.workDir, "wrangler.json"), JSON.stringify(config, null, 2));
+  stageWorkDir(input.workDir, input.artifactDir, hasAssets, config);
 
   // 3. The token, and what serves now.
   const secret = await readSecret(input.deploySecret, deps, doFetch);

@@ -52,6 +52,7 @@ describe("releaseConfig", () => {
       name: "example",
       main: "worker/index.js",
       no_bundle: true,
+      upload_source_maps: false,
       compatibility_date: "2026-11-01",
       vars: { A: "1" },
       assets: { directory: "assets", binding: "ASSETS" },
@@ -223,6 +224,7 @@ describe("deployWorkerRelease", () => {
       name: "example",
       main: "worker/index.js",
       no_bundle: true,
+      upload_source_maps: false,
       assets: { directory: "assets", binding: "ASSETS" },
     });
     expect(w.logs.join("\n")).not.toContain(TOKEN);

@@ -88,7 +88,7 @@ pulumi.runtime.setMocks(
 
 export async function runFactory(
   patch: Partial<FactoryConfigInput> = {},
-  extra: { cloudflare?: CloudflareConfig; workerDeployTokens?: Record<string, string> } = {},
+  extra: { cloudflare?: CloudflareConfig; workerDeployTokens?: Record<string, string>; workerPreviewTokens?: Record<string, string> } = {},
 ): Promise<{ resources: Registered[]; outputs: Record<string, unknown> }> {
   resources = [];
   const config = parseFactoryConfig({ ...BASE, ...patch });
@@ -100,6 +100,7 @@ export async function runFactory(
     routerScript: "export default {};",
     ...(extra.cloudflare ? { cloudflare: pulumi.secret(extra.cloudflare) } : {}),
     ...(extra.workerDeployTokens ? { workerDeployTokens: pulumi.secret(extra.workerDeployTokens) } : {}),
+    ...(extra.workerPreviewTokens ? { workerPreviewTokens: pulumi.secret(extra.workerPreviewTokens), workerPreviewTokenKeys: Object.keys(extra.workerPreviewTokens) } : {}),
   });
   const outputs = await new Promise<Record<string, unknown>>((resolve) =>
     pulumi.all(out as unknown as Record<string, pulumi.Input<unknown>>).apply((v) => resolve(v as Record<string, unknown>)),

@@ -70,6 +70,9 @@ const cloudflare = cfg.getSecretObject<unknown>("cloudflare")?.apply((v) => Clou
 const previewSeatKeepEmails = cfg.getSecretObject<unknown>("previewSeatKeepEmails")?.apply((v) => SeatKeepEmailsSchema.parse(v));
 const previewSeatToken = cfg.getSecret("previewSeatToken");
 const workerDeployTokens = cfg.getSecretObject<Record<string, string>>("workerDeployTokens");
+const workerPreviewTokens = cfg.getSecretObject<Record<string, string>>("workerPreviewTokens");
+// Which parts have a preview token yet (`<product>-<part>`). Names only, so they are plain config beside the secret.
+const workerPreviewTokenKeys = cfg.getObject<string[]>("workerPreviewTokenKeys");
 // G.Host (ADR-0024): private repo names and the Anthropic federation IDs stay out of the public repo.
 const ghostPrivate = cfg.getSecretObject<unknown>("ghostPrivate")?.apply((v) => GhostPrivateConfigSchema.parse(v));
 
@@ -83,6 +86,8 @@ const out = createFactory({
   ...(previewSeatKeepEmails ? { previewSeatKeepEmails } : {}),
   ...(previewSeatToken ? { previewSeatToken } : {}),
   ...(workerDeployTokens ? { workerDeployTokens } : {}),
+  ...(workerPreviewTokens ? { workerPreviewTokens } : {}),
+  ...(workerPreviewTokenKeys ? { workerPreviewTokenKeys } : {}),
   ...(ghostPrivate ? { ghostPrivate } : {}),
 });
 
@@ -105,6 +110,8 @@ export const vmReleases = out.vmReleases;
 export const cloudRunReleases = out.cloudRunReleases;
 /** Per product: the deploy job's WIF provider and service account (repo variables) and the secret's name (`deploySecret` in factory.yaml). */
 export const workerReleases = out.workerReleases;
+/** Per part: the preview job's WIF provider and service account (repo variables) and the secret's name the preview workflow is rendered with. */
+export const workerPreviews = out.workerPreviews;
 export const reviewServiceAccount = out.reviewServiceAccount;
 export const reviewWorkloadIdentityProvider = out.reviewWorkloadIdentityProvider;
 export const nightlyServiceAccount = out.nightlyServiceAccount;

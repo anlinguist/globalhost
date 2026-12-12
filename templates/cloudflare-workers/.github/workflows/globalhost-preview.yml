@@ -1,0 +1,201 @@
+# globalhost previews, step 2, cloudflare-workers adapter (ADR-0035 decision 5, ADR-0016). Rendered by the adapter.
+# Each PR gets https://example-site-pr-<n>.globalhost.ai behind Cloudflare Access: the preview pr-<n> of the preview-only
+# Worker example-preview, served through the preview router. That Worker has no routes and none of production's
+# secrets or bindings; a preview gets what the `previews` block of main's Wrangler configuration declares.
+#
+# This file only ever runs from main (workflow_run, pull_request_target), and the WIF provider accepts tokens
+# only from main's copy of it, so no PR can change what runs with these credentials. It never checks out or
+# runs PR code: it takes the bundle globalhost-preview-build.yml built, as data.
+# - resolve:   the build succeeded for a same-repo PR into main, caused by the owner or the factory bot, and
+#              main's factory.yaml doesn't disable previews for the part.
+# - deploy:    as example-wpreview, reads the preview Worker's token from Secret Manager and uploads the build with the
+#              pinned Wrangler. The token is scoped to example-preview alone and can't touch example.
+# - comment:   a fresh preview comment for each new head (the bot's previous one is deleted).
+# - teardown:  on close, deletes the preview.
+# Repo variables (identifiers, not secrets): GLOBALHOST_WORKER_PREVIEW_WIF_PROVIDER, GLOBALHOST_WORKER_PREVIEW_SA.
+# Restrict the `preview-deploy` environment to main.
+name: globalhost-preview
+
+on:
+  # zizmor: ignore[dangerous-triggers] runs main's copy only; no PR code is checked out or executed.
+  workflow_run:
+    workflows: [globalhost-preview-build]
+    types: [completed]
+  # zizmor: ignore[dangerous-triggers] teardown only: deletes a preview, no checkout.
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+env:
+  HOST_PREFIX: example-site
+  ZONE: globalhost.ai
+  DEFAULT_BRANCH: main
+
+jobs:
+  resolve:
+    name: resolve
+    # The owner or the factory App's bot caused the build; same-repo branch only.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["47403803","350478808"]'), format('{0}', github.event.workflow_run.actor.id))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      enabled: ${{ steps.config.outputs.enabled }}
+      pr: ${{ steps.pr.outputs.pr }}
+      sha: ${{ steps.pr.outputs.sha }}
+    steps:
+      - id: pr
+        name: Find the PR this build was for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          # The open PR into the default branch whose head is exactly the commit that was built. A failed listing
+          # fails the job; it doesn't read as "no PR".
+          gh api "repos/${REPO}/pulls?state=open&base=${DEFAULT_BRANCH}&per_page=100" --paginate > "$RUNNER_TEMP/pulls.json"
+          pr="$(jq -rs --arg sha "$HEAD_SHA" --arg ref "$HEAD_BRANCH" --arg repo "$REPO" \
+            '[.[][] | select(.head.sha == $sha and .head.ref == $ref and .head.repo.full_name == $repo) | .number][0] // empty' "$RUNNER_TEMP/pulls.json")"
+          if ! [[ "$pr" =~ ^[1-9][0-9]{0,6}$ ]] || ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::notice::no open PR into the default branch at this commit"; exit 0; fi
+          { echo "pr=$pr"; echo "sha=$HEAD_SHA"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.pr != ''
+        with:
+          ref: main
+          sparse-checkout: /factory.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: config
+        name: Check the default branch's factory.yaml allows previews
+        if: steps.pr.outputs.pr != ''
+        run: |
+          # Not `// true`: the alternative operator treats an explicit false as missing.
+          enabled="$(yq -r '.parts.site.preview.enabled' factory.yaml)"
+          [ "$enabled" = null ] && enabled=true
+          if [ "$enabled" != true ]; then echo "::notice::previews are disabled in the default branch's factory.yaml"; enabled=false; fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: deploy
+    needs: resolve
+    if: needs.resolve.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Picks the identity (the WIF provider requires this environment); deployment branches: main only.
+    environment: preview-deploy
+    concurrency:
+      group: globalhost-preview-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read # the default branch's Wrangler configuration
+      actions: read # the build run's artifact
+      pull-requests: read # is the PR still open at this commit, now that this job holds its slot
+      id-token: write # WIF as example-wpreview
+    steps:
+      # Only the default branch's Wrangler configuration, as data: nothing from the repo or the PR runs in this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: /wrangler.jsonc
+          sparse-checkout-cone-mode: false
+          path: source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-worker
+          path: ${{ runner.temp }}/preview
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GLOBALHOST_WORKER_PREVIEW_WIF_PROVIDER }}
+          service_account: ${{ vars.GLOBALHOST_WORKER_PREVIEW_SA }}
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: worker-preview-deploy
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GLOBALHOST_DEFAULT_BRANCH: "main"
+          GLOBALHOST_WORKER: "example"
+          GLOBALHOST_PREVIEW_PR: ${{ needs.resolve.outputs.pr }}
+          GLOBALHOST_PREVIEW_SHA: ${{ needs.resolve.outputs.sha }}
+          GLOBALHOST_WORKER_CONFIG: ${{ github.workspace }}/source/wrangler.jsonc
+          GLOBALHOST_WORKER_ARTIFACT: ${{ runner.temp }}/preview
+          GLOBALHOST_WORKER_PREVIEW_SECRET: "projects/example-factory/secrets/example-site-worker-preview"
+
+  comment:
+    name: comment
+    needs: [resolve, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # One comment change at a time per PR; a run for a head the PR has moved past then posts nothing.
+    concurrency:
+      group: globalhost-preview-comment-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write # post the preview comment and delete the bot's previous one
+    env:
+      PR: ${{ needs.resolve.outputs.pr }}
+      SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - name: Comment on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          host="${HOST_PREFIX}-pr-${PR}.${ZONE}"
+          {
+            echo "<!-- globalhost-preview -->"
+            echo "### Preview: https://${host}"
+            echo
+            echo "Behind Cloudflare Access (owner login). Commit \`${SHA::12}\`, a Worker preview with preview settings only."
+          } > "$RUNNER_TEMP/body.md"
+          # A run for a head the PR has since moved past posts nothing: the newer head's run will.
+          head="$(gh api "repos/${REPO}/pulls/${PR}" --jq '.head.sha')"
+          if [ "$head" != "$SHA" ]; then echo "::notice::PR #${PR} has moved past ${SHA::12}; no comment"; exit 0; fi
+          new="$(gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F "body=@${RUNNER_TEMP}/body.md" --jq '.id')"
+          if ! [[ "$new" =~ ^[1-9][0-9]*$ ]]; then echo "::error::posting the preview comment failed"; exit 1; fi
+          gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+            --jq '.[] | select(.user.id == 41898282 and .user.type == "Bot" and (.body | startswith("<!-- globalhost-preview -->"))) | .id' \
+            > "$RUNNER_TEMP/old-comments"
+          while read -r old; do
+            if [[ "$old" =~ ^[1-9][0-9]*$ ]] && [ "$old" != "$new" ]; then
+              gh api -X DELETE "repos/${REPO}/issues/comments/${old}" > /dev/null || echo "::warning::couldn't delete an earlier preview comment"
+            fi
+          done < "$RUNNER_TEMP/old-comments"
+
+  teardown:
+    name: teardown
+    # A fork's PR never had a preview: no credentialed run for a stranger opening and closing one.
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: preview-deploy
+    concurrency:
+      group: globalhost-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      id-token: write # WIF as example-wpreview
+    steps:
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GLOBALHOST_WORKER_PREVIEW_WIF_PROVIDER }}
+          service_account: ${{ vars.GLOBALHOST_WORKER_PREVIEW_SA }}
+      - uses: anlinguist/globalhost/packages/action@0000000000000000000000000000000000000000 # globalhost-action-sha (set by `globalhost install`)
+        with:
+          step: worker-preview-delete
+        env:
+          GLOBALHOST_DEFAULT_BRANCH: "main"
+          GLOBALHOST_WORKER: "example"
+          GLOBALHOST_PREVIEW_PR: ${{ github.event.pull_request.number }}
+          GLOBALHOST_WORKER_PREVIEW_SECRET: "projects/example-factory/secrets/example-site-worker-preview"
