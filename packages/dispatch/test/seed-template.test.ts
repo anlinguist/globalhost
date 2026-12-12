@@ -10,8 +10,8 @@ const text = readFileSync(`${root}templates/.github/workflows/globalhost-seed.ym
 const workflow = parseYaml(text) as {
   on: Record<string, unknown>;
   permissions: unknown;
-  concurrency: { group: string; "cancel-in-progress": boolean };
-  jobs: Record<string, { if?: string; permissions: Record<string, string>; env?: Record<string, string>; environment?: unknown; steps: { uses?: string; run?: string; name?: string; with?: Record<string, unknown> }[] }>;
+  concurrency?: unknown;
+  jobs: Record<string, { if?: string; concurrency?: unknown; permissions: Record<string, string>; env?: Record<string, string>; environment?: unknown; steps: { uses?: string; run?: string; name?: string; with?: Record<string, unknown> }[] }>;
 };
 
 describe("globalhost-seed.yml template", () => {
@@ -28,7 +28,9 @@ describe("globalhost-seed.yml template", () => {
     const job = workflow.jobs.seed!;
     expect(job.if).toBe("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
     expect(job.permissions).toEqual({ "contents": "read", "id-token": "write" });
-    expect(workflow.concurrency).toEqual({ group: "globalhost-seed", "cancel-in-progress": false });
+    // Job-level, so a run the `if` skips never takes the group's waiting slot from a default-branch run.
+    expect(workflow.concurrency).toBeUndefined();
+    expect(job.concurrency).toEqual({ group: "globalhost-seed", "cancel-in-progress": false });
   });
 
   it("pins every action by SHA, keeps no checkout credentials and writes no cache", () => {

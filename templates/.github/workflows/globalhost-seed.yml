@@ -1,6 +1,6 @@
 # globalhost dev seed (ADR-0036). Rendered into product repos whose factory Pulumi `previews` entry has `seed: true`
-# (here `example`; replace every `example`). It keeps the dev project's data equal to the repo's fixtures, so every PR
-# preview has them: on each push to the default branch that changes `seed/**` (or this file), and when run by hand.
+# (here `example`; replace every `example`). It writes the repo's fixtures into the dev project (upserts only), so PR
+# previews have them: on each push to the default branch that changes `seed/**` (or this file), and when run by hand.
 # The product provides `npm run seed:dev`, which must refuse any project that isn't SEED_PROJECT's `-dev` one, and
 # must accept workload identity federation credentials (an `external_account` file; firebase-admin before 13 refuses
 # one at initializeApp, so numu-know's seed hides it from firebase-admin while creating the app).
@@ -24,14 +24,15 @@ on:
 
 permissions: {}
 
-# One seed at a time; a newer push waits for the running one instead of racing it.
-concurrency:
-  group: globalhost-seed
-  cancel-in-progress: false
-
 jobs:
   seed:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # One seed at a time: a newer run waits for the running one (only the newest waiting run is kept, and it seeds the
+    # newest default branch). Job-level, not workflow-level: workflow-level concurrency applies when a run is queued,
+    # before the `if` above, so a skipped run (a manual run on another branch) could replace a waiting one.
+    concurrency:
+      group: globalhost-seed
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -48,7 +49,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      # Before the credentials exist, and without install scripts: dependencies run no code at install time.
+      # Without install scripts, so no dependency code runs in a step that could mint the token; and before the auth
+      # step writes a credentials file.
       - name: install
         run: npm ci --ignore-scripts
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
