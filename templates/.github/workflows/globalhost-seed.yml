@@ -1,6 +1,6 @@
 # globalhost dev seed (ADR-0036). Rendered into product repos whose factory Pulumi `previews` entry has `seed: true`
-# (here `example`; replace every `example`, and `main` if the default branch differs). It writes the repo's fixtures into the dev project (upserts only), so PR
-# previews have them: on each push to the default branch that changes `seed/**` (or this file), and when run by hand.
+# (here `example`; replace every `example`, and `main` if the default branch differs). It writes the repo's fixtures
+# into the dev project (upserts only), so PR previews have them: on each push to the default branch that changes `seed/**` (or this file), and when run by hand.
 # The product provides `npm run seed:dev`, which must refuse any project that isn't SEED_PROJECT's `-dev` one, and
 # must accept workload identity federation credentials (an `external_account` file; firebase-admin before 13 refuses
 # one at initializeApp, so numu-know's seed hides it from firebase-admin while creating the app).
