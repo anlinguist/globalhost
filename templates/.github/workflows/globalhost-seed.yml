@@ -1,0 +1,57 @@
+# globalhost dev seed (ADR-0036). Rendered into product repos whose factory Pulumi `previews` entry has `seed: true`
+# (here `example`; replace every `example`). It keeps the dev project's data equal to the repo's fixtures, so every PR
+# preview has them: on each push to the default branch that changes `seed/**` (or this file), and when run by hand.
+# The product provides `npm run seed:dev`, which must refuse any project that isn't SEED_PROJECT's `-dev` one.
+#
+# This file only gets credentials when it runs from the default branch: the WIF provider `<product>-seed` accepts
+# tokens only from the default branch's copy of it, on `push` or `workflow_dispatch`. The identity,
+# `<product>-dev-seeder`, can write the dev project's Firestore and objects in its default Storage bucket, nothing
+# else: no Firebase Auth (the seed runs with --skip-users) and nothing on prod.
+# Repo variables (identifiers, not secrets): GLOBALHOST_SEED_WIF_PROVIDER, GLOBALHOST_SEED_SA (the factory's
+# `pulumi stack output devSeeders`).
+name: globalhost-seed
+
+on:
+  push:
+    # The repo's default branch; the job-level check below is the real guard.
+    branches: [main]
+    paths:
+      - "seed/**"
+      - ".github/workflows/globalhost-seed.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# One seed at a time; a newer push waits for the running one instead of racing it.
+concurrency:
+  group: globalhost-seed
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # WIF: the dev seeder identity
+    env:
+      SEED_PROJECT: example-dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency cache: nothing a PR run wrote can reach a job with credentials.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Before the credentials exist, and without install scripts: dependencies run no code at install time.
+      - name: install
+        run: npm ci --ignore-scripts
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GLOBALHOST_SEED_WIF_PROVIDER }}
+          service_account: ${{ vars.GLOBALHOST_SEED_SA }}
+      - name: seed
+        run: npm run seed:dev -- --skip-users

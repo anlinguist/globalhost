@@ -27,8 +27,15 @@ export const PreviewProductSchema = z
     repo: DispatchRepoSchema,
     /** Hosted parts (factory.yaml part names, no hyphens); one `<product>-<part>-preview` service each. */
     parts: z.array(z.string().regex(/^[a-z][a-z0-9]{0,19}$/)).min(1),
+    /**
+     * Opt-in (ADR-0036, `src/dev-seeders.ts`): the `<product>-dev-seeder` identity, which only the default branch's
+     * `globalhost-seed.yml` can mint, writes the product's fixtures to the dev project's Firestore and default bucket.
+     */
+    seed: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  // `<product>-dev-seeder` is a service account ID, which stops at 30 characters.
+  .refine((p) => !p.seed || p.product.length <= 19, "a product with seed on must be at most 19 characters");
 export type PreviewProduct = z.infer<typeof PreviewProductSchema>;
 
 /**

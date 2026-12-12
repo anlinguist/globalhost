@@ -50,6 +50,18 @@ The prod triggers are managed here, so a hand edit in the console is drift. Pulu
 
 After `pulumi up`, set the product repo's variables `GLOBALHOST_RELEASE_WIF_PROVIDER` and `GLOBALHOST_RELEASE_SA` from `pulumi stack output releaseObservers`.
 
+### Dev seeders (ADR-0036, `src/dev-seeders.ts`)
+
+Off by default: per `previews` entry with `seed: true` (the product name at most 19 characters):
+
+| Where | Resource | Access |
+|---|---|---|
+| factory project | WIF provider `<product>-seed`, service account `<product>-dev-seeder` | provider condition: owner ID, repo ID, `push` or `workflow_dispatch`, default branch, the default branch's `globalhost-seed.yml` (`job_workflow_ref` + `workflow_ref`), GitHub-hosted. Binding through `attribute.dev_seed/<repo id>`, which no other provider maps |
+| dev project | project grant | `roles/datastore.user` for `<product>-dev-seeder` |
+| dev project | custom role `globalhostDevSeederObjects` (`storage.objects.create`, `storage.objects.delete`) | granted on bucket `<dev project>.firebasestorage.app` only, never project-wide |
+
+No Firebase Auth role: the workflow seeds with `--skip-users`. After `pulumi up`, set the product repo's variables `GLOBALHOST_SEED_WIF_PROVIDER` and `GLOBALHOST_SEED_SA` from `pulumi stack output devSeeders`, then install `templates/.github/workflows/globalhost-seed.yml` (with the dev project in `SEED_PROJECT`).
+
 ### VM releases (ADR-0022 §8–12, `src/vm-releases.ts`, `packages/adapters/gce-vm-pull`)
 
 Per `vmReleases` entry (`product`, `prodProject`, `repo` with numeric `id`, `region`, `vmServiceAccount`, optional `disk` and `snapshotStartTime`):
