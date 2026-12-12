@@ -9,6 +9,7 @@ import * as pulumi from "@pulumi/pulumi";
 import type { CloudflareConfig, DispatchRepo, FactoryConfig } from "./config.js";
 import { AUDIT_ONCE_PREFIX, createTokenBrokerIdentity, createTokenBrokerService } from "./broker.js";
 import { createCleanup, SPEND_PREFIX } from "./cleanup.js";
+import { createDevSeeders } from "./dev-seeders.js";
 import { createNightly, METRICS_PREFIX } from "./nightly.js";
 import { createGhost, exceptGhostCondition, ghostLifecycleRules, ghostOn, ghostShotBuckets, type GhostPrivateConfig } from "./ghost.js";
 import { createPreviews } from "./previews.js";
@@ -577,6 +578,8 @@ export function createFactory({
   // ── Previews (PLAN P1-11): image registry, edge, and each product's dev-project resources ─────────
   // ── Release observation (PLAN P1-12): read-only Cloud Build access on prod projects ───────────────
   const releases = createReleaseObservers({ config, pool, afterApis });
+  // ── Dev seeding (ADR-0036): opt-in per preview product; writes fixtures to its dev project only ──
+  const devSeeders = createDevSeeders({ config, pool, afterApis });
   // ── VM releases (ADR-0022 §8-12): signing key, release bucket, signer identity, VM snapshots ─────────
   const vmReleases = createVmReleases({ config, pool, afterApis });
   // ── Cloud Run releases (ADR-0033): deployer identity, release images, rights on one service. Off unless listed. ──
@@ -660,6 +663,7 @@ export function createFactory({
     previewSharesKvNamespaceId: previews.previewSharesKvNamespaceId,
     ghostAppAccessAud: previews.ghostAppAccessAud,
     releaseObservers: releases.releaseObservers,
+    devSeeders: devSeeders.devSeeders,
     vmReleases: vmReleases.vmReleases,
     cloudRunReleases: runReleases.cloudRunReleases,
     workerReleases: workerReleases.workerReleases,

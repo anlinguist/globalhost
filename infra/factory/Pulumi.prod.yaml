@@ -26,6 +26,8 @@ config:
       devProject: numu-know-dev
       repo: {name: anlinguist/numu-know, id: "338675328", defaultBranch: main}
       parts: [web]
+      # ADR-0036: main's globalhost-seed.yml writes seed/fixtures.mjs to numu-know-dev as numu-know-dev-seeder.
+      seed: true
   # Post-merge deploy reports (PLAN P1-12, ADR-0017): read-only Cloud Build access on each prod project.
   globalhost-factory:releaseObservers:
     - product: numu-know
