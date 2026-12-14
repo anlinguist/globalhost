@@ -17,6 +17,9 @@ config:
     - name: anlinguist/garmin-mcp
       id: "1398507284"
       defaultBranch: main
+    - name: anlinguist/globalhost-site
+      id: "1493437688"
+      defaultBranch: main
   # This repo: only its main-branch .github/workflows/access-guard-image.yml may publish images.
   globalhost-factory:factoryRepoName: anlinguist/globalhost
   globalhost-factory:factoryRepoId: "1437394155"
@@ -67,6 +70,9 @@ config:
     - name: anlinguist/garmin-mcp
       id: "1398507284"
       defaultBranch: main
+    - name: anlinguist/globalhost-site
+      id: "1493437688"
+      defaultBranch: main
   # Product repos whose default-branch globalhost-ship.yml `merge` job, in environment `globalhost-merge`, gets a
   # globalhost-merge App token from the broker (P2-04, ADR-0025). Public repos only: their ruleset enforces the check.
   globalhost-factory:mergeRepos:
@@ -76,6 +82,19 @@ config:
     - name: anlinguist/garmin-mcp
       id: "1398507284"
       defaultBranch: main
+  # Cloudflare Workers products (ADR-0035). The landing page at globalhost.ai: released on merge as the Worker
+  # globalhost-site, previewed per pull request on globalhost-site-preview. Tokens are secret config, set by the owner
+  # (infra/factory/README.md): workerDeployTokens.globalhost-site, then after the first apply
+  # workerPreviewTokens.globalhost-site-web with `globalhost-site-web` added to workerPreviewTokenKeys.
+  globalhost-factory:workerReleases:
+    - product: globalhost-site
+      repo: {name: anlinguist/globalhost-site, id: "1493437688", defaultBranch: main}
+      worker: globalhost-site
+  globalhost-factory:workerPreviews:
+    - product: globalhost-site
+      repo: {name: anlinguist/globalhost-site, id: "1493437688", defaultBranch: main}
+      part: web
+      worker: globalhost-site
   # Whose pull_request events get preview credentials: the owner (anlinguist) and the factory App's bot user.
   globalhost-factory:previewActorIds: ["47403803", "350478808"]
   # Published by access-guard-image.yml on main (5d9daf1, the #95 merge); change only by PR.
