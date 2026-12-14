@@ -143,5 +143,13 @@ config:
     image: us-central1-docker.pkg.dev/globalhost-factory/globalhost-images/ghost@sha256:e273d5a8936791f2346d609b00c1d9ba35ca46a8fea44ca5849b047ab41cddd1
   globalhost-factory:ghostPrivate:
     secure: v1:myzI/9njHUgHbUMB:OnBwUG/iOxwq0cxIvGkq9kkvzGSYDfnH9+AdOXhWXCKYV/e+SKS24fIrssYO2LhY66mCBfbzY1riVm5a/ETJnq1xrjtgHcizBjnm0pVzVMDCwF+XOsQsTyUkdogfDhBX3hkqFy7OwLfugOrGOrwqldy/WIWnzKlLRlw+ISW2fctODestbemRfpP/1TeLIx7y+kHU1NyU5Na5CCN4gvpjnBVVYR/CUKNHxFZi5GrPxtKiXBkgGUwfdaeOX4Zjge07OxOT/A/k2WcMiGE12HuI0CP7fehQv10sKlfXs4LbGpMtGcnnXzSz5uyGP3s9SOThb0cj3zXUgjGpkA8B+CDSUcAQb8Isst6LYkAK68omL5vKPqBeq7YKdPuGvA2odHjkAycVKwYRTEntKahDBdhFcJ81etcPtNlwE+NfCrwX
+  globalhost-factory:workerDeployTokens:
+    globalhost-site:
+      secure: v1:wJAxMtvS3ht5WNbE:iiVJILyeoMxXtoSYTYk4RbyNmhMZtpaPkzNIV8x9V38FCwFLdM0MwriaYgj5ulKxZGvu/Uh0wglLs/HGSy2iFSi3LAaq
+  globalhost-factory:workerPreviewTokens:
+    globalhost-site-web:
+      secure: v1:QYtpc5VHWVaAaZl+:aRzHobyQl4U21FMIxMbonscaDTf9dDHtJt8ww35gWMI2Dbn3SnFMDB/s4Ym6kbO4luO4H/eMDndDU/qEyuwSCOyn3jkS
+  globalhost-factory:workerPreviewTokenKeys:
+    - globalhost-site-web
 secretsprovider: gcpkms://projects/globalhost-factory/locations/global/keyRings/pulumi/cryptoKeys/state
 encryptedkey: CiQAJkobxthngidnKOwAS5IqoIxB1TJFnROdFK4DuoJtI+u63ewSSQBZ/gBb9uiz7NSW9JMdS8Ribo2OnuldxvM3svXEwBP5MISxWmWcwB73+snpTQW7+fL8J9dtzyVbB2JSyKLXoP75NzPGcYdxBrc=
