@@ -13,6 +13,7 @@ import * as gcp from "@pulumi/gcp";
 import * as pulumi from "@pulumi/pulumi";
 import * as tls from "@pulumi/tls";
 import type { CloudflareConfig, FactoryConfig, PreviewProduct } from "./config.js";
+import { createDevStorage } from "./dev-storage.js";
 import { createGhostAppAccess } from "./ghost-app.js";
 import { createSiteAccess } from "./site.js";
 import { evalKeyForRouter, hopKeyForRouter, SHARE_CRON, SHARE_EVAL_LABEL, SHARES_KV_TITLE } from "./sharing.js";
@@ -656,6 +657,8 @@ export function createPreviews({
       afterDevApis,
     );
     new gcp.projects.IAMMember(n("runtime-firestore"), { project: dev, role: "roles/datastore.user", member: runtimeMember });
+    // Opt-in: the default Storage bucket, its rules, and the runtime reading objects in that bucket only.
+    createDevStorage({ p, runtime });
 
     // Deploying a revision also checks that the deployer can read every image in it, the guard included.
     new gcp.artifactregistry.RepositoryIamMember(n("deployer-guard-read"), {

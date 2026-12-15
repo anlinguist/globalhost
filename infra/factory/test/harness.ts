@@ -8,6 +8,8 @@ export interface Registered {
   type: string;
   name: string;
   inputs: Record<string, unknown>;
+  /** The `import` option's ID, for a resource adopted rather than created. */
+  importId?: string;
 }
 
 export const PROJECT = "globalhost-factory";
@@ -42,7 +44,7 @@ let resources: Registered[] = [];
 pulumi.runtime.setMocks(
   {
     newResource(args) {
-      resources.push({ type: args.type, name: args.name, inputs: unwrapSecrets(args.inputs) as Record<string, unknown> });
+      resources.push({ type: args.type, name: args.name, inputs: unwrapSecrets(args.inputs) as Record<string, unknown>, ...(args.id ? { importId: args.id } : {}) });
       const state: Record<string, unknown> = { ...args.inputs };
       switch (args.type) {
         case "gcp:serviceaccount/account:Account": {
@@ -69,6 +71,10 @@ pulumi.runtime.setMocks(
         case "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken":
           state.clientId = `${"ab".repeat(16)}.access`;
           state.clientSecret = `secret-of-${args.name}`;
+          break;
+        case "gcp:firebaserules/ruleset:Ruleset":
+          // The service names a ruleset; an imported one keeps its ID.
+          state.name = args.id ? String(args.id).split("/").pop() : "00000000-0000-4000-8000-000000000000";
           break;
         case "gcp:cloudrunv2/service:Service":
           state.uri = `https://${String(args.inputs.name)}-abc123-uc.a.run.app`;

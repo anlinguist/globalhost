@@ -31,6 +31,20 @@ config:
       parts: [web]
       # ADR-0036: main's globalhost-seed.yml writes seed/fixtures.mjs to numu-know-dev as numu-know-dev-seeder.
       seed: true
+      # The default Storage bucket (made in Firebase), its rules, and preview-runtime reading its objects. The ruleset,
+      # its release and the read grant were made by hand on 2026-12-14; the first `pulumi up` imports them.
+      storage:
+        rules: |
+          rules_version = '2';
+          service firebase.storage {
+            match /b/{bucket}/o {
+              // Story audio is public, as in production. Nothing else is readable, and nothing is writable by clients.
+              match /stories/{allPaths=**} {
+                allow read: if true;
+              }
+            }
+          }
+        importRulesetId: 9e4b6f15-c323-41d7-91f2-c3cdc4b98994
   # Post-merge deploy reports (PLAN P1-12, ADR-0017): read-only Cloud Build access on each prod project.
   globalhost-factory:releaseObservers:
     - product: numu-know
