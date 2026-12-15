@@ -105,6 +105,8 @@ export const imagePublisherServiceAccount = out.imagePublisherServiceAccount;
 export const imagesWorkloadIdentityProvider = out.imagesWorkloadIdentityProvider;
 export const previews = out.previews;
 export const releaseObservers = out.releaseObservers;
+/** Per `seed: true` preview product: the seed workflow's WIF provider and service account (repo variables GLOBALHOST_SEED_*). */
+export const devSeeders = out.devSeeders;
 /** Per product: the publisher's WIF provider and service account (repo variables), the bucket, the key version and the public key to install on the VM. */
 export const vmReleases = out.vmReleases;
 export const cloudRunReleases = out.cloudRunReleases;

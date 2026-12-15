@@ -57,6 +57,9 @@ pulumi.runtime.setMocks(
         case "gcp:iam/workloadIdentityPoolProvider:WorkloadIdentityPoolProvider":
           state.name = `${POOL}/providers/${String(args.inputs.workloadIdentityPoolProviderId)}`;
           break;
+        case "gcp:projects/iAMCustomRole:IAMCustomRole":
+          state.name = `projects/${String(args.inputs.project)}/roles/${String(args.inputs.roleId)}`;
+          break;
         case "gcp:cloudfunctionsv2/function:Function":
           state.serviceConfig = { ...(args.inputs.serviceConfig as object), service: String(args.inputs.name) };
           break;
