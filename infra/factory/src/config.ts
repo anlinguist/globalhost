@@ -17,6 +17,42 @@ export type DispatchRepo = z.infer<typeof DispatchRepoSchema>;
 
 const projectId = z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
 
+/**
+ * A write method's name anywhere in the rules, comments and strings included: dev buckets are written by the seeder
+ * only (ADR-0036). Matching the bare word, rather than parsing `allow` statements, leaves nothing for a comment or a
+ * string to hide.
+ */
+const CLIENT_WRITE_RULE = /\b(write|create|update|delete)\b/i;
+
+/**
+ * The dev project's default Firebase Storage bucket, kept in Pulumi (ADR-0036 amendment, `src/dev-storage.ts`). The
+ * bucket itself is made by Firebase (console, Storage) and always imported; Pulumi owns its rules and the preview
+ * runtime's read grant on it. Committed to a public repo: rules only, never secrets.
+ */
+export const DevStorageSchema = z
+  .object({
+    /**
+     * The bucket's Firebase Storage rules, verbatim. Clients may read at most: the words write, create, update and
+     * delete may not appear at all. What they may read is not checked here; review that in the PR.
+     */
+    rules: z
+      .string()
+      .max(10_000)
+      .refine((r) => r.startsWith("rules_version = '2';\nservice firebase.storage {\n"), "rules must start with rules_version '2' and service firebase.storage")
+      .refine((r) => !CLIENT_WRITE_RULE.test(r), "rules must not mention write, create, update or delete (clients never write)"),
+    /**
+     * Set when the rules, their release and the runtime's grant were made by hand: the live ruleset's ID. The first
+     * `pulumi up` then imports all three instead of creating them, and fails (changing nothing) unless the live ruleset's
+     * source equals `rules` exactly. Ignored once they're in state.
+     */
+    importRulesetId: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .optional(),
+  })
+  .strict();
+export type DevStorage = z.infer<typeof DevStorageSchema>;
+
 /** A product whose PRs get hosted previews in its own dev project (PLAN P1-11, ARCHITECTURE §2.6). */
 export const PreviewProductSchema = z
   .object({
@@ -32,6 +68,8 @@ export const PreviewProductSchema = z
      * `globalhost-seed.yml` can mint, writes the product's fixtures to the dev project's Firestore and default bucket.
      */
     seed: z.boolean().default(false),
+    /** Opt-in: the default Storage bucket, its rules, and `preview-runtime` reading its objects (`src/dev-storage.ts`). */
+    storage: DevStorageSchema.optional(),
   })
   .strict()
   // `<product>-dev-seeder` is a service account ID, which stops at 30 characters.
