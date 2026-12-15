@@ -45,6 +45,9 @@ export function createDevStorage({ p, runtime }: DevStorageInputs) {
   const n = (s: string) => `${p.product}-${s}`;
   const ids = devStorageImportIds(p);
   const adopt = (id: string | undefined): pulumi.CustomResourceOptions => (id ? { import: id } : {});
+  // The stack bills API calls to the factory project (`gcp:billingProject`), which doesn't enable the Firebase Rules
+  // and Firebase Storage APIs. The dev project does, so the Firebase resources bill their calls to it.
+  const firebase = new gcp.Provider(n("dev-firebase"), { project: dev, billingProject: dev, userProjectOverride: true });
 
   // As Firebase made it. Only these inputs are compared on import; soft delete and the rest stay as they are.
   const bucket = new gcp.storage.Bucket(
@@ -60,19 +63,24 @@ export function createDevStorage({ p, runtime }: DevStorageInputs) {
     { import: ids.bucket, protect: true },
   );
   // The bucket's Firebase link (what makes it the app's Storage bucket). Deleting it would unlink the bucket.
-  new gcp.firebase.StorageBucket(n("dev-bucket-firebase"), { project: dev, bucketId: bucket.name }, { import: ids.firebaseBucket, protect: true });
+  const link = new gcp.firebase.StorageBucket(
+    n("dev-bucket-firebase"),
+    { project: dev, bucketId: bucket.name },
+    { provider: firebase, import: ids.firebaseBucket, protect: true },
+  );
 
-  // A changed `rules` replaces the ruleset (rulesets are immutable): Pulumi creates the new one, points the release at
-  // it, then deletes the old one.
+  // A changed `rules` replaces the ruleset (rulesets are immutable), and with it the release, whose ruleset can't change
+  // in place. The old release goes first (a release name is unique): for a moment the bucket has no rules, which
+  // Firebase treats as deny-all.
   const ruleset = new gcp.firebaserules.Ruleset(
     n("dev-storage-rules"),
     { project: dev, source: { files: [{ name: RULES_FILE, content: storage.rules }] } },
-    adopt(ids.ruleset),
+    { provider: firebase, ...adopt(ids.ruleset) },
   );
   new gcp.firebaserules.Release(
     n("dev-storage-rules-release"),
     { project: dev, name: rulesReleaseName(p), rulesetName: pulumi.interpolate`projects/${dev}/rulesets/${ruleset.name}` },
-    { ...adopt(ids.release), dependsOn: [bucket] },
+    { provider: firebase, ...adopt(ids.release), dependsOn: [bucket, link], deleteBeforeReplace: true },
   );
 
   // This bucket only, never project-wide.

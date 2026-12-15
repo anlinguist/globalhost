@@ -69,6 +69,21 @@ describe("default bucket, adopted (ADR-0036 amendment)", () => {
     expect(release.inputs).toEqual({ project: DEV, name: `firebase.storage/${BUCKET}`, rulesetName: `projects/${DEV}/rulesets/${RULESET_ID}` });
   });
 
+  it("bills the Firebase resources' API calls to the dev project, not the factory (which lacks those APIs)", () => {
+    const provider = one(rs, "pulumi:providers:gcp", "numu-know-dev-firebase");
+    expect(provider.inputs).toMatchObject({ project: DEV, billingProject: DEV, userProjectOverride: "true" });
+    for (const [type, name] of [
+      [LINK_TYPE, "numu-know-dev-bucket-firebase"],
+      [RULESET_TYPE, "numu-know-dev-storage-rules"],
+      [RELEASE_TYPE, "numu-know-dev-storage-rules-release"],
+    ] as const) {
+      expect(one(rs, type, name).provider, name).toMatch(/::numu-know-dev-firebase::/);
+    }
+    // Storage itself is enabled on the factory project: the bucket and the grant keep the default provider.
+    expect(one(rs, BUCKET_TYPE, "numu-know-dev-bucket").provider).toBeUndefined();
+    expect(one(rs, BUCKET_MEMBER, "numu-know-runtime-dev-bucket-read").provider).toBeUndefined();
+  });
+
   it("imports the runtime's grant under the ID GCP gives it", () => {
     const grant = one(rs, BUCKET_MEMBER, "numu-know-runtime-dev-bucket-read");
     expect(grant.importId).toBe(`b/${BUCKET} roles/storage.objectViewer ${RUNTIME}`);
@@ -108,8 +123,8 @@ describe("runtime read grant (adversarial)", () => {
     // Nothing else in the dev project, or anywhere, grants a Storage role to the runtime.
     const storageRoles = rs.filter((r) => /iam/i.test(r.type) && String(r.inputs.member).includes("preview-runtime") && /storage/i.test(String(r.inputs.role)));
     expect(storageRoles.map((r) => r.name)).toEqual(["numu-know-runtime-dev-bucket-read"]);
-    // No project-wide Storage role on any dev project, for anyone.
-    expect(ofType(rs, "gcp:projects/iAMMember:IAMMember").filter((r) => String(r.inputs.project).endsWith("-dev") && /storage/i.test(String(r.inputs.role)))).toEqual([]);
+    // No project-wide Storage role on any dev project, for anyone, by member, binding or policy.
+    expect(rs.filter((r) => r.type.startsWith("gcp:projects/iAM") && r.type !== "gcp:projects/iAMCustomRole:IAMCustomRole").filter((r) => String(r.inputs.project).endsWith("-dev") && /storage/i.test(String(r.inputs.role)))).toEqual([]);
   });
 
   it("binds the account in the product's own dev project, not another product's", async () => {
@@ -161,6 +176,11 @@ describe("storage rules (adversarial)", () => {
     ["allow update across lines", RULES.replace("allow read: if true;", "allow read,\n        update: if true;")],
     ["allow delete behind a comment", RULES.replace("allow read: if true;", "allow /* read */ delete: if true;")],
     ["allow write even if false", RULES.replace("allow read: if true;", "allow read: if true;\n      allow write: if false;")],
+    ["a write hidden behind a ; in a block comment", RULES.replace("allow read: if true;", "allow /*;*/ write: if true;")],
+    ["a write hidden behind a ; in a line comment", RULES.replace("allow read: if true;", "allow read, // ;\n        write: if true;")],
+    ["a write hidden behind a : in a comment", RULES.replace("allow read: if true;", "allow read /*:*/, write: if true;")],
+    ["a write after a string holding //", RULES.replace("allow read: if true;", "allow read: if request.path == '//'; allow read // :\n        , write: if true;")],
+    ["an upper-case WRITE", RULES.replace("allow read: if true;", "allow read, WRITE: if true;")],
     ["Firestore rules", RULES.replace("service firebase.storage", "service cloud.firestore")],
     ["no rules_version 2", RULES.replace("rules_version = '2';\n", "")],
     ["empty rules", ""],

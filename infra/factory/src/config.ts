@@ -17,8 +17,12 @@ export type DispatchRepo = z.infer<typeof DispatchRepoSchema>;
 
 const projectId = z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
 
-/** An `allow` that lets clients change objects. Dev buckets are written by the seeder only (ADR-0036). */
-const CLIENT_WRITE_RULE = /\ballow\b[^;]*\b(write|create|update|delete)\b/;
+/**
+ * A write method's name anywhere in the rules, comments and strings included: dev buckets are written by the seeder
+ * only (ADR-0036). Matching the bare word, rather than parsing `allow` statements, leaves nothing for a comment or a
+ * string to hide.
+ */
+const CLIENT_WRITE_RULE = /\b(write|create|update|delete)\b/i;
 
 /**
  * The dev project's default Firebase Storage bucket, kept in Pulumi (ADR-0036 amendment, `src/dev-storage.ts`). The
@@ -27,12 +31,15 @@ const CLIENT_WRITE_RULE = /\ballow\b[^;]*\b(write|create|update|delete)\b/;
  */
 export const DevStorageSchema = z
   .object({
-    /** The bucket's Firebase Storage rules, verbatim. Clients may read at most; no `allow` names a write method. */
+    /**
+     * The bucket's Firebase Storage rules, verbatim. Clients may read at most: the words write, create, update and
+     * delete may not appear at all. What they may read is not checked here; review that in the PR.
+     */
     rules: z
       .string()
       .max(10_000)
       .refine((r) => r.startsWith("rules_version = '2';\nservice firebase.storage {\n"), "rules must start with rules_version '2' and service firebase.storage")
-      .refine((r) => !CLIENT_WRITE_RULE.test(r), "rules must not let clients write, create, update or delete objects"),
+      .refine((r) => !CLIENT_WRITE_RULE.test(r), "rules must not mention write, create, update or delete (clients never write)"),
     /**
      * Set when the rules, their release and the runtime's grant were made by hand: the live ruleset's ID. The first
      * `pulumi up` then imports all three instead of creating them, and fails (changing nothing) unless the live ruleset's
